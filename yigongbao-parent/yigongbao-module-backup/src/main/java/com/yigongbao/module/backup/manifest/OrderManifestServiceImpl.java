@@ -74,6 +74,11 @@ public class OrderManifestServiceImpl implements OrderManifestService {
             List<ManifestAsset> resolved;
             try {
                 resolved = resolver.resolve(order);
+            } catch (ManifestResolutionException ex) {
+                // 关系解析异常本身已包含具体关系类型和文件标识，不能再次包装成笼统的“file”。
+                log.error("订单清单资产关系不完整｜订单ID={}｜资产类型={}｜原因={}",
+                        orderId, resolver.assetType(), ex.getMessage(), ex);
+                throw ex;
             } catch (RuntimeException ex) {
                 log.error("订单清单资产解析失败｜订单ID={}｜资产类型={}｜异常类型={}｜异常原因={}",
                         orderId, resolver.assetType(), ex.getClass().getSimpleName(), ex.getMessage(), ex);
