@@ -258,8 +258,8 @@ class HmacMachineRequestVerifierTest {
         ILoggingEvent event = appender.list.getFirst();
         assertThat(event.getLevel()).isEqualTo(Level.INFO);
         assertThat(event.getFormattedMessage())
-                .contains("keyId=key-v1", "machineId=machine-01", "scope=MANIFEST",
-                        "result=ACCEPTED", "requestId=request-safe-id")
+                .contains("密钥标识=key-v1", "机器标识=machine-01", "权限范围=MANIFEST",
+                        "认证结果=ACCEPTED（通过）", "请求ID=request-safe-id")
                 .doesNotContain("golden-secret", "body-secret-value", plaintextSignature,
                         "private=full-url-secret", "/internal/backup");
     }

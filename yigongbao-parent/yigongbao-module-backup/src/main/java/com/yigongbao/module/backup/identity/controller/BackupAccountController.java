@@ -11,7 +11,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 
 /** 线上账号增量同步内部接口；密码哈希只出现在受 HMAC 保护的响应体。 */
 @RestController
@@ -29,8 +28,7 @@ public class BackupAccountController {
             @RequestParam(required = false) Long id,
             @RequestParam(defaultValue = "100") int pageSize) {
         AccountSyncPage page = accountSyncService.listIncremental(
-                updateTime == null || id == null ? null
-                        : new AccountSyncCursor(updateTime.withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime(), id), pageSize);
+                updateTime == null || id == null ? null : new AccountSyncCursor(updateTime, id), pageSize);
         return ResponseEntity.ok(InternalApiResponse.success(page, "backup-account"));
     }
 }

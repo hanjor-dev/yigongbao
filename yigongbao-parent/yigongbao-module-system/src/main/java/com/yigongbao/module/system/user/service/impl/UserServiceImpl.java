@@ -785,7 +785,10 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, UserEntity> impleme
         // 删除用户前先清理医院关联
         userHospitalService.assignHospitals(id, List.of());
         userManagedOrgService.replaceManagedOrgIds(id, entity.getOrgId(), Collections.emptyList());
-        removeById(id);
+        int deleted = baseMapper.logicalDeleteForBackup(id, java.time.LocalDateTime.now());
+        if (deleted != 1) {
+            throw new BusinessException(ErrorCodeEnum.USER_NOT_FOUND);
+        }
         log.info("删除用户成功: id={}", id);
     }
 

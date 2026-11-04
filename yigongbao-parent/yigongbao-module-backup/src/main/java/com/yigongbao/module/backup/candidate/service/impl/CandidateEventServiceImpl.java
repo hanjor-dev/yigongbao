@@ -13,6 +13,7 @@ import com.yigongbao.module.backup.candidate.model.CandidatePage;
 import com.yigongbao.module.backup.candidate.model.CandidateReconcileResult;
 import com.yigongbao.module.backup.candidate.model.CandidateSearchQuery;
 import com.yigongbao.module.backup.candidate.service.CandidateEventService;
+import com.yigongbao.module.backup.common.BackupLogFormatter;
 import com.yigongbao.module.order.service.OrderMainService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -115,18 +116,21 @@ public class CandidateEventServiceImpl implements CandidateEventService {
         if (query == null) {
             throw new IllegalArgumentException("候选查询条件不能为空");
         }
+        long startedAt = System.nanoTime();
+        log.info("备份候选查询开始｜每页数量={}｜资格起始时间={}｜资格结束时间={}｜订单创建时间上界={}｜是否续页={}｜是否指定高水位={}",
+                query.pageSize(), query.eligibleFrom(), query.eligibleTo(), query.orderCreatedBefore(),
+                query.cursor() != null && !query.cursor().isBlank(),
+                query.highWatermark() != null && !query.highWatermark().isBlank());
         CandidateCursor cursor = CandidateCursor.decode(query.cursor());
         CandidateCursor highWatermark = CandidateCursor.decode(query.highWatermark());
-        if (cursor != null && highWatermark == null) {
-            throw new IllegalArgumentException("后续页必须携带 highWatermark");
-        }
+        // highWatermark 为空且 cursor 非空表示开启新的增量窗口；后续分页仍必须回传本次响应的上界。
         if (highWatermark == null) {
             OrderBackupCandidateEntity high = candidateMapper.selectHighWatermark();
             highWatermark = high == null ? null : toCursor(high);
         }
 
         List<OrderBackupCandidateEntity> queried = candidateMapper.search(
-                query.eligibleFrom(), query.eligibleTo(),
+                query.eligibleFrom(), query.eligibleTo(), query.orderCreatedBefore(),
                 cursor == null ? null : cursor.eligibleAt(),
                 cursor == null ? null : cursor.eventId(),
                 highWatermark == null ? null : highWatermark.eligibleAt(),
@@ -137,8 +141,12 @@ public class CandidateEventServiceImpl implements CandidateEventService {
                 ? new ArrayList<>(queried.subList(0, query.pageSize()))
                 : queried;
         String nextCursor = hasMore && !items.isEmpty() ? toCursor(items.get(items.size() - 1)).encode() : "";
-        return new CandidatePage(items, nextCursor, hasMore,
-                highWatermark == null ? "" : highWatermark.encode());
+        String encodedHighWatermark = highWatermark == null ? "" : highWatermark.encode();
+        log.info("备份候选查询完成｜返回订单数={}｜是否还有下一页={}｜首个订单ID={}｜最后订单ID={}｜执行耗时={}",
+                items.size(), hasMore, items.isEmpty() ? "-" : items.getFirst().getOrderId(),
+                items.isEmpty() ? "-" : items.getLast().getOrderId(),
+                BackupLogFormatter.duration((System.nanoTime() - startedAt) / 1_000_000L));
+        return new CandidatePage(items, nextCursor, hasMore, encodedHighWatermark);
     }
 
     @Override
@@ -147,12 +155,17 @@ public class CandidateEventServiceImpl implements CandidateEventService {
         if (orderIdFrom == null || orderIdTo == null || orderIdFrom > orderIdTo) {
             throw new IllegalArgumentException("订单范围无效");
         }
-        // 必须使用显式含逻辑删除的查询，否则已删除订单永远无法关闭 ACTIVE 候选。
-        List<OrderMainEntity> orders = orderMapper.selectRangeIncludingDeleted(orderIdFrom, orderIdTo);
-        int repaired = 0;
-        int cancelled = 0;
-        int deleted = 0;
-        for (OrderMainEntity order : orders) {
+        // 必须显式包含逻辑删除并用主键游标分页，否则全量对账会把全部历史订单加载到内存。
+        long startedAt = System.nanoTime();
+        log.info("备份候选对账开始｜订单ID范围={} 至 {}", orderIdFrom, orderIdTo);
+        int scanned = 0, repaired = 0, cancelled = 0, deleted = 0;
+        long afterId = orderIdFrom <= 0 ? -1L : orderIdFrom - 1L;
+        while (true) {
+          List<OrderMainEntity> orders = orderMapper.selectReconcilePageIncludingDeleted(
+                  orderIdFrom, orderIdTo, afterId, 500);
+          if (orders == null || orders.isEmpty()) break;
+          for (OrderMainEntity order : orders) {
+            scanned++;
             boolean eligible = OrderEligibility.isEligible(order);
             OrderBackupCandidateEntity latest = candidateMapper.selectLatestByOrder(order.getId());
             if (eligible) {
@@ -174,8 +187,14 @@ public class CandidateEventServiceImpl implements CandidateEventService {
                     cancelled++;
                 }
             }
+          }
+          afterId = orders.get(orders.size() - 1).getId();
+          if (orders.size() < 500 || afterId >= orderIdTo) break;
         }
-        return new CandidateReconcileResult(orders.size(), repaired, cancelled, deleted);
+        log.info("备份候选对账完成｜扫描订单数={}｜补充候选数={}｜取消候选数={}｜删除候选数={}｜执行耗时={}",
+                scanned, repaired, cancelled, deleted,
+                BackupLogFormatter.duration((System.nanoTime() - startedAt) / 1_000_000L));
+        return new CandidateReconcileResult(scanned, repaired, cancelled, deleted);
     }
 
     private OrderMainEntity findOrder(Long orderId) {

@@ -15,4 +15,12 @@ public interface OrderBackupOrderMapper {
             + "ORDER BY id ASC")
     List<OrderMainEntity> selectRangeIncludingDeleted(@Param("orderIdFrom") Long orderIdFrom,
                                                        @Param("orderIdTo") Long orderIdTo);
+
+    /** 以主键游标分批对账，避免一次把全部历史订单加载进内存。 */
+    @Select("SELECT * FROM order_main WHERE id BETWEEN #{orderIdFrom} AND #{orderIdTo} "
+            + "AND id > #{afterId} ORDER BY id ASC LIMIT #{pageSize}")
+    List<OrderMainEntity> selectReconcilePageIncludingDeleted(@Param("orderIdFrom") Long orderIdFrom,
+                                                               @Param("orderIdTo") Long orderIdTo,
+                                                               @Param("afterId") Long afterId,
+                                                               @Param("pageSize") int pageSize);
 }

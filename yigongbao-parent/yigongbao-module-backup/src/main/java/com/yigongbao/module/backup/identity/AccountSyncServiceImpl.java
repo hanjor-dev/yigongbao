@@ -1,16 +1,18 @@
 package com.yigongbao.module.backup.identity;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.yigongbao.module.backup.identity.mapper.BackupAccountMapper;
 import com.yigongbao.module.backup.identity.model.AccountSyncCursor;
 import com.yigongbao.module.backup.identity.model.AccountSyncPage;
 import com.yigongbao.module.backup.identity.model.AccountSyncRecord;
 import com.yigongbao.module.system.user.entity.UserEntity;
-import com.yigongbao.module.system.user.mapper.UserMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 
 /** 线上账号增量同步；仅返回本地认证所需字段，不输出密码哈希日志。 */
@@ -18,25 +20,15 @@ import java.util.List;
 @RequiredArgsConstructor
 @Slf4j
 public class AccountSyncServiceImpl implements AccountSyncService {
-    private final UserMapper userMapper;
+    private final BackupAccountMapper accountMapper;
 
     @Override
     public AccountSyncPage listIncremental(AccountSyncCursor cursor, int pageSize) {
         int safeSize = Math.max(1, Math.min(pageSize, 500));
-        LambdaQueryWrapper<UserEntity> query = new LambdaQueryWrapper<UserEntity>()
-                .eq(UserEntity::getIsDeleted, 0)
-                .and(w -> {
-                    if (cursor == null || cursor.updateTime() == null || cursor.id() == null) {
-                        return;
-                    }
-                    w.gt(UserEntity::getUpdateTime, cursor.updateTime())
-                            .or(x -> x.eq(UserEntity::getUpdateTime, cursor.updateTime())
-                                    .gt(UserEntity::getId, cursor.id()));
-                })
-                .orderByAsc(UserEntity::getUpdateTime)
-                .orderByAsc(UserEntity::getId)
-                .last("LIMIT " + (safeSize + 1));
-        List<UserEntity> rows = userMapper.selectList(query);
+        LocalDateTime updateTime = cursor == null || cursor.updateTime() == null ? null
+                : cursor.updateTime().atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+        Long afterId = cursor == null ? null : cursor.id();
+        List<UserEntity> rows = accountMapper.selectIncremental(updateTime, afterId, safeSize + 1);
         boolean hasMore = rows.size() > safeSize;
         List<UserEntity> pageRows = hasMore ? rows.subList(0, safeSize) : rows;
         List<AccountSyncRecord> records = pageRows.stream().map(this::toRecord).toList();
@@ -48,7 +40,10 @@ public class AccountSyncServiceImpl implements AccountSyncService {
 
     private AccountSyncRecord toRecord(UserEntity user) {
         LocalDateTime updateTime = user.getUpdateTime() == null ? user.getCreateTime() : user.getUpdateTime();
-        return new AccountSyncRecord(user.getId(), user.getUsername(), user.getPassword(), user.getStatus(),
-                user.getRealName(), user.getRoleCode(), updateTime);
+        boolean deleted = Integer.valueOf(1).equals(user.getIsDeleted());
+        int status = deleted || user.getStatus() == null ? 0 : user.getStatus();
+        return new AccountSyncRecord(user.getId(), user.getUsername(), user.getPassword(), status,
+                user.getRealName(), user.getPhone(), user.getEmail(), user.getRoleCode(),
+                updateTime.atZone(ZoneId.systemDefault()).withZoneSameInstant(ZoneOffset.UTC).toOffsetDateTime(), deleted);
     }
 }

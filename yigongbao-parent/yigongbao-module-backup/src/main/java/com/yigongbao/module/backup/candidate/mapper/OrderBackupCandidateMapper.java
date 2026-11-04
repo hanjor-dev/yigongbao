@@ -44,8 +44,14 @@ public interface OrderBackupCandidateMapper extends BaseMapper<OrderBackupCandid
 
     @Select("SELECT * FROM order_backup_candidate "
             + "WHERE is_deleted = 0 "
+            + "AND event_status = 'ACTIVE' "
+            + "AND NOT EXISTS (SELECT 1 FROM order_backup_receipt receipt "
+            + "WHERE receipt.order_id = order_backup_candidate.order_id "
+            + "AND receipt.is_current = 1 AND receipt.receipt_status = 'ACTIVE' "
+            + "AND receipt.is_deleted = 0) "
             + "AND (#{eligibleFrom} IS NULL OR eligible_at >= #{eligibleFrom}) "
             + "AND (#{eligibleTo} IS NULL OR eligible_at < #{eligibleTo}) "
+            + "AND (#{orderCreatedBefore} IS NULL OR order_created_at < #{orderCreatedBefore}) "
             + "AND (#{cursorAt} IS NULL OR eligible_at > #{cursorAt} "
             + "OR (eligible_at = #{cursorAt} AND event_id > #{cursorEventId})) "
             + "AND (#{highWaterAt} IS NULL OR eligible_at < #{highWaterAt} "
@@ -53,6 +59,7 @@ public interface OrderBackupCandidateMapper extends BaseMapper<OrderBackupCandid
             + "ORDER BY eligible_at ASC, event_id ASC LIMIT #{limit}")
     List<OrderBackupCandidateEntity> search(@Param("eligibleFrom") LocalDateTime eligibleFrom,
                                             @Param("eligibleTo") LocalDateTime eligibleTo,
+                                            @Param("orderCreatedBefore") LocalDateTime orderCreatedBefore,
                                             @Param("cursorAt") LocalDateTime cursorAt,
                                             @Param("cursorEventId") Long cursorEventId,
                                             @Param("highWaterAt") LocalDateTime highWaterAt,

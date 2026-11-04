@@ -11,6 +11,7 @@ import com.yigongbao.flow.enums.FlowStatusEnum;
 import com.yigongbao.module.backup.manifest.model.ManifestAsset;
 import com.yigongbao.module.backup.manifest.model.ManifestConfirmation;
 import com.yigongbao.module.backup.manifest.model.OrderManifest;
+import com.yigongbao.module.backup.common.BackupLogFormatter;
 import com.yigongbao.module.order.service.OrderMainService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -57,6 +58,8 @@ public class OrderManifestServiceImpl implements OrderManifestService {
         if (orderId == null) {
             throw new ManifestResolutionException("订单 ID 不能为空");
         }
+        long startedAt = System.nanoTime();
+        log.info("订单备份清单生成开始｜订单ID={}｜资产解析器数量={}", orderId, resolvers.size());
         OrderMainEntity order = orderService.getById(orderId);
         assertEligible(order);
         if (resolvers.isEmpty()) {
@@ -64,13 +67,16 @@ public class OrderManifestServiceImpl implements OrderManifestService {
             throw new ManifestResolutionException("未注册订单资产解析器");
         }
         Map<String, Object> orderSnapshot = snapshotAllBusinessFields(order);
+        Map<String, Object> orderDisplaySnapshot = snapshotOrderDisplay(order);
         Map<String, ManifestAsset> deduplicated = new LinkedHashMap<>();
         for (ManifestAssetResolver resolver : resolvers) {
+            long resolverStartedAt = System.nanoTime();
             List<ManifestAsset> resolved;
             try {
                 resolved = resolver.resolve(order);
             } catch (RuntimeException ex) {
-                log.warn("订单清单资产解析失败: orderId={}, assetType={}", orderId, resolver.assetType());
+                log.error("订单清单资产解析失败｜订单ID={}｜资产类型={}｜异常类型={}｜异常原因={}",
+                        orderId, resolver.assetType(), ex.getClass().getSimpleName(), ex.getMessage(), ex);
                 throw new ManifestResolutionException("资产关系解析失败: " + resolver.assetType());
             }
             if (resolved == null) {
@@ -98,29 +104,51 @@ public class OrderManifestServiceImpl implements OrderManifestService {
                             new java.util.ArrayList<>(relations)));
                 }
             }
+            long resolverBytes = resolved.stream().filter(java.util.Objects::nonNull)
+                    .mapToLong(ManifestAsset::size).sum();
+            log.info("资产解析完成｜订单ID={}｜资产类型={}｜文件数量={}｜文件容量={}｜执行耗时={}",
+                    orderId, resolver.assetType(), resolved.size(), BackupLogFormatter.bytes(resolverBytes),
+                    BackupLogFormatter.duration((System.nanoTime() - resolverStartedAt) / 1_000_000L));
         }
         List<ManifestAsset> assets = new ArrayList<>(deduplicated.values());
         assets.sort(Comparator.comparing(ManifestAsset::assetId));
-        String canonicalJson = canonicalJson(orderId, orderSnapshot, assets);
+        String canonicalJson = canonicalJson(orderId, orderSnapshot, orderDisplaySnapshot, assets);
         String digest = sha256(canonicalJson);
-        return new OrderManifest(SCHEMA_VERSION, orderId, digest, Instant.now(),
-                orderSnapshot, assets, canonicalJson, digest);
+        OrderManifest result = new OrderManifest(SCHEMA_VERSION, orderId, digest, Instant.now(),
+                orderSnapshot, orderDisplaySnapshot, assets, canonicalJson, relationIdentityDigest(assets));
+        long totalBytes = assets.stream().mapToLong(ManifestAsset::size).sum();
+        log.info("订单备份清单生成完成｜订单ID={}｜订单号={}｜文件数量={}｜文件总容量={}｜清单版本={}｜关系摘要={}｜执行耗时={}",
+                orderId, order.getOrderCode(), assets.size(), BackupLogFormatter.bytes(totalBytes),
+                BackupLogFormatter.shortHash(digest), BackupLogFormatter.shortHash(result.identityDigest()),
+                BackupLogFormatter.duration((System.nanoTime() - startedAt) / 1_000_000L));
+        return result;
     }
 
     @Override
     @Transactional(readOnly = true)
     public ManifestConfirmation confirmManifest(Long orderId, String revision, String identityDigest) {
-        if (revision == null || identityDigest == null || !MessageDigest.isEqual(
-                revision.getBytes(StandardCharsets.UTF_8), identityDigest.getBytes(StandardCharsets.UTF_8))) {
-            throw new ManifestResolutionException("清单确认摘要不一致");
-        }
+        if (revision == null || identityDigest == null) throw new ManifestResolutionException("清单确认摘要不能为空");
+        log.info("订单清单一致性确认开始｜订单ID={}｜请求清单版本={}｜请求关系摘要={}", orderId,
+                BackupLogFormatter.shortHash(revision), BackupLogFormatter.shortHash(identityDigest));
         OrderManifest manifest = createManifest(orderId);
         if (!MessageDigest.isEqual(manifest.revision().getBytes(StandardCharsets.UTF_8),
                 revision.getBytes(StandardCharsets.UTF_8))) {
+            log.warn("订单清单一致性确认拒绝｜订单ID={}｜原因=清单版本已变化｜请求版本={}｜当前版本={}",
+                    orderId, BackupLogFormatter.shortHash(revision), BackupLogFormatter.shortHash(manifest.revision()));
             throw new ManifestResolutionException("清单在下载确认前已发生变化");
         }
-        return new ManifestConfirmation(orderId, revision, identityDigest,
+        if (!MessageDigest.isEqual(manifest.identityDigest().getBytes(StandardCharsets.UTF_8),
+                identityDigest.getBytes(StandardCharsets.UTF_8))) {
+            log.warn("订单清单一致性确认拒绝｜订单ID={}｜原因=文件关系已变化｜请求摘要={}｜当前摘要={}",
+                    orderId, BackupLogFormatter.shortHash(identityDigest),
+                    BackupLogFormatter.shortHash(manifest.identityDigest()));
+            throw new ManifestResolutionException("订单文件关系在下载确认前已发生变化");
+        }
+        ManifestConfirmation confirmation = new ManifestConfirmation(orderId, revision, identityDigest,
                 Instant.now().plus(READ_ONLY_TTL));
+        log.info("订单清单一致性确认通过｜订单ID={}｜清单版本={}｜只读确认有效期至={}",
+                orderId, BackupLogFormatter.shortHash(revision), confirmation.readOnlyUntil());
+        return confirmation;
     }
 
     private void assertEligible(OrderMainEntity order) {
@@ -137,10 +165,20 @@ public class OrderManifestServiceImpl implements OrderManifestService {
         return new LinkedHashMap<>(values);
     }
 
-    private String canonicalJson(Long orderId, Map<String, Object> order, List<ManifestAsset> assets) {
+    /** 将订单列表完整展示模型转换为稳定的清单快照。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> snapshotOrderDisplay(OrderMainEntity order) {
+        Map<String, Object> values = canonicalMapper.convertValue(
+                orderService.buildOrderListSnapshot(order), Map.class);
+        return new LinkedHashMap<>(values);
+    }
+
+    private String canonicalJson(Long orderId, Map<String, Object> order,
+                                 Map<String, Object> orderDisplay, List<ManifestAsset> assets) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("assets", assets);
         payload.put("order", order);
+        payload.put("orderDisplay", orderDisplay);
         payload.put("orderId", orderId);
         payload.put("schemaVersion", SCHEMA_VERSION);
         try {
@@ -148,6 +186,18 @@ public class OrderManifestServiceImpl implements OrderManifestService {
         } catch (JsonProcessingException ex) {
             throw new ManifestResolutionException("清单规范化失败");
         }
+    }
+
+    /** 只覆盖资产身份与业务关系，用于独立识别关联关系漂移。 */
+    private String relationIdentityDigest(List<ManifestAsset> assets) {
+        List<Map<String, Object>> identities = assets.stream().map(asset -> {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("assetIdentity", asset.assetId());
+            value.put("relations", asset.relations());
+            return value;
+        }).toList();
+        try { return sha256(canonicalMapper.writeValueAsString(identities)); }
+        catch (JsonProcessingException ex) { throw new ManifestResolutionException("文件关系摘要生成失败"); }
     }
 
     private String sha256(String value) {

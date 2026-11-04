@@ -3,17 +3,11 @@ package com.yigongbao.module.backup.security.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yigongbao.module.backup.config.BackupProperties;
 import com.yigongbao.module.backup.security.filter.MachineHmacAuthenticationFilter;
-import com.yigongbao.module.backup.security.mapper.MachineIdentityMapper;
-import com.yigongbao.module.backup.security.mapper.MachineKeyMapper;
 import com.yigongbao.module.backup.security.mapper.MachineNonceMapper;
-import com.yigongbao.module.backup.security.service.ConfiguredMachineSecretProvider;
-import com.yigongbao.module.backup.security.service.DatabaseMachineCredentialResolver;
-import com.yigongbao.module.backup.security.service.MachineCredentialResolver;
-import com.yigongbao.module.backup.security.service.MachineSecretProvider;
 import com.yigongbao.module.backup.security.service.NonceRegistry;
 import com.yigongbao.module.backup.security.service.PersistentNonceRegistry;
-import com.yigongbao.module.backup.security.verifier.HmacMachineRequestVerifier;
 import com.yigongbao.module.backup.security.verifier.MachineRequestVerifier;
+import com.yigongbao.module.backup.security.verifier.SharedHmacRequestVerifier;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -21,22 +15,11 @@ import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.nio.charset.StandardCharsets;
+
 /** 备份内部机器接口安全入口配置。 */
 @Configuration(proxyBeanMethods = false)
 public class BackupSecurityConfiguration {
-
-    @Bean
-    public MachineCredentialResolver machineCredentialResolver(
-            ObjectProvider<MachineKeyMapper> keyMappers,
-            ObjectProvider<MachineIdentityMapper> identityMappers
-    ) {
-        return new DatabaseMachineCredentialResolver(keyMappers, identityMappers);
-    }
-
-    @Bean
-    public MachineSecretProvider machineSecretProvider(Environment environment) {
-        return new ConfiguredMachineSecretProvider(environment);
-    }
 
     @Bean
     public NonceRegistry nonceRegistry(ObjectProvider<MachineNonceMapper> nonceMappers) {
@@ -45,13 +28,12 @@ public class BackupSecurityConfiguration {
 
     @Bean
     public MachineRequestVerifier machineRequestVerifier(
-            MachineCredentialResolver credentialResolver,
-            MachineSecretProvider secretProvider,
             NonceRegistry nonceRegistry,
-            BackupProperties properties
+            BackupProperties properties,
+            Environment environment
     ) {
-        return new HmacMachineRequestVerifier(
-                credentialResolver, secretProvider, nonceRegistry, properties);
+        String secret = environment.getProperty("BACKUP_SHARED_HMAC_SECRET", "");
+        return new SharedHmacRequestVerifier(secret.getBytes(StandardCharsets.UTF_8), nonceRegistry, properties);
     }
 
     /** 注册内部接口 HMAC 过滤器入口。 */

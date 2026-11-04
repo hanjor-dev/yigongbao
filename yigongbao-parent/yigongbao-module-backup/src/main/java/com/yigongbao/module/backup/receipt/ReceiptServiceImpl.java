@@ -1,9 +1,14 @@
 package com.yigongbao.module.backup.receipt;
 
 import com.yigongbao.module.backup.receipt.entity.OrderBackupReceiptEntity;
+import com.yigongbao.module.backup.receipt.entity.OrderBackupReceiptObjectEntity;
 import com.yigongbao.module.backup.receipt.mapper.OrderBackupReceiptMapper;
+import com.yigongbao.module.backup.receipt.mapper.OrderBackupReceiptObjectMapper;
 import com.yigongbao.module.backup.receipt.model.ReceiptCommand;
+import com.yigongbao.module.backup.common.enums.BackupErrorCode;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import com.yigongbao.module.backup.common.BackupLogFormatter;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -13,24 +18,41 @@ import java.util.Objects;
 /** 凭证版本、当前唯一性和状态 CAS 服务。 */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ReceiptServiceImpl implements ReceiptService {
     private final OrderBackupReceiptMapper mapper;
+    private final OrderBackupReceiptObjectMapper objectMapper;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public OrderBackupReceiptEntity put(ReceiptCommand command) {
         validate(command);
+        long startedAt = System.nanoTime();
+        log.info("线上备份回执接收｜订单ID={}｜凭证版本={}｜文件数量={}｜源文件容量={}｜清单版本={}｜包摘要={}",
+                command.orderId(), command.receiptVersion(), command.fileCount(),
+                BackupLogFormatter.bytes(command.sourceTotalSize()),
+                BackupLogFormatter.shortHash(command.manifestRevision()),
+                BackupLogFormatter.shortHash(command.packageSha256()));
         OrderBackupReceiptEntity existing = mapper.selectByIdempotencyKey(command.idempotencyKey());
         if (existing != null) {
             if (!Objects.equals(existing.getManifestSha256(), command.manifestSha256())
                     || !Objects.equals(existing.getPackageSha256(), command.packageSha256())) {
-                throw new IllegalStateException("幂等键已用于不同凭证摘要");
+                log.warn("线上备份回执拒绝｜订单ID={}｜原因=幂等键对应的摘要不一致｜已有凭证ID={}｜请求包摘要={}｜已有包摘要={}",
+                        command.orderId(), existing.getId(), BackupLogFormatter.shortHash(command.packageSha256()),
+                        BackupLogFormatter.shortHash(existing.getPackageSha256()));
+                throw new ReceiptConflictException(BackupErrorCode.IDEMPOTENCY_KEY_REUSED,
+                        "幂等键已用于不同凭证摘要");
             }
+            log.info("线上备份回执幂等命中｜订单ID={}｜凭证ID={}｜状态={}", command.orderId(),
+                    existing.getId(), BackupLogFormatter.status(existing.getReceiptStatus()));
             return existing;
         }
         OrderBackupReceiptEntity previous = mapper.selectCurrent(command.orderId());
         if (previous != null && command.receiptVersion() <= previous.getReceiptVersion()) {
-            throw new IllegalStateException("凭证版本必须大于当前凭证版本");
+            log.warn("线上备份回执拒绝｜订单ID={}｜原因=凭证版本未递增｜请求版本={}｜当前版本={}｜当前凭证ID={}",
+                    command.orderId(), command.receiptVersion(), previous.getReceiptVersion(), previous.getId());
+            throw new ReceiptConflictException(BackupErrorCode.STATE_CONFLICT,
+                    "凭证版本必须大于当前凭证版本");
         }
         // current_order_id 具有唯一约束；先在同一事务内关闭旧当前凭证，再写入新版本。
         mapper.clearCurrent(command.orderId());
@@ -50,6 +72,20 @@ public class ReceiptServiceImpl implements ReceiptService {
         entity.setReceiptStatus("ACTIVE");
         try {
             mapper.insert(entity);
+            for (ReceiptCommand.ReceiptObject object : command.objects()) {
+                OrderBackupReceiptObjectEntity detail = new OrderBackupReceiptObjectEntity();
+                detail.setReceiptId(entity.getId());
+                detail.setAssetIdentity(object.assetIdentity());
+                detail.setFileId(object.fileId());
+                detail.setAssetType(object.assetType());
+                detail.setPlatform(object.platform());
+                detail.setBucket(object.bucket());
+                detail.setObjectKey(object.objectKey());
+                detail.setVersionIdentity(object.versionIdentity());
+                detail.setSizeBytes(object.sizeBytes());
+                detail.setSha256(object.sha256());
+                objectMapper.insert(detail);
+            }
         } catch (DuplicateKeyException duplicate) {
             OrderBackupReceiptEntity raced = mapper.selectByIdempotencyKey(command.idempotencyKey());
             if (raced != null && Objects.equals(raced.getManifestSha256(), command.manifestSha256())
@@ -58,6 +94,10 @@ public class ReceiptServiceImpl implements ReceiptService {
             }
             throw duplicate;
         }
+        log.info("线上备份回执保存完成｜订单ID={}｜凭证ID={}｜凭证版本={}｜文件数量={}｜状态={}｜执行耗时={}",
+                command.orderId(), entity.getId(), entity.getReceiptVersion(), command.fileCount(),
+                BackupLogFormatter.status(entity.getReceiptStatus()),
+                BackupLogFormatter.duration((System.nanoTime() - startedAt) / 1_000_000L));
         return entity;
     }
 
@@ -78,9 +118,21 @@ public class ReceiptServiceImpl implements ReceiptService {
                 || command.idempotencyKey() == null || command.idempotencyKey().isBlank()
                 || command.fileCount() < 0 || command.sourceTotalSize() < 0
                 || command.backupCompletedAt() == null
+                || command.objects() == null || command.objects().size() != command.fileCount()
+                || command.objects().stream().anyMatch(this::invalidObject)
                 || command.manifestSha256() == null || !command.manifestSha256().matches("[0-9a-f]{64}")
                 || command.packageSha256() == null || !command.packageSha256().matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("凭证摘要参数无效");
         }
+    }
+
+    private boolean invalidObject(ReceiptCommand.ReceiptObject object) {
+        return object == null || object.assetIdentity() == null || object.assetIdentity().isBlank()
+                || object.assetType() == null || object.assetType().isBlank()
+                || object.platform() == null || object.platform().isBlank()
+                || object.bucket() == null || object.objectKey() == null || object.objectKey().isBlank()
+                || object.versionIdentity() == null || object.versionIdentity().isBlank()
+                || object.sizeBytes() < 0
+                || object.sha256() == null || !object.sha256().matches("[0-9a-f]{64}");
     }
 }

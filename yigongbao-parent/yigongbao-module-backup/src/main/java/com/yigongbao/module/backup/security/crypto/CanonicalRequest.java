@@ -43,6 +43,21 @@ public final class CanonicalRequest {
                 headerOrEmpty(request, "Idempotency-Key"));
     }
 
+    /**
+     * 共享密钥模式的规范请求：方法、路径、规范 query、请求体哈希、
+     * timestamp、nonce 和幂等键各占一行。密钥和权限域不在网络中传输。
+     */
+    public static String createShared(HttpServletRequest request, byte[] body) {
+        return String.join("\n",
+                request.getMethod().toUpperCase(Locale.ROOT),
+                contextRelativePath(request),
+                canonicalQuery(request.getQueryString()),
+                sha256Hex(body),
+                requiredHeader(request, "X-Timestamp"),
+                requiredHeader(request, "X-Nonce"),
+                headerOrEmpty(request, "Idempotency-Key"));
+    }
+
     public static String canonicalQuery(String rawQuery) {
         if (rawQuery == null || rawQuery.isEmpty()) {
             return "";

@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS order_backup_candidate (
     UNIQUE KEY uk_backup_candidate_event (event_id),
     UNIQUE KEY uk_backup_candidate_order_generation (order_id, generation),
     KEY idx_backup_candidate_cursor (eligible_at, event_id),
+    KEY idx_backup_candidate_maturity (event_status, is_deleted, order_created_at, eligible_at, event_id),
     KEY idx_backup_candidate_order_status (order_id, event_status, is_deleted)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单备份候选事件';
 

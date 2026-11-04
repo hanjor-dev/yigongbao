@@ -263,12 +263,12 @@ public class HmacMachineRequestVerifier implements MachineRequestVerifier {
     }
 
     private void auditAccepted(String keyId, String machineId, String scope, String requestId) {
-        log.info("machine_security_audit keyId={} machineId={} scope={} result={} requestId={}",
+        log.info("备份机器接口认证通过｜密钥标识={}｜机器标识={}｜权限范围={}｜认证结果={}（通过）｜请求ID={}",
                 auditValue(keyId), auditValue(machineId), auditValue(scope), "ACCEPTED", auditValue(requestId));
     }
 
     private void auditRejected(String keyId, String machineId, String scope, String requestId) {
-        log.warn("machine_security_audit keyId={} machineId={} scope={} result={} requestId={}",
+        log.warn("备份机器接口认证拒绝｜密钥标识={}｜机器标识={}｜权限范围={}｜认证结果={}（拒绝）｜请求ID={}",
                 auditValue(keyId), auditValue(machineId), auditValue(scope), "REJECTED", auditValue(requestId));
     }
 }

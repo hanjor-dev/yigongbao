@@ -366,6 +366,21 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             return voPage;
     }
 
+    /**
+     * 使用订单列表相同的翻译和关联查询规则构建单订单展示快照。
+     * 该方法不读取当前用户权限，调用方必须先完成订单范围校验。
+     */
+    @Override
+    public OrderListVO buildOrderListSnapshot(OrderMainEntity order) {
+        if (order == null || order.getId() == null) {
+            throw new IllegalArgumentException("订单及订单ID不能为空");
+        }
+        OrderListVO vo = orderQueryHelper.toOrderListVO(order);
+        orderQueryHelper.fillRebuildProjectList(java.util.List.of(vo));
+        orderConvert.fillAuditInfo(order, vo);
+        return vo;
+    }
+
     private LocalDateTime toExclusiveEndTime(LocalDateTime endTime) {
         return endTime == null ? null : endTime.toLocalDate().plusDays(1).atStartOfDay();
     }

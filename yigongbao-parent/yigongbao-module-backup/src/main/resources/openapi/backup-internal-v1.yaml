@@ -3,11 +3,11 @@ info:
   title: 医工宝备份、恢复与清理内部接口
   version: 1.0.0
   description: >-
-    线上医工宝与本地备份服务之间的机器接口契约。所有请求必须使用 HTTPS 和
+    线上医工宝与本地备份服务之间的机器接口契约。所有请求使用共享密钥
     HMAC 认证；所有 ID、字节数均以十进制字符串传输。业务时间使用 RFC 3339，
     认证头 X-Timestamp 使用 Unix epoch seconds。
 servers:
-  - url: https://{host}
+  - url: http://{host}
     variables:
       host:
         default: yigongbao.example.com
@@ -423,11 +423,10 @@ components:
       in: header
       name: X-Signature
       description: >-
-        HMAC-SHA256 十六进制签名。所有请求必须同时提供 X-Key-Id、X-Nonce、
-        X-Timestamp（Unix epoch seconds）和 X-Scope；POST、PUT、PATCH、DELETE
+        HMAC-SHA256 十六进制签名。所有请求必须同时提供 X-Nonce 和
+        X-Timestamp（Unix epoch seconds）；POST、PUT、PATCH、DELETE
         请求还必须提供 Idempotency-Key。签名覆盖规范化 method、context-relative
-        path、query、body SHA-256 及上述认证头，不使用 X-Machine-Id 或
-        X-Content-SHA256 头。
+        path、query、body SHA-256、timestamp、nonce 和幂等键。共享密钥不在请求中传输。
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -565,13 +564,16 @@ components:
     CandidateSearchRequest:
       type: object
       additionalProperties: false
-      required: [cursor, pageSize]
+      required: [cursor, pageSize, orderCreatedBefore]
       properties:
         cursor: {$ref: '#/components/schemas/Cursor'}
         pageSize: {type: integer, minimum: 1, maximum: 500}
         highWatermark: {$ref: '#/components/schemas/Cursor'}
         eligibleFrom: {$ref: '#/components/schemas/Rfc3339Time'}
         eligibleTo: {$ref: '#/components/schemas/Rfc3339Time'}
+        orderCreatedBefore:
+          allOf: [{$ref: '#/components/schemas/Rfc3339Time'}]
+          description: 订单创建时间排他上界；由本地备份系统按配置的自然日成熟窗口计算。
     CandidateReconcileRequest:
       type: object
       additionalProperties: false
@@ -625,15 +627,18 @@ components:
             data: {$ref: '#/components/schemas/CandidateReconcileResult'}
     AccountSyncRecord:
       type: object
-      required: [id, username, passwordHash, status, updateTime]
+      required: [id, username, passwordHash, status, updateTime, deleted]
       properties:
         id: {$ref: '#/components/schemas/DecimalId'}
         username: {type: string}
         passwordHash: {type: string, minLength: 20}
         status: {type: integer, enum: [0, 1]}
         realName: {type: [string, 'null']}
+        phone: {type: [string, 'null']}
+        email: {type: [string, 'null']}
         roleCode: {type: [string, 'null']}
         updateTime: {$ref: '#/components/schemas/Rfc3339Time'}
+        deleted: {type: boolean}
     AccountSyncPage:
       type: object
       required: [items, nextCursor, hasMore]
@@ -692,11 +697,13 @@ components:
           properties:
             data:
               type: object
-              required: [manifestRevision, manifestJcsSha256, order, assets, downloadGrant]
+              required: [manifestRevision, manifestJcsSha256, order, orderRaw, orderDisplay, assets, downloadGrant]
               properties:
                 manifestRevision: {type: string}
                 manifestJcsSha256: {$ref: '#/components/schemas/Sha256'}
                 order: {type: object, additionalProperties: true}
+                orderRaw: {type: object, additionalProperties: true, description: order_main完整原始快照}
+                orderDisplay: {type: object, additionalProperties: true, description: 完整OrderListVO展示快照}
                 assets: {type: array, items: {$ref: '#/components/schemas/ManifestAsset'}}
                 downloadGrant: {type: object, additionalProperties: true}
     ManifestConfirmRequest:
@@ -718,7 +725,7 @@ components:
     ReceiptPutRequest:
       type: object
       additionalProperties: false
-      required: [manifestRevision, manifestSha256, packageSha256, fileCount, totalSize, completedAt]
+      required: [manifestRevision, manifestSha256, packageSha256, fileCount, totalSize, completedAt, objects]
       properties:
         manifestRevision: {type: string}
         manifestSha256: {$ref: '#/components/schemas/Sha256'}
@@ -726,6 +733,23 @@ components:
         fileCount: {type: integer, minimum: 0}
         totalSize: {$ref: '#/components/schemas/ByteCount'}
         completedAt: {$ref: '#/components/schemas/Rfc3339Time'}
+        objects:
+          type: array
+          items: {$ref: '#/components/schemas/ReceiptObject'}
+    ReceiptObject:
+      type: object
+      additionalProperties: false
+      required: [assetIdentity, assetType, platform, bucket, objectKey, versionIdentity, sizeBytes, sha256]
+      properties:
+        assetIdentity: {type: string, minLength: 1, maxLength: 255}
+        fileId: {type: integer, format: int64, nullable: true}
+        assetType: {type: string, minLength: 1, maxLength: 64}
+        platform: {type: string, minLength: 1, maxLength: 64}
+        bucket: {type: string, maxLength: 255}
+        objectKey: {type: string, minLength: 1, maxLength: 1024}
+        versionIdentity: {type: string, minLength: 1, maxLength: 255}
+        sizeBytes: {$ref: '#/components/schemas/ByteCount'}
+        sha256: {$ref: '#/components/schemas/Sha256'}
     ReceiptStateChangeRequest:
       type: object
       additionalProperties: false

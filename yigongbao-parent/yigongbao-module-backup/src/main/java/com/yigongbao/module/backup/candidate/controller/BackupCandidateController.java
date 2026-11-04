@@ -39,7 +39,8 @@ public class BackupCandidateController {
                     request.cursor == null ? "" : request.cursor,
                     request.pageSize == null ? 100 : request.pageSize,
                     request.highWatermark == null ? "" : request.highWatermark,
-                    parseTime(request.eligibleFrom), parseTime(request.eligibleTo)));
+                    parseTime(request.eligibleFrom), parseTime(request.eligibleTo),
+                    parseTime(request.orderCreatedBefore)));
             CandidatePageData data = new CandidatePageData(page.items().stream()
                     .map(CandidateItem::from).toList(), page.nextCursor(), page.hasMore(), page.highWatermark());
             return ResponseEntity.ok(InternalApiResponse.success(data, requestId));
@@ -83,6 +84,7 @@ public class BackupCandidateController {
         public String highWatermark;
         public String eligibleFrom;
         public String eligibleTo;
+        public String orderCreatedBefore;
     }
 
     public static class CandidateReconcileRequest {

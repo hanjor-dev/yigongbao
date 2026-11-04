@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS order_backup_candidate (
     UNIQUE KEY uk_backup_candidate_event (event_id),
     UNIQUE KEY uk_backup_candidate_order_generation (order_id, generation),
     KEY idx_backup_candidate_cursor (eligible_at, event_id),
+    KEY idx_backup_candidate_maturity (event_status, is_deleted, order_created_at, eligible_at, event_id),
     KEY idx_backup_candidate_order_status (order_id, event_status, is_deleted)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='订单备份候选事件';
 
@@ -468,6 +469,24 @@ SELECT 1, COALESCE(MAX(event_id), 0) FROM order_backup_candidate
 ON DUPLICATE KEY UPDATE next_event_id = GREATEST(next_event_id, VALUES(next_event_id));
 
 -- 验证：SELECT next_event_id FROM backup_candidate_event_sequence WHERE id = 1;
+
+-- ============================================================================
+-- 补充：按订单创建时间成熟窗口筛选索引（既有环境可重入）
+-- ============================================================================
+SET @backup_maturity_index_exists := (
+    SELECT COUNT(*) FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'order_backup_candidate'
+      AND index_name = 'idx_backup_candidate_maturity'
+);
+SET @backup_maturity_index_sql := IF(
+    @backup_maturity_index_exists = 0,
+    'ALTER TABLE order_backup_candidate ADD INDEX idx_backup_candidate_maturity (event_status, is_deleted, order_created_at, eligible_at, event_id)',
+    'SELECT 1'
+);
+PREPARE backup_maturity_index_stmt FROM @backup_maturity_index_sql;
+EXECUTE backup_maturity_index_stmt;
+DEALLOCATE PREPARE backup_maturity_index_stmt;
 
 -- ============================================================================
 -- 来源脚本：2026-10-27-07-backup-cleanup-resource.sql

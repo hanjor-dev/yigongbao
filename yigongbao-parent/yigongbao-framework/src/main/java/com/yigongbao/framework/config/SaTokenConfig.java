@@ -27,6 +27,11 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @ConditionalOnProperty(name = "satoken.interceptor.enable", havingValue = "true", matchIfMissing = true)
 public class SaTokenConfig implements WebMvcConfigurer {
 
+    /** 内部接口由备份模块的 HMAC 过滤器认证，不参与普通用户登录认证。 */
+    static String machineInternalPattern() {
+        return "/internal/**";
+    }
+
     /**
      * 注册 Sa-Token 过滤器（Servlet Filter）
      * 只负责路径过滤，不执行认证检查（认证由 Interceptor 负责）
@@ -56,6 +61,7 @@ public class SaTokenConfig implements WebMvcConfigurer {
                 .addExclude("/webjars/**")
                 .addExclude("/files/public/**")
                 .addExclude("/system/config/key/**")
+                .addExclude(machineInternalPattern())
                 .addExclude("/ws/device")
                 .addExclude("/notification/websocket")
                 .addExclude("/basic/processing-center/**")
@@ -108,6 +114,8 @@ public class SaTokenConfig implements WebMvcConfigurer {
                 "/files/public/**",
                 // 登录验证码冷却时间配置
                 "/system/config/key/**",
+                // 内部机器接口由独立 HMAC 过滤器完成认证
+                machineInternalPattern(),
                 // 设备 WebSocket（允许任何客户端连接，无需身份认证）
                 "/ws/device",
                 // 通知 WebSocket（握手阶段无 token，认证通过首帧 AUTH 消息完成）

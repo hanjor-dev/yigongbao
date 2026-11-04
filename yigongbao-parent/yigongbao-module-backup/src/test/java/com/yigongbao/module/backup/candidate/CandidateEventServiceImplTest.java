@@ -9,6 +9,10 @@ import com.yigongbao.module.backup.candidate.service.impl.CandidateEventServiceI
 import com.yigongbao.module.order.service.OrderMainService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -25,6 +29,22 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class CandidateEventServiceImplTest {
+    @Test
+    void logsReadableCandidateQueryBoundaryAndResult() {
+        when(mapper.selectHighWatermark()).thenReturn(candidate(10L, 1, "ACTIVE"));
+        when(mapper.search(any(), any(), any(), any(), any(), any(), any(), anyInt()))
+                .thenReturn(List.of(candidate(10L, 1, "ACTIVE")));
+        Logger logger = (Logger) LoggerFactory.getLogger(CandidateEventServiceImpl.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start(); logger.addAppender(appender);
+        try { service.search(new CandidateSearchQuery("", 10, "", null, null, LocalDateTime.MAX)); }
+        finally { logger.detachAppender(appender); }
+
+        String logs = appender.list.stream().map(ILoggingEvent::getFormattedMessage)
+                .collect(java.util.stream.Collectors.joining("\n"));
+        assertThat(logs).contains("备份候选查询开始", "每页数量=10", "备份候选查询完成", "返回订单数=1");
+    }
+
 
     private final OrderBackupCandidateMapper mapper = mock(OrderBackupCandidateMapper.class);
     private final OrderBackupOrderMapper orderMapper = mock(OrderBackupOrderMapper.class);
@@ -75,7 +95,7 @@ class CandidateEventServiceImplTest {
     void reconcileUsesDeletedRowsAndClosesActiveCandidate() {
         OrderMainEntity deleted = formalOrder(12L);
         deleted.setIsDeleted(1);
-        when(orderMapper.selectRangeIncludingDeleted(12L, 12L)).thenReturn(List.of(deleted));
+        when(orderMapper.selectReconcilePageIncludingDeleted(12L, 12L, 11L, 500)).thenReturn(List.of(deleted));
         when(mapper.selectLatestByOrder(12L)).thenReturn(candidate(12L, 1, "ACTIVE"));
 
         var result = service.reconcile(12L, 12L);
@@ -90,7 +110,7 @@ class CandidateEventServiceImplTest {
         OrderMainEntity oldOrder = formalOrder(13L);
         when(provider.getIfAvailable()).thenReturn(orderService);
         when(orderService.getById(13L)).thenReturn(oldOrder);
-        when(orderMapper.selectRangeIncludingDeleted(13L, 13L)).thenReturn(List.of(oldOrder));
+        when(orderMapper.selectReconcilePageIncludingDeleted(13L, 13L, 12L, 500)).thenReturn(List.of(oldOrder));
         when(mapper.selectLatestByOrder(13L)).thenReturn(null);
         when(mapper.selectMaxGeneration(13L)).thenReturn(0);
         when(mapper.allocateEventId()).thenReturn(1);
@@ -147,14 +167,30 @@ class CandidateEventServiceImplTest {
     @Test
     void cursorSearchKeepsHighWatermark() {
         when(mapper.selectHighWatermark()).thenReturn(candidate(10L, 1, "ACTIVE"));
-        when(mapper.search(any(), any(), any(), any(), any(), any(), anyInt()))
+        when(mapper.search(any(), any(), any(), any(), any(), any(), any(), anyInt()))
                 .thenReturn(List.of(candidate(10L, 1, "ACTIVE")));
 
-        var page = service.search(new CandidateSearchQuery("", 10, "", null, null));
+        var page = service.search(new CandidateSearchQuery("", 10, "", null, null, LocalDateTime.MAX));
 
         assertThat(page.items()).hasSize(1);
         assertThat(page.highWatermark()).isNotBlank();
         assertThat(page.hasMore()).isFalse();
+    }
+
+    @Test
+    void newIncrementalWindowAcceptsPreviousCursorAndCalculatesFreshHighWatermark() {
+        OrderBackupCandidateEntity previous = candidate(10L, 1, "ACTIVE");
+        OrderBackupCandidateEntity current = candidate(20L, 2, "ACTIVE");
+        when(mapper.selectHighWatermark()).thenReturn(current);
+        when(mapper.search(any(), any(), any(), any(), any(), any(), any(), anyInt()))
+                .thenReturn(List.of(current));
+        String previousCursor = new com.yigongbao.module.backup.candidate.model.CandidateCursor(
+                previous.getEligibleAt(), previous.getEventId()).encode();
+
+        var page = service.search(new CandidateSearchQuery(previousCursor, 10, "", null, null, LocalDateTime.MAX));
+
+        assertThat(page.items()).containsExactly(current);
+        assertThat(page.highWatermark()).isNotBlank();
     }
 
     @Test

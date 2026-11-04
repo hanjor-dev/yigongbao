@@ -97,6 +97,21 @@ class OrderMainServiceImplListOrdersTest {
     }
 
     @Test
+    void buildOrderListSnapshot_shouldReuseListAssemblyWithoutUserDataScope() {
+        OrderMainEntity order = buildEntity(7L);
+        OrderListVO expected = buildVO(7L);
+        when(orderQueryHelper.toOrderListVO(order)).thenReturn(expected);
+
+        OrderListVO actual = orderMainService.buildOrderListSnapshot(order);
+
+        assertThat(actual).isSameAs(expected);
+        verify(orderQueryHelper).fillRebuildProjectList(List.of(expected));
+        verify(orderConvert).fillAuditInfo(order, expected);
+        verify(orderQueryHelper, never()).getCurrentUserId();
+        verify(userHospitalService, never()).getDataScopeType(any());
+    }
+
+    @Test
     void listOrders_shouldNotApplyDataScopeToDesigner() {
         when(orderQueryHelper.getCurrentUserId()).thenReturn(1L);
         when(orderQueryHelper.getCurrentUserRoleCode()).thenReturn(RoleCodeEnum.DESIGNER.getCode());
