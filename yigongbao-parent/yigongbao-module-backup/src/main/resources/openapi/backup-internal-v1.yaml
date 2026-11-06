@@ -277,7 +277,7 @@ paths:
           description: 原子提交结果
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/RestoreCommitEnvelope'}
+              schema: {$ref: '#/components/schemas/RestoreSessionEnvelope'}
         '409': {$ref: '#/components/responses/Conflict'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
         '503': {$ref: '#/components/responses/DependencyUnavailable'}
@@ -818,6 +818,22 @@ components:
         requestDigest: {$ref: '#/components/schemas/Sha256'}
         assetSetDigest: {$ref: '#/components/schemas/Sha256'}
         relationSetHash: {$ref: '#/components/schemas/Sha256'}
+        assets:
+          type: array
+          description: 本地 ZIP 中固化的历史资产与关联快照；恢复计划以此为准。
+          items: {$ref: '#/components/schemas/RestorePlanAsset'}
+    RestorePlanAsset:
+      type: object
+      additionalProperties: false
+      required: [assetIdentity, size, platform, relations]
+      properties:
+        assetIdentity: {type: string, minLength: 1, maxLength: 255}
+        originalFilename: {type: [string, 'null'], maxLength: 512}
+        size: {$ref: '#/components/schemas/ByteCount'}
+        sha256: {$ref: '#/components/schemas/Sha256'}
+        platform: {type: string, minLength: 1, maxLength: 64}
+        sourceObjectKey: {type: [string, 'null'], maxLength: 1024}
+        relations: {type: array, items: {$ref: '#/components/schemas/AssetRelation'}}
     RestorePrepareEnvelope:
       allOf:
         - {$ref: '#/components/schemas/SuccessBase'}
@@ -825,14 +841,24 @@ components:
           properties:
             data:
               type: object
-              required: [sessionId, signedPlanDigest, relationSetHash, versionTokens, uploadTargets, grant]
+              required: [sessionId, status, signedPlanDigest, relationSetHash, uploadTargets]
               properties:
-                sessionId: {$ref: '#/components/schemas/DecimalId'}
+                sessionId: {type: string, minLength: 1, maxLength: 128}
+                status: {type: string, enum: [PREPARED, SKIPPED_DELETED]}
                 signedPlanDigest: {$ref: '#/components/schemas/Sha256'}
                 relationSetHash: {$ref: '#/components/schemas/Sha256'}
-                versionTokens: {type: object, additionalProperties: {type: string}}
-                uploadTargets: {type: array, items: {type: object, additionalProperties: true}}
-                grant: {type: object, additionalProperties: true}
+                uploadTargets:
+                  type: array
+                  items: {$ref: '#/components/schemas/RestoreUploadTarget'}
+    RestoreUploadTarget:
+      type: object
+      additionalProperties: false
+      required: [assetIdentity, url, objectKey]
+      description: 上传地址与线上冻结的目标对象键；客户端必须使用 objectKey 回传上传证据，禁止从 url 推导。
+      properties:
+        assetIdentity: {type: string, minLength: 1, maxLength: 255}
+        url: {type: string, format: uri}
+        objectKey: {type: string, minLength: 1, maxLength: 1024}
     RestoreUploadEvidence:
       type: object
       additionalProperties: false
@@ -858,11 +884,10 @@ components:
           properties:
             data:
               type: object
-              required: [commitId, idMappings, protectionUntil]
+              required: [sessionId, status]
               properties:
-                commitId: {$ref: '#/components/schemas/DecimalId'}
-                idMappings: {type: object, additionalProperties: {$ref: '#/components/schemas/DecimalId'}}
-                protectionUntil: {$ref: '#/components/schemas/Rfc3339Time'}
+                sessionId: {type: string, minLength: 1, maxLength: 128}
+                status: {type: string, enum: [COMMITTED]}
     RestoreSessionEnvelope:
       allOf:
         - {$ref: '#/components/schemas/SuccessBase'}
@@ -872,7 +897,7 @@ components:
               type: object
               required: [sessionId, status]
               properties:
-                sessionId: {$ref: '#/components/schemas/DecimalId'}
+                sessionId: {type: string, minLength: 1, maxLength: 128}
                 status: {type: string, enum: [PREPARED, COMMITTING, COMMITTED, ABORTED, FAILED, RESULT_UNKNOWN]}
                 commit: {$ref: '#/components/schemas/RestoreCommitEnvelope'}
     CleanupEvaluateRequest:
