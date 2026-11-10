@@ -43,4 +43,25 @@ class DegradedOrderBackupContractTest {
                 "relation_gaps_json");
         assertThat(sql).doesNotContain("ADD COLUMN IF NOT EXISTS", "SET relationship_state_hash =");
     }
+
+    @Test
+    void accountHighWatermarkBelongsToAccountPageWithoutDuplicatePageKeys() throws Exception {
+        String api = Files.readString(Path.of("src/main/resources/openapi/backup-internal-v1.yaml"));
+        String pageData = api.substring(api.indexOf("    PageData:"), api.indexOf("    CandidatePageEnvelope:"));
+        String accountPage = api.substring(api.indexOf("    AccountSyncPage:"), api.indexOf("    AccountSyncEnvelope:"));
+
+        assertThat(count(pageData, "        highWatermark:")).isEqualTo(1);
+        assertThat(pageData).contains("highWatermark: {$ref: '#/components/schemas/Cursor'}")
+                .doesNotContain("required: [updateTime, id]");
+        assertThat(accountPage).contains("highWatermark:", "required: [updateTime, id]", "Rfc3339Time");
+    }
+
+    private static int count(String value, String needle) {
+        int count = 0;
+        for (int index = value.indexOf(needle); index >= 0;
+             index = value.indexOf(needle, index + needle.length())) {
+            count++;
+        }
+        return count;
+    }
 }

@@ -7,6 +7,8 @@ import com.yigongbao.module.backup.receipt.mapper.OrderBackupReceiptObjectMapper
 import com.yigongbao.module.backup.receipt.model.ReceiptCommand;
 import com.yigongbao.module.backup.common.enums.BackupErrorCode;
 import com.yigongbao.module.backup.manifest.model.BackupCompleteness;
+import com.yigongbao.module.backup.manifest.OrderManifestService;
+import com.yigongbao.module.backup.manifest.model.OrderManifest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.yigongbao.module.backup.common.BackupLogFormatter;
@@ -27,6 +29,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 public class ReceiptServiceImpl implements ReceiptService {
     private final OrderBackupReceiptMapper mapper;
     private final OrderBackupReceiptObjectMapper objectMapper;
+    private final OrderManifestService manifestService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -59,6 +62,11 @@ public class ReceiptServiceImpl implements ReceiptService {
             throw new ReceiptConflictException(BackupErrorCode.STATE_CONFLICT,
                     "订单已有有效完整或降级备份凭证");
         }
+        if (mapper.lockOrderForUpdate(command.orderId()) == null) {
+            throw new ReceiptConflictException(BackupErrorCode.MANIFEST_CHANGED,
+                    "订单不存在或已删除");
+        }
+        verifyCurrentManifestEvidence(command);
         // 非 ACTIVE 历史记录不阻止形成新的唯一终态。
         if (previous != null) {
             mapper.clearCurrent(command.orderId());
@@ -157,6 +165,25 @@ public class ReceiptServiceImpl implements ReceiptService {
         return command.relationGapHash() != null && command.relationGapHash().matches("[0-9a-f]{64}")
                 && command.relationshipStateHash() != null
                 && command.relationshipStateHash().matches("[0-9a-f]{64}");
+    }
+
+    /** 在形成终态回执的同一事务内锁定并复核当前清单，拒绝确认后的订单或关系漂移。 */
+    private void verifyCurrentManifestEvidence(ReceiptCommand command) {
+        OrderManifest current = manifestService.createRelationshipStateForUpdate(command.orderId());
+        boolean manifestMatches = current != null
+                && Objects.equals(current.revision(), command.manifestRevision())
+                && Objects.equals(current.revision(), command.manifestSha256());
+        boolean hasRelationshipEvidence = command.relationGapHash() != null
+                || command.relationshipStateHash() != null;
+        boolean relationshipMatches = !hasRelationshipEvidence || current != null
+                && current.backupCompleteness() == command.backupCompleteness()
+                && current.relationGapCount() == command.relationGapCount()
+                && Objects.equals(current.relationGapHash(), command.relationGapHash())
+                && Objects.equals(current.relationshipStateHash(), command.relationshipStateHash());
+        if (!manifestMatches || !relationshipMatches) {
+            throw new ReceiptConflictException(BackupErrorCode.MANIFEST_CHANGED,
+                    "订单清单或文件关系在回执写入前已发生变化");
+        }
     }
 
     private boolean sameEvidence(OrderBackupReceiptEntity existing, ReceiptCommand command) {

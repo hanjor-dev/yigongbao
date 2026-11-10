@@ -9,6 +9,10 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface OrderBackupReceiptMapper extends BaseMapper<OrderBackupReceiptEntity> {
+    /** 锁定订单主行，防止清单复核完成后业务字段在回执提交前发生变化。 */
+    @Select("SELECT id FROM order_main WHERE id = #{orderId} AND is_deleted = 0 FOR UPDATE")
+    Long lockOrderForUpdate(@Param("orderId") Long orderId);
+
     @Select("SELECT * FROM order_backup_receipt WHERE local_idempotency_key = #{key} AND is_deleted = 0 LIMIT 1")
     OrderBackupReceiptEntity selectByIdempotencyKey(@Param("key") String key);
 

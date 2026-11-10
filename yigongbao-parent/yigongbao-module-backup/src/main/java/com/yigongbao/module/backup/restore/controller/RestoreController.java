@@ -36,6 +36,8 @@ public class RestoreController {
         RestoreSessionService.RestoreSession session = service.prepare(orderId,
                 new RestoreSessionService.PrepareCommand(command.manifestRevision(), command.manifestSha256(),
                         command.conflictPolicy(), command.requestDigest(), command.assetSetDigest(), command.relationSetHash(),
+                        command.manifestSchemaVersion(), command.backupCompleteness(),
+                        command.relationshipStateHash(), command.relationGaps(),
                         command.assets()),
                 idempotencyKey);
         List<UploadTarget> targets = session.uploadTargets().entrySet().stream()
@@ -71,6 +73,8 @@ public class RestoreController {
     /** Prepare 请求字段与本地备份服务保持一一对应。 */
     public record Prepare(String manifestRevision, String manifestSha256, String conflictPolicy,
                           String requestDigest, String assetSetDigest, String relationSetHash,
+                          int manifestSchemaVersion, String backupCompleteness,
+                          String relationshipStateHash, List<RestoreSessionService.RelationGap> relationGaps,
                           List<RestoreSessionService.RestoreAsset> assets) {}
     /** Commit 只接受当前已签名计划中的对象上传证据。 */
     public record Commit(String signedPlanDigest, List<RestoreSessionService.UploadedAsset> uploads) {}

@@ -376,13 +376,14 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
                 throw new RestoreProtocolException(BackupErrorCode.OBJECT_EVIDENCE_INVALID,
                         "恢复目标对象远端容量与上传证据不一致: " + target.assetIdentity());
             }
-            if (!sameEtag(upload.etag(), remote.getETag())) {
+            String remoteVersionId = remoteVersionId(remote);
+            if (!sameRemoteObjectEvidence(upload.versionId(), remoteVersionId, upload.etag(), remote.getETag())) {
                 throw new RestoreProtocolException(BackupErrorCode.OBJECT_EVIDENCE_INVALID,
-                        "恢复目标对象 ETag 与上传证据不一致: " + target.assetIdentity());
+                        "恢复目标对象版本或 ETag 与上传证据不一致: " + target.assetIdentity());
             }
             requireStableAccessUrl(remote.getUrl(), target.assetIdentity());
-            log.info("恢复对象校验通过｜资产ID={}｜对象键={}｜容量={}字节｜ETag={}",
-                    target.assetIdentity(), target.objectKey(), remote.getSize(), remote.getETag());
+            log.info("恢复对象校验通过｜资产ID={}｜对象键={}｜容量={}字节｜版本={}｜ETag={}",
+                    target.assetIdentity(), target.objectKey(), remote.getSize(), remoteVersionId, remote.getETag());
             return remote;
         } catch (RestoreProtocolException ex) {
             throw ex;
@@ -424,13 +425,41 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
 
     /**
      * HTTP 响应头中的 ETag 常带双引号，而 COS SDK 查询结果通常不带双引号。
-     * 比较前仅消除协议表示差异；两端均存在且规范化后不同仍视为对象证据异常。
+     * 比较前仅消除协议表示差异；缺少任意一端时不能把容量相同误当作对象身份相同。
      */
     static boolean sameEtag(String uploadedEtag, String remoteEtag) {
         if (blank(uploadedEtag) || blank(remoteEtag)) {
-            return true;
+            return false;
         }
         return normalizeEtag(uploadedEtag).equalsIgnoreCase(normalizeEtag(remoteEtag));
+    }
+
+    /**
+     * 对象版本是服务端生成的强身份，双方均提供时必须优先匹配；存储未启用版本或 SDK
+     * 未返回版本时，才回退到双方均非空的 ETag。当前 FileStorage 只暴露 Content-MD5，
+     * 而恢复协议回传 SHA-256，二者不可直接比较，因此不能伪造校验和回退。
+     */
+    static boolean sameRemoteObjectEvidence(String uploadedVersionId, String remoteVersionId,
+                                            String uploadedEtag, String remoteEtag) {
+        if (!blank(uploadedVersionId) && !blank(remoteVersionId)) {
+            return uploadedVersionId.trim().equals(remoteVersionId.trim());
+        }
+        return sameEtag(uploadedEtag, remoteEtag);
+    }
+
+    /** FileStorage 将 COS 的原始响应头保存在通用 metadata 中。 */
+    private static String remoteVersionId(RemoteFileInfo remote) {
+        if (remote == null || remote.getMetadata() == null) {
+            return null;
+        }
+        return remote.getMetadata().entrySet().stream()
+                .filter(entry -> "x-cos-version-id".equalsIgnoreCase(entry.getKey()))
+                .map(Map.Entry::getValue)
+                .filter(java.util.Objects::nonNull)
+                .map(String::valueOf)
+                .filter(value -> !blank(value))
+                .findFirst()
+                .orElse(null);
     }
 
     private static String normalizeEtag(String etag) {

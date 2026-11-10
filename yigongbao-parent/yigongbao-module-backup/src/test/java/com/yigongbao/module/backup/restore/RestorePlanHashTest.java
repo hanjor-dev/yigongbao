@@ -7,6 +7,8 @@ import com.yigongbao.module.basic.file.entity.FileDetail;
 import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.util.List;
 
@@ -48,6 +50,25 @@ class RestorePlanHashTest {
         org.junit.jupiter.api.Assertions.assertTrue(
                 PersistentRestoreSessionService.sameEtag("\"45c3fdbe68dbc44d9dd0018572704df2\"",
                         "45c3fdbe68dbc44d9dd0018572704df2"));
+    }
+
+    @Test
+    void missingEtagNeverCountsAsRemoteObjectIdentityEvidence() {
+        assertFalse(PersistentRestoreSessionService.sameEtag("", "remote-etag"));
+        assertFalse(PersistentRestoreSessionService.sameEtag("uploaded-etag", ""));
+        assertFalse(PersistentRestoreSessionService.sameEtag("", ""));
+    }
+
+    @Test
+    void remoteVersionTakesPrecedenceAndEtagIsTheSafeFallback() {
+        assertTrue(PersistentRestoreSessionService.sameRemoteObjectEvidence(
+                "version-7", "version-7", "", ""));
+        assertFalse(PersistentRestoreSessionService.sameRemoteObjectEvidence(
+                "version-7", "version-8", "same-etag", "same-etag"));
+        assertTrue(PersistentRestoreSessionService.sameRemoteObjectEvidence(
+                "", "", "uploaded-etag", "uploaded-etag"));
+        assertFalse(PersistentRestoreSessionService.sameRemoteObjectEvidence(
+                "", "", "", ""));
     }
 
     @Test

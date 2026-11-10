@@ -23,19 +23,32 @@ public class AccountSyncServiceImpl implements AccountSyncService {
     private final BackupAccountMapper accountMapper;
 
     @Override
-    public AccountSyncPage listIncremental(AccountSyncCursor cursor, int pageSize) {
+    public AccountSyncPage listIncremental(AccountSyncCursor cursor, AccountSyncCursor requestedHighWatermark, int pageSize) {
         int safeSize = Math.max(1, Math.min(pageSize, 500));
+        AccountSyncCursor highWatermark = requestedHighWatermark;
+        if (highWatermark == null) {
+            UserEntity last = accountMapper.selectHighWatermark();
+            if (last != null) highWatermark = cursorOf(last);
+        }
         LocalDateTime updateTime = cursor == null || cursor.updateTime() == null ? null
                 : cursor.updateTime().atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
         Long afterId = cursor == null ? null : cursor.id();
-        List<UserEntity> rows = accountMapper.selectIncremental(updateTime, afterId, safeSize + 1);
+        LocalDateTime upperTime = highWatermark == null || highWatermark.updateTime() == null ? null
+                : highWatermark.updateTime().atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+        Long upperId = highWatermark == null ? null : highWatermark.id();
+        List<UserEntity> rows = accountMapper.selectIncremental(updateTime, afterId, upperTime, upperId, safeSize + 1);
         boolean hasMore = rows.size() > safeSize;
         List<UserEntity> pageRows = hasMore ? rows.subList(0, safeSize) : rows;
         List<AccountSyncRecord> records = pageRows.stream().map(this::toRecord).toList();
         AccountSyncCursor next = records.isEmpty() ? cursor : new AccountSyncCursor(
                 records.get(records.size() - 1).updateTime(), records.get(records.size() - 1).id());
         log.info("备份账号增量同步完成: count={}, hasMore={}", records.size(), hasMore);
-        return new AccountSyncPage(records, next, hasMore);
+        return new AccountSyncPage(records, next, hasMore, highWatermark);
+    }
+
+    private AccountSyncCursor cursorOf(UserEntity user) {
+        LocalDateTime time = user.getUpdateTime() == null ? user.getCreateTime() : user.getUpdateTime();
+        return new AccountSyncCursor(time.atZone(ZoneId.systemDefault()).withZoneSameInstant(ZoneOffset.UTC).toOffsetDateTime(), user.getId());
     }
 
     private AccountSyncRecord toRecord(UserEntity user) {

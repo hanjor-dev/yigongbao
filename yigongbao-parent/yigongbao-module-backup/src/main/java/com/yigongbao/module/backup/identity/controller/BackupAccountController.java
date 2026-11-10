@@ -26,9 +26,13 @@ public class BackupAccountController {
     public ResponseEntity<InternalApiResponse<AccountSyncPage>> list(
             @RequestParam(required = false) OffsetDateTime updateTime,
             @RequestParam(required = false) Long id,
+            @RequestParam(required = false) OffsetDateTime highWatermarkTime,
+            @RequestParam(required = false) Long highWatermarkId,
             @RequestParam(defaultValue = "100") int pageSize) {
         AccountSyncPage page = accountSyncService.listIncremental(
-                updateTime == null || id == null ? null : new AccountSyncCursor(updateTime, id), pageSize);
+                updateTime == null || id == null ? null : new AccountSyncCursor(updateTime, id),
+                highWatermarkTime == null || highWatermarkId == null ? null : new AccountSyncCursor(highWatermarkTime, highWatermarkId),
+                pageSize);
         return ResponseEntity.ok(InternalApiResponse.success(page, "backup-account"));
     }
 }

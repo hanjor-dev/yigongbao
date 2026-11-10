@@ -12,6 +12,9 @@ import java.util.List;
 @Mapper
 public interface BackupAccountMapper {
 
+    @Select("SELECT * FROM sys_user ORDER BY COALESCE(update_time, create_time) DESC, id DESC LIMIT 1")
+    UserEntity selectHighWatermark();
+
     /** 按来源更新时间和主键组成的稳定游标查询，返回数量由服务层限制为最多501。 */
     @Select("""
             <script>
@@ -21,6 +24,10 @@ public interface BackupAccountMapper {
                 (COALESCE(update_time, create_time) &gt; #{updateTime}
                  OR (COALESCE(update_time, create_time) = #{updateTime} AND id &gt; #{id}))
               </if>
+              <if test="highWatermarkTime != null and highWatermarkId != null">
+                AND (COALESCE(update_time, create_time) &lt; #{highWatermarkTime}
+                 OR (COALESCE(update_time, create_time) = #{highWatermarkTime} AND id &lt;= #{highWatermarkId}))
+              </if>
             </where>
             ORDER BY COALESCE(update_time, create_time) ASC, id ASC
             LIMIT #{limit}
@@ -28,5 +35,7 @@ public interface BackupAccountMapper {
             """)
     List<UserEntity> selectIncremental(@Param("updateTime") LocalDateTime updateTime,
                                        @Param("id") Long id,
+                                       @Param("highWatermarkTime") LocalDateTime highWatermarkTime,
+                                       @Param("highWatermarkId") Long highWatermarkId,
                                        @Param("limit") int limit);
 }

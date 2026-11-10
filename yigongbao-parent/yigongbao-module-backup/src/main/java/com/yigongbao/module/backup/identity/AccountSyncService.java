@@ -4,5 +4,8 @@ import com.yigongbao.module.backup.identity.model.AccountSyncCursor;
 import com.yigongbao.module.backup.identity.model.AccountSyncPage;
 
 public interface AccountSyncService {
-    AccountSyncPage listIncremental(AccountSyncCursor cursor, int pageSize);
+    default AccountSyncPage listIncremental(AccountSyncCursor cursor, int pageSize) {
+        return listIncremental(cursor, null, pageSize);
+    }
+    AccountSyncPage listIncremental(AccountSyncCursor cursor, AccountSyncCursor highWatermark, int pageSize);
 }

@@ -1,6 +1,7 @@
 package com.yigongbao.module.backup.identity;
 
 import com.yigongbao.module.backup.identity.model.AccountSyncPage;
+import com.yigongbao.module.backup.identity.model.AccountSyncCursor;
 import com.yigongbao.module.backup.identity.mapper.BackupAccountMapper;
 import com.yigongbao.module.system.user.entity.UserEntity;
 import org.junit.jupiter.api.Test;
@@ -21,7 +22,8 @@ class AccountSyncServiceImplTest {
         BackupAccountMapper mapper = mock(BackupAccountMapper.class);
         UserEntity first = user(1L, LocalDateTime.of(2026, 1, 1, 0, 0));
         UserEntity second = user(2L, LocalDateTime.of(2026, 1, 2, 0, 0));
-        when(mapper.selectIncremental(any(), any(), eq(2))).thenReturn(List.of(first, second));
+        when(mapper.selectHighWatermark()).thenReturn(second);
+        when(mapper.selectIncremental(any(), any(), any(), any(), eq(2))).thenReturn(List.of(first, second));
 
         AccountSyncPage page = new AccountSyncServiceImpl(mapper)
                 .listIncremental(null, 1);
@@ -33,6 +35,7 @@ class AccountSyncServiceImplTest {
                 LocalDateTime.of(2026, 1, 1, 0, 0)
                         .atZone(ZoneId.systemDefault()).withZoneSameInstant(ZoneOffset.UTC).toOffsetDateTime());
         assertThat(page.items().get(0).passwordHash()).isEqualTo("$2a$10$stored-hash");
+        assertThat(page.highWatermark().id()).isEqualTo(2L);
     }
 
     @Test
@@ -40,7 +43,8 @@ class AccountSyncServiceImplTest {
         BackupAccountMapper mapper = mock(BackupAccountMapper.class);
         UserEntity deleted = user(9L, LocalDateTime.of(2026, 1, 3, 0, 0));
         deleted.setIsDeleted(1);
-        when(mapper.selectIncremental(any(), any(), eq(201))).thenReturn(List.of(deleted));
+        when(mapper.selectHighWatermark()).thenReturn(deleted);
+        when(mapper.selectIncremental(any(), any(), any(), any(), eq(201))).thenReturn(List.of(deleted));
 
         AccountSyncPage page = new AccountSyncServiceImpl(mapper).listIncremental(null, 200);
 
@@ -48,6 +52,15 @@ class AccountSyncServiceImplTest {
             assertThat(item.deleted()).isTrue();
             assertThat(item.status()).isZero();
         });
+    }
+
+    @Test
+    void reusesClientHighWatermarkAcrossPages() {
+        BackupAccountMapper mapper = mock(BackupAccountMapper.class);
+        AccountSyncCursor watermark = new AccountSyncCursor(OffsetDateTime.parse("2026-01-03T00:00:00Z"), 9L);
+        new AccountSyncServiceImpl(mapper).listIncremental(null, watermark, 200);
+        verify(mapper, never()).selectHighWatermark();
+        verify(mapper).selectIncremental(isNull(), isNull(), any(LocalDateTime.class), eq(9L), eq(201));
     }
 
     private static UserEntity user(Long id, LocalDateTime updateTime) {

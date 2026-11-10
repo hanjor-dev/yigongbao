@@ -34,6 +34,16 @@ paths:
           in: query
           required: false
           schema: {$ref: '#/components/schemas/DecimalId'}
+        - name: highWatermarkTime
+          in: query
+          required: false
+          description: 首页响应返回的高水位时间；后续页原样回传以固定本轮快照上界。
+          schema: {$ref: '#/components/schemas/Rfc3339Time'}
+        - name: highWatermarkId
+          in: query
+          required: false
+          description: 与 highWatermarkTime 配套的高水位账号 ID。
+          schema: {$ref: '#/components/schemas/DecimalId'}
         - name: pageSize
           in: query
           required: false
@@ -690,6 +700,13 @@ components:
             updateTime: {$ref: '#/components/schemas/Rfc3339Time'}
             id: {$ref: '#/components/schemas/DecimalId'}
         hasMore: {type: boolean}
+        highWatermark:
+          type: object
+          nullable: true
+          required: [updateTime, id]
+          properties:
+            updateTime: {$ref: '#/components/schemas/Rfc3339Time'}
+            id: {$ref: '#/components/schemas/DecimalId'}
     AccountSyncEnvelope:
       allOf:
         - {$ref: '#/components/schemas/SuccessBase'}
