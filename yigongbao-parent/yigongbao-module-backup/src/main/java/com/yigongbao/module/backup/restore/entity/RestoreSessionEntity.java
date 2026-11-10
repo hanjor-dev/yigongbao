@@ -18,6 +18,9 @@ public class RestoreSessionEntity extends BaseEntity {
     private String manifestSha256;
     private String conflictPolicy;
     private String relationSetHash;
+    private Integer manifestSchemaVersion;
+    private String backupCompleteness;
+    private String relationshipStateHash;
     private String sessionStatus;
     private Integer version;
 }

@@ -7,6 +7,7 @@ import com.yigongbao.module.backup.manifest.OrderManifestService;
 import com.yigongbao.module.backup.manifest.model.ManifestAsset;
 import com.yigongbao.module.backup.manifest.model.ManifestConfirmation;
 import com.yigongbao.module.backup.manifest.model.OrderManifest;
+import com.yigongbao.module.backup.manifest.model.RelationGap;
 import com.yigongbao.module.basic.file.entity.FileDetail;
 import com.yigongbao.module.basic.file.mapper.FileDetailMapper;
 import com.yigongbao.module.basic.file.service.FileDownloadUrlService;
@@ -41,13 +42,21 @@ public class OrderManifestController {
         return ResponseEntity.ok(InternalApiResponse.success(toResponse(service.createManifest(orderId)), "backup-manifest"));
     }
 
+    /** 仅供显式降级任务调用；不会由严格接口自动回退。 */
+    @GetMapping("/{orderId}/manifest/degraded")
+    public ResponseEntity<InternalApiResponse<ManifestResponse>> getDegraded(@PathVariable Long orderId) {
+        return ResponseEntity.ok(InternalApiResponse.success(
+                toResponse(service.createDegradedManifest(orderId)), "backup-manifest-degraded"));
+    }
+
     /** 数据关系残缺属于不可重试的业务异常，避免客户端将其误判为临时 500。 */
     @ExceptionHandler(ManifestResolutionException.class)
     public ResponseEntity<InternalApiResponse<Void>> relationBroken(ManifestResolutionException failure) {
         String requestId = UUID.randomUUID().toString();
         var details = List.of(new InternalApiResponse.ErrorDetail("orderAssetRelation", safeReason(failure.getMessage())));
-        return ResponseEntity.status(BackupErrorCode.RELATION_BROKEN.getHttpStatus())
-                .body(InternalApiResponse.error(BackupErrorCode.RELATION_BROKEN, requestId, null, details));
+        BackupErrorCode code = failure.errorCode();
+        return ResponseEntity.status(code.getHttpStatus())
+                .body(InternalApiResponse.error(code, requestId, null, details));
     }
 
     private static String safeReason(String message) {
@@ -71,10 +80,28 @@ public class OrderManifestController {
                 service.confirmManifest(orderId, revision, command.objectIdentityDigest()), "backup-manifest-confirm"));
     }
 
+    @PostMapping("/{orderId}/manifest/degraded/{revision}/confirm")
+    public ResponseEntity<InternalApiResponse<ManifestConfirmation>> confirmDegraded(
+            @PathVariable Long orderId,
+            @PathVariable String revision,
+            @RequestBody DegradedConfirmCommand command) {
+        if (command == null || command.manifestJcsSha256() == null
+                || command.relationshipStateHash() == null) {
+            throw new IllegalArgumentException("降级清单确认摘要不能为空");
+        }
+        if (!revision.equals(command.manifestJcsSha256())) {
+            throw new IllegalArgumentException("清单版本与摘要不一致");
+        }
+        return ResponseEntity.ok(InternalApiResponse.success(service.confirmDegradedManifest(
+                orderId, revision, command.relationshipStateHash()), "backup-manifest-degraded-confirm"));
+    }
+
     private ManifestResponse toResponse(OrderManifest manifest) {
         List<AssetResponse> assets = manifest.assets().stream().map(this::toAssetResponse).toList();
-        return new ManifestResponse(manifest.revision(), manifest.revision(), manifest.identityDigest(), manifest.orderId(),
-                manifest.order(), manifest.order(), manifest.orderDisplay(), assets, Map.of());
+        return new ManifestResponse(manifest.revision(), manifest.revision(), manifest.identityDigest(),
+                manifest.schemaVersion(), manifest.backupCompleteness().name(), manifest.relationGaps(),
+                manifest.relationGapCount(), manifest.relationGapHash(), manifest.relationshipStateHash(),
+                manifest.orderId(), manifest.order(), manifest.order(), manifest.orderDisplay(), assets, Map.of());
     }
 
     private AssetResponse toAssetResponse(ManifestAsset asset) {
@@ -111,8 +138,13 @@ public class OrderManifestController {
 
     public record ConfirmCommand(String manifestJcsSha256, String objectIdentityDigest) {}
 
+    public record DegradedConfirmCommand(String manifestJcsSha256, String relationshipStateHash) {}
+
     public record ManifestResponse(String manifestRevision, String manifestJcsSha256,
-                                   String objectIdentityDigest, long orderId,
+                                   String objectIdentityDigest, long manifestSchemaVersion,
+                                   String backupCompleteness, List<RelationGap> relationGaps,
+                                   int relationGapCount, String relationGapHash,
+                                   String relationshipStateHash, long orderId,
                                    Map<String, Object> order, Map<String, Object> orderRaw,
                                    Map<String, Object> orderDisplay, List<AssetResponse> assets,
                                    Map<String, Object> downloadGrant) {}

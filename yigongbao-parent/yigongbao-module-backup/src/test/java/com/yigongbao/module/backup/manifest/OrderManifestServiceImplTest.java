@@ -3,7 +3,12 @@ package com.yigongbao.module.backup.manifest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.backup.manifest.model.ManifestAsset;
+import com.yigongbao.module.backup.manifest.model.OrderAssetResolution;
 import com.yigongbao.module.backup.manifest.model.OrderManifest;
+import com.yigongbao.module.backup.manifest.model.RelationGap;
+import com.yigongbao.module.backup.common.enums.BackupErrorCode;
+import com.yigongbao.module.backup.receipt.mapper.OrderBackupReceiptMapper;
+import com.yigongbao.module.backup.receipt.entity.OrderBackupReceiptEntity;
 import com.yigongbao.module.order.service.OrderMainService;
 import com.yigongbao.module.order.vo.order.OrderListVO;
 import org.junit.jupiter.api.Test;
@@ -14,6 +19,7 @@ import ch.qos.logback.core.read.ListAppender;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,8 +32,7 @@ class OrderManifestServiceImplTest {
         OrderMainEntity order = formalOrder();
         when(orderService.getById(7L)).thenReturn(order);
         when(resolver.assetType()).thenReturn("工程文件");
-        when(resolver.resolve(order)).thenReturn(List.of(
-                new ManifestAsset("f-1", "drawing", "orders/7/a.bin", "abc", 3, Map.of())));
+        when(resolver.resolve(order)).thenReturn(List.of(asset("201", "101", "10.1")));
         Logger logger = (Logger) LoggerFactory.getLogger(OrderManifestServiceImpl.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start(); logger.addAppender(appender);
@@ -62,8 +67,7 @@ class OrderManifestServiceImplTest {
         OrderMainEntity order = formalOrder();
         when(orderService.getById(7L)).thenReturn(order);
         when(resolver.assetType()).thenReturn("attachment");
-        ManifestAsset asset = new ManifestAsset("f-1", "attachment", "orders/7/a.bin", "abc", 3,
-                Map.of("relationId", 11L));
+        ManifestAsset asset = asset("201", "101", "10.1");
         when(resolver.resolve(order)).thenReturn(List.of(asset, asset));
         var service = new OrderManifestServiceImpl(orderService, List.of(resolver), new ObjectMapper());
 
@@ -75,6 +79,10 @@ class OrderManifestServiceImplTest {
         assertThat(first.identityDigest()).isEqualTo(second.identityDigest());
         assertThat(first.order()).containsKeys("id", "status", "createTime");
         assertThat(first.assets().get(0).relations()).hasSize(1);
+        assertThat(first.schemaVersion()).isEqualTo(2);
+        assertThat(first.backupCompleteness().name()).isEqualTo("COMPLETE");
+        assertThat(first.relationGaps()).isEmpty();
+        assertThat(first.relationshipStateHash()).matches("[0-9a-f]{64}");
     }
 
     @Test
@@ -88,8 +96,7 @@ class OrderManifestServiceImplTest {
         display.setRebuildProjectList(List.of());
         when(orderService.getById(7L)).thenReturn(order);
         when(orderService.buildOrderListSnapshot(order)).thenReturn(display);
-        when(resolver.resolve(order)).thenReturn(List.of(
-                new ManifestAsset("f-1", "attachment", "orders/7/a.bin", "abc", 3, Map.of())));
+        when(resolver.resolve(order)).thenReturn(List.of(asset("201", "101", "10.1")));
 
         OrderManifest manifest = new OrderManifestServiceImpl(
                 orderService, List.of(resolver), new ObjectMapper()).createManifest(7L);
@@ -117,10 +124,8 @@ class OrderManifestServiceImplTest {
         OrderMainEntity order = formalOrder();
         when(orderService.getById(7L)).thenReturn(order);
         when(resolver.assetType()).thenReturn("attachment");
-        ManifestAsset first = new ManifestAsset("f-1", "attachment", "orders/7/a.bin", "abc", 3,
-                Map.of("relationId", 11L));
-        ManifestAsset second = new ManifestAsset("f-1", "attachment", "orders/7/a.bin", "abc", 3,
-                Map.of("relationId", 12L));
+        ManifestAsset first = asset("201", "101", "10.1");
+        ManifestAsset second = asset("201", "102", "10.2");
         when(resolver.resolve(order)).thenReturn(List.of(first, second));
 
         var manifest = new OrderManifestServiceImpl(orderService, List.of(resolver), new ObjectMapper())
@@ -133,14 +138,14 @@ class OrderManifestServiceImplTest {
     @Test
     void resolverFailureFailsWholeOrder() {
         OrderMainEntity order = formalOrder();
+        IllegalStateException resolverFailure = new IllegalStateException("unreadable relation");
         when(orderService.getById(7L)).thenReturn(order);
         when(resolver.assetType()).thenReturn("drawing");
-        when(resolver.resolve(order)).thenThrow(new IllegalStateException("unreadable relation"));
+        when(resolver.resolve(order)).thenThrow(resolverFailure);
         var service = new OrderManifestServiceImpl(orderService, List.of(resolver), new ObjectMapper());
 
         assertThatThrownBy(() -> service.createManifest(7L))
-                .isInstanceOf(ManifestResolutionException.class)
-                .hasMessageContaining("drawing");
+                .isSameAs(resolverFailure);
     }
 
     @Test
@@ -154,6 +159,89 @@ class OrderManifestServiceImplTest {
                 .isInstanceOf(ManifestResolutionException.class);
     }
 
+    @Test
+    void degradedManifestIncludesRealAssetsAndStructuredGaps() {
+        OrderMainEntity order = formalOrder();
+        when(orderService.getById(7L)).thenReturn(order);
+        when(resolver.resolveWithGaps(order)).thenReturn(new OrderAssetResolution(
+                List.of(asset("201", "101", "10.2")), List.of(gap("100", "200"))));
+
+        OrderManifest manifest = new OrderManifestServiceImpl(orderService, List.of(resolver),
+                new ObjectMapper(), mock(OrderBackupReceiptMapper.class)).createDegradedManifest(7L);
+
+        assertThat(manifest.schemaVersion()).isEqualTo(2);
+        assertThat(manifest.backupCompleteness().name()).isEqualTo("INCOMPLETE");
+        assertThat(manifest.assets()).extracting(ManifestAsset::assetId).containsExactly("201");
+        assertThat(manifest.relationGaps()).singleElement()
+                .extracting(RelationGap::reasonCode).isEqualTo("FILE_RECORD_NOT_FOUND");
+        assertThat(manifest.relationGapCount()).isEqualTo(1);
+        assertThat(manifest.relationshipStateHash()).matches("[0-9a-f]{64}");
+    }
+
+    @Test
+    void degradedManifestAllowsZeroAssetsButRejectsAStateWithoutAnyGap() {
+        OrderMainEntity order = formalOrder();
+        when(orderService.getById(7L)).thenReturn(order);
+        when(resolver.resolveWithGaps(order)).thenReturn(
+                new OrderAssetResolution(List.of(), List.of(gap("100", "200"))),
+                new OrderAssetResolution(List.of(asset("200", "100", "10.1")), List.of()));
+        OrderManifestServiceImpl service = new OrderManifestServiceImpl(orderService, List.of(resolver),
+                new ObjectMapper(), mock(OrderBackupReceiptMapper.class));
+
+        assertThat(service.createDegradedManifest(7L).assets()).isEmpty();
+        assertThatThrownBy(() -> service.createDegradedManifest(7L))
+                .isInstanceOf(ManifestResolutionException.class)
+                .extracting(error -> ((ManifestResolutionException) error).errorCode())
+                .isEqualTo(BackupErrorCode.STATE_CONFLICT);
+    }
+
+    @Test
+    void terminalReceiptPreventsCreatingAnotherDegradedManifest() {
+        OrderBackupReceiptMapper receiptMapper = mock(OrderBackupReceiptMapper.class);
+        OrderBackupReceiptEntity terminal = new OrderBackupReceiptEntity();
+        terminal.setReceiptStatus("ACTIVE");
+        when(receiptMapper.selectCurrentActive(7L)).thenReturn(terminal);
+        OrderManifestServiceImpl service = new OrderManifestServiceImpl(orderService, List.of(resolver),
+                new ObjectMapper(), receiptMapper);
+
+        assertThatThrownBy(() -> service.createDegradedManifest(7L))
+                .isInstanceOf(ManifestResolutionException.class)
+                .extracting(error -> ((ManifestResolutionException) error).errorCode())
+                .isEqualTo(BackupErrorCode.STATE_CONFLICT);
+        verifyNoInteractions(resolver);
+    }
+
+    @Test
+    void degradedConfirmationAcceptsSameStateAndRejectsEveryRelationshipDrift() {
+        OrderMainEntity order = formalOrder();
+        when(orderService.getById(7L)).thenReturn(order);
+        OrderAssetResolution baseline = new OrderAssetResolution(
+                List.of(asset("201", "101", "10.2")), List.of(gap("100", "200")));
+        when(resolver.resolveWithGaps(order)).thenReturn(baseline);
+        OrderManifestServiceImpl service = new OrderManifestServiceImpl(orderService, List.of(resolver),
+                new ObjectMapper(), mock(OrderBackupReceiptMapper.class));
+        OrderManifest manifest = service.createDegradedManifest(7L);
+
+        assertThat(service.confirmDegradedManifest(7L, manifest.revision(), manifest.relationshipStateHash())
+                .identityDigest()).isEqualTo(manifest.relationshipStateHash());
+
+        List<OrderAssetResolution> changedStates = List.of(
+                new OrderAssetResolution(List.of(asset("201", "101", "10.2"), asset("200", "100", "10.1")), List.of()),
+                new OrderAssetResolution(List.of(asset("201", "101", "10.2")),
+                        List.of(gap("100", "200"), gap("102", "202"))),
+                new OrderAssetResolution(List.of(asset("202", "101", "10.2")), List.of(gap("100", "200"))),
+                new OrderAssetResolution(List.of(asset("201", "103", "10.2")), List.of(gap("100", "200")))
+        );
+        for (OrderAssetResolution changed : changedStates) {
+            when(resolver.resolveWithGaps(order)).thenReturn(changed);
+            assertThatThrownBy(() -> service.confirmDegradedManifest(
+                    7L, manifest.revision(), manifest.relationshipStateHash()))
+                    .isInstanceOf(ManifestResolutionException.class)
+                    .extracting(error -> ((ManifestResolutionException) error).errorCode())
+                    .isEqualTo(BackupErrorCode.MANIFEST_CHANGED);
+        }
+    }
+
     private static OrderMainEntity formalOrder() {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(7L);
@@ -162,5 +250,28 @@ class OrderManifestServiceImplTest {
         order.setOrderCode("ORD-7");
         order.setCreateTime(java.time.LocalDateTime.of(2026, 1, 2, 3, 4));
         return order;
+    }
+
+    private static ManifestAsset asset(String fileId, String sourceRecordId, String value) {
+        String owner = RelationshipStateHasher.relationOwnerKey("ORDER_FILE", sourceRecordId);
+        String relationHash = RelationshipStateHasher.relationHash(
+                "ORDER_FILE", sourceRecordId, value, fileId);
+        Map<String, Object> relation = new LinkedHashMap<>();
+        relation.put("relationKind", "ORDER_FILE");
+        relation.put("sourceRecordId", sourceRecordId);
+        relation.put("relationOwnerKey", owner);
+        relation.put("relationValue", value);
+        relation.put("originalFileId", fileId);
+        relation.put("relationVersion", "0");
+        relation.put("relationHash", relationHash);
+        return new ManifestAsset(fileId, "file", "orders/7/" + fileId + ".bin",
+                fileId + ".bin", "a".repeat(64), 3, List.of(relation));
+    }
+
+    private static RelationGap gap(String sourceRecordId, String fileId) {
+        String owner = RelationshipStateHasher.relationOwnerKey("ORDER_FILE", sourceRecordId);
+        return new RelationGap("ORDER_FILE", sourceRecordId, owner, "10.1", fileId,
+                "FILE_RECORD_NOT_FOUND", "订单文件不存在: " + fileId,
+                RelationshipStateHasher.relationHash("ORDER_FILE", sourceRecordId, "10.1", fileId));
     }
 }

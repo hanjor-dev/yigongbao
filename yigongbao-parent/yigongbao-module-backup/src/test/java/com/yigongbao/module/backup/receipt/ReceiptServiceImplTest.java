@@ -4,7 +4,9 @@ import com.yigongbao.module.backup.receipt.entity.OrderBackupReceiptEntity;
 import com.yigongbao.module.backup.receipt.mapper.OrderBackupReceiptMapper;
 import com.yigongbao.module.backup.receipt.model.ReceiptCommand;
 import com.yigongbao.module.backup.common.enums.BackupErrorCode;
+import com.yigongbao.module.backup.manifest.model.BackupCompleteness;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -38,14 +40,16 @@ class ReceiptServiceImplTest {
     private final ReceiptCommand.ReceiptObject object = new ReceiptCommand.ReceiptObject(
             "asset-1", 1L, "drawing", "COS", "", "orders/1/a.pdf", "*", 10L, "c".repeat(64));
     private final ReceiptCommand command = new ReceiptCommand(1L, "rev-1", "a".repeat(64),
-            "b".repeat(64), 1, 10L, "idem-1", 1, LocalDateTime.now(), java.util.List.of(object));
+            "b".repeat(64), 1, 10L, "idem-1", 1, BackupCompleteness.COMPLETE,
+            0, "d".repeat(64), "e".repeat(64), LocalDateTime.now(), java.util.List.of(object));
 
     @Test
     void sameIdempotencyAndDigestReturnsExistingReceipt() {
-        OrderBackupReceiptEntity existing = new OrderBackupReceiptEntity();
-        existing.setManifestSha256(command.manifestSha256());
-        existing.setPackageSha256(command.packageSha256());
+        OrderBackupReceiptEntity existing = matchingExisting(command);
+        existing.setId(10L);
+        existing.setReceiptVersion(2);
         when(mapper.selectByIdempotencyKey("idem-1")).thenReturn(existing);
+        when(objectMapper.selectList(any())).thenReturn(java.util.List.of(storedObject(10L, object)));
 
         assertThat(service.put(command)).isSameAs(existing);
         verify(mapper, never()).insert(any(OrderBackupReceiptEntity.class));
@@ -73,31 +77,131 @@ class ReceiptServiceImplTest {
     }
 
     @Test
-    void newReceiptClosesPreviousCurrentReceiptBeforeInsert() {
+    void inactiveHistoricalReceiptDoesNotBlockNewTerminalReceipt() {
         OrderBackupReceiptEntity previous = new OrderBackupReceiptEntity();
         previous.setId(8L);
         previous.setReceiptVersion(1);
+        previous.setReceiptStatus("SUSPENDED");
+        when(mapper.selectCurrent(1L)).thenReturn(previous);
+        when(mapper.selectLatestForUpdate(1L)).thenReturn(previous);
+
+        ReceiptCommand next = new ReceiptCommand(command.orderId(), command.manifestRevision(),
+                command.manifestSha256(), command.packageSha256(), command.fileCount(),
+                command.sourceTotalSize(), "idem-2", 1, command.backupCompleteness(),
+                command.relationGapCount(), command.relationGapHash(), command.relationshipStateHash(),
+                command.backupCompletedAt(), command.objects());
+        service.put(next);
+
+        verify(mapper).clearCurrent(1L);
+        org.mockito.ArgumentCaptor<OrderBackupReceiptEntity> inserted =
+                org.mockito.ArgumentCaptor.forClass(OrderBackupReceiptEntity.class);
+        verify(mapper).insert(inserted.capture());
+        assertThat(inserted.getValue().getReceiptVersion()).isEqualTo(2);
+    }
+
+    @Test
+    void activeReceiptIsTerminalEvenWhenNewReceiptVersionIsHigher() {
+        OrderBackupReceiptEntity previous = new OrderBackupReceiptEntity();
+        previous.setReceiptVersion(1);
+        previous.setReceiptStatus("ACTIVE");
         when(mapper.selectCurrent(1L)).thenReturn(previous);
 
         ReceiptCommand next = new ReceiptCommand(command.orderId(), command.manifestRevision(),
                 command.manifestSha256(), command.packageSha256(), command.fileCount(),
-                command.sourceTotalSize(), "idem-2", 2, command.backupCompletedAt(), command.objects());
-        service.put(next);
-
-        verify(mapper).clearCurrent(1L);
-        verify(mapper).insert(any(OrderBackupReceiptEntity.class));
+                command.sourceTotalSize(), "idem-2", 2, BackupCompleteness.INCOMPLETE,
+                1, "f".repeat(64), "9".repeat(64), command.backupCompletedAt(), command.objects());
+        assertThatThrownBy(() -> service.put(next))
+                .isInstanceOf(ReceiptConflictException.class)
+                .extracting(error -> ((ReceiptConflictException) error).errorCode())
+                .isEqualTo(BackupErrorCode.STATE_CONFLICT);
+        verify(mapper, never()).clearCurrent(1L);
+        verify(mapper, never()).insert(any(OrderBackupReceiptEntity.class));
     }
 
     @Test
-    void receiptVersionMustIncreaseBeyondCurrentVersion() {
-        OrderBackupReceiptEntity previous = new OrderBackupReceiptEntity();
-        previous.setReceiptVersion(1);
-        when(mapper.selectCurrent(1L)).thenReturn(previous);
+    void idempotencyKeyCannotReturnReceiptOwnedByAnotherOrder() {
+        OrderBackupReceiptEntity existing = matchingExisting(command);
+        existing.setOrderId(99L);
+        when(mapper.selectByIdempotencyKey("idem-1")).thenReturn(existing);
 
         assertThatThrownBy(() -> service.put(command))
                 .isInstanceOf(ReceiptConflictException.class)
-                .hasMessageContaining("版本");
-        verify(mapper, never()).clearCurrent(1L);
-        verify(mapper, never()).insert(any(OrderBackupReceiptEntity.class));
+                .extracting(error -> ((ReceiptConflictException) error).errorCode())
+                .isEqualTo(BackupErrorCode.IDEMPOTENCY_KEY_REUSED);
+    }
+
+    @Test
+    void differentCompletenessUnderSameIdempotencyKeyIsRejected() {
+        OrderBackupReceiptEntity existing = new OrderBackupReceiptEntity();
+        existing.setManifestSha256(command.manifestSha256());
+        existing.setPackageSha256(command.packageSha256());
+        existing.setBackupCompleteness("COMPLETE");
+        existing.setRelationGapCount(0);
+        existing.setRelationGapHash(command.relationGapHash());
+        existing.setRelationshipStateHash(command.relationshipStateHash());
+        existing.setBackupCompleteness("INCOMPLETE");
+        existing.setRelationGapCount(1);
+        existing.setRelationGapHash("f".repeat(64));
+        existing.setRelationshipStateHash("9".repeat(64));
+        when(mapper.selectByIdempotencyKey("idem-1")).thenReturn(existing);
+
+        assertThatThrownBy(() -> service.put(command))
+                .isInstanceOf(ReceiptConflictException.class)
+                .extracting(error -> ((ReceiptConflictException) error).errorCode())
+                .isEqualTo(BackupErrorCode.IDEMPOTENCY_KEY_REUSED);
+    }
+
+    @Test
+    void uniqueConstraintRaceWithDifferentIdempotencyKeyBecomesStateConflict() {
+        OrderBackupReceiptEntity winner = new OrderBackupReceiptEntity();
+        winner.setReceiptStatus("ACTIVE");
+        when(mapper.selectCurrent(1L)).thenReturn(null, winner);
+        when(mapper.insert(any(OrderBackupReceiptEntity.class)))
+                .thenThrow(new DuplicateKeyException("current order winner"));
+
+        assertThatThrownBy(() -> service.put(command))
+                .isInstanceOf(ReceiptConflictException.class)
+                .extracting(error -> ((ReceiptConflictException) error).errorCode())
+                .isEqualTo(BackupErrorCode.STATE_CONFLICT);
+    }
+
+    @Test
+    void persistsCompletenessAndRelationshipStateEvidence() {
+        service.put(command);
+
+        org.mockito.ArgumentCaptor<OrderBackupReceiptEntity> captor =
+                org.mockito.ArgumentCaptor.forClass(OrderBackupReceiptEntity.class);
+        verify(mapper).insert(captor.capture());
+        assertThat(captor.getValue().getBackupCompleteness()).isEqualTo("COMPLETE");
+        assertThat(captor.getValue().getRelationGapCount()).isZero();
+        assertThat(captor.getValue().getRelationGapHash()).isEqualTo("d".repeat(64));
+        assertThat(captor.getValue().getRelationshipStateHash()).isEqualTo("e".repeat(64));
+    }
+
+    private static OrderBackupReceiptEntity matchingExisting(ReceiptCommand command) {
+        OrderBackupReceiptEntity existing = new OrderBackupReceiptEntity();
+        existing.setOrderId(command.orderId());
+        existing.setManifestRevision(command.manifestRevision());
+        existing.setManifestSha256(command.manifestSha256());
+        existing.setPackageSha256(command.packageSha256());
+        existing.setFileCount(command.fileCount());
+        existing.setSourceTotalSize(command.sourceTotalSize());
+        existing.setReceiptVersion(command.receiptVersion());
+        existing.setBackupCompletedAt(command.backupCompletedAt());
+        existing.setBackupCompleteness(command.backupCompleteness().name());
+        existing.setRelationGapCount(command.relationGapCount());
+        existing.setRelationGapHash(command.relationGapHash());
+        existing.setRelationshipStateHash(command.relationshipStateHash());
+        return existing;
+    }
+
+    private static com.yigongbao.module.backup.receipt.entity.OrderBackupReceiptObjectEntity storedObject(
+            Long receiptId, ReceiptCommand.ReceiptObject item) {
+        var row = new com.yigongbao.module.backup.receipt.entity.OrderBackupReceiptObjectEntity();
+        row.setReceiptId(receiptId); row.setAssetIdentity(item.assetIdentity()); row.setFileId(item.fileId());
+        row.setAssetType(item.assetType()); row.setPlatform(item.platform()); row.setBucket(item.bucket());
+        row.setObjectKey(item.objectKey()); row.setVersionIdentity(item.versionIdentity());
+        row.setSizeBytes(item.sizeBytes()); row.setSha256(item.sha256());
+        return row;
     }
 }

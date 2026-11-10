@@ -19,6 +19,10 @@ public class OrderBackupReceiptEntity extends BaseEntity {
     private Long sourceTotalSize;
     private String localIdempotencyKey;
     private Integer receiptVersion;
+    private String backupCompleteness;
+    private Integer relationGapCount;
+    private String relationGapHash;
+    private String relationshipStateHash;
     private Long previousReceiptId;
     private Integer isCurrent;
     private Integer stateVersion;

@@ -13,6 +13,8 @@ public class RestorePlanEntity extends BaseEntity {
     private Long sessionId;
     private String signedPlanDigest;
     private String relationSetHash;
+    private String relationshipStateHash;
+    private String relationGapsJson;
     private String orderVersionToken;
     private String versionTokensJson;
     private String uploadTargetsJson;

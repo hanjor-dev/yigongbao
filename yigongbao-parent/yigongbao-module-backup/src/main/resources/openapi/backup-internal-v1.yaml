@@ -128,6 +128,45 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/Conflict'}
         '412': {$ref: '#/components/responses/PreconditionFailed'}
+  /internal/backup/v1/orders/{orderId}/manifest/degraded:
+    get:
+      tags: [Manifest]
+      operationId: getDegradedOrderManifest
+      description: 仅供管理员显式降级备份使用；不会被严格备份、自动备份或失败重试调用。
+      parameters:
+        - {$ref: '#/components/parameters/OrderId'}
+      responses:
+        '200':
+          description: 包含真实资产和结构化关系缺口的 v2 降级清单
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManifestEnvelope'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/DependencyUnavailable'}
+  /internal/backup/v1/orders/{orderId}/manifest/degraded/{revision}/confirm:
+    post:
+      tags: [Manifest]
+      operationId: confirmDegradedOrderManifest
+      parameters:
+        - {$ref: '#/components/parameters/OrderId'}
+        - {$ref: '#/components/parameters/ManifestRevision'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DegradedManifestConfirmRequest'}
+      responses:
+        '200':
+          description: 降级关系状态确认结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManifestConfirmEnvelope'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '412': {$ref: '#/components/responses/PreconditionFailed'}
   /internal/backup/v1/receipts/{orderId}:
     put:
       tags: [Receipt]
@@ -697,15 +736,36 @@ components:
           properties:
             data:
               type: object
-              required: [manifestRevision, manifestJcsSha256, order, orderRaw, orderDisplay, assets, downloadGrant]
+              required: [manifestSchemaVersion, backupCompleteness, manifestRevision, manifestJcsSha256, order, orderRaw, orderDisplay, assets, relationGaps, relationGapCount, relationGapHash, relationshipStateHash, downloadGrant]
               properties:
+                manifestSchemaVersion: {type: integer, minimum: 2}
+                backupCompleteness: {type: string, enum: [COMPLETE, INCOMPLETE]}
                 manifestRevision: {type: string}
                 manifestJcsSha256: {$ref: '#/components/schemas/Sha256'}
                 order: {type: object, additionalProperties: true}
                 orderRaw: {type: object, additionalProperties: true, description: order_main完整原始快照}
                 orderDisplay: {type: object, additionalProperties: true, description: 完整OrderListVO展示快照}
                 assets: {type: array, items: {$ref: '#/components/schemas/ManifestAsset'}}
+                relationGaps: {type: array, items: {$ref: '#/components/schemas/RelationGap'}}
+                relationGapCount: {type: integer, minimum: 0}
+                relationGapHash: {$ref: '#/components/schemas/Sha256'}
+                relationshipStateHash: {$ref: '#/components/schemas/Sha256'}
                 downloadGrant: {type: object, additionalProperties: true}
+    RelationGap:
+      type: object
+      additionalProperties: false
+      required: [relationKind, sourceRecordId, relationOwnerKey, relationValue, originalFileId, reasonCode, reason, relationHash]
+      properties:
+        relationKind: {type: string}
+        sourceRecordId: {type: string}
+        relationOwnerKey: {$ref: '#/components/schemas/Sha256'}
+        relationValue: {type: [string, 'null']}
+        originalFileId: {type: [string, 'null']}
+        reasonCode:
+          type: string
+          enum: [FILE_ID_MISSING, FILE_RECORD_NOT_FOUND, FILE_RECORD_DELETED, FILE_SIZE_MISSING, OBJECT_KEY_MISSING, ORIGINAL_FILENAME_MISSING, URL_TARGET_NOT_FOUND, URL_TARGET_AMBIGUOUS]
+        reason: {type: string}
+        relationHash: {$ref: '#/components/schemas/Sha256'}
     ManifestConfirmRequest:
       type: object
       additionalProperties: false
@@ -722,6 +782,13 @@ components:
               type: object
               required: [confirmedRevision]
               properties: {confirmedRevision: {type: string}}
+    DegradedManifestConfirmRequest:
+      type: object
+      additionalProperties: false
+      required: [manifestJcsSha256, relationshipStateHash]
+      properties:
+        manifestJcsSha256: {$ref: '#/components/schemas/Sha256'}
+        relationshipStateHash: {$ref: '#/components/schemas/Sha256'}
     ReceiptPutRequest:
       type: object
       additionalProperties: false
@@ -732,6 +799,10 @@ components:
         packageSha256: {$ref: '#/components/schemas/Sha256'}
         fileCount: {type: integer, minimum: 0}
         totalSize: {$ref: '#/components/schemas/ByteCount'}
+        backupCompleteness: {type: string, enum: [COMPLETE, INCOMPLETE], default: COMPLETE, description: v1省略时按COMPLETE处理}
+        relationGapCount: {type: integer, minimum: 0, default: 0}
+        relationGapHash: {$ref: '#/components/schemas/Sha256'}
+        relationshipStateHash: {$ref: '#/components/schemas/Sha256'}
         completedAt: {$ref: '#/components/schemas/Rfc3339Time'}
         objects:
           type: array
@@ -774,12 +845,16 @@ components:
           properties:
             data:
               type: object
-              required: [receiptId, receiptVersion, status, stateVersion]
+              required: [receiptId, receiptVersion, status, stateVersion, backupCompleteness, relationGapCount]
               properties:
                 receiptId: {$ref: '#/components/schemas/DecimalId'}
                 receiptVersion: {type: integer, minimum: 1}
                 status: {type: string, enum: [ACTIVE, SUSPENDED, INVALIDATED]}
                 stateVersion: {type: integer, minimum: 0}
+                backupCompleteness: {type: string, enum: [COMPLETE, INCOMPLETE]}
+                relationGapCount: {type: integer, minimum: 0}
+                relationGapHash: {$ref: '#/components/schemas/Sha256'}
+                relationshipStateHash: {$ref: '#/components/schemas/Sha256'}
     UserPageEnvelope:
       allOf:
         - {$ref: '#/components/schemas/SuccessBase'}
@@ -818,6 +893,13 @@ components:
         requestDigest: {$ref: '#/components/schemas/Sha256'}
         assetSetDigest: {$ref: '#/components/schemas/Sha256'}
         relationSetHash: {$ref: '#/components/schemas/Sha256'}
+        manifestSchemaVersion: {type: integer, minimum: 1, default: 1}
+        backupCompleteness: {type: string, enum: [COMPLETE, INCOMPLETE], default: COMPLETE}
+        relationshipStateHash: {$ref: '#/components/schemas/Sha256'}
+        relationGaps:
+          type: array
+          description: v2 备份关系缺口证据，仅用于关系状态校验，不生成上传目标。
+          items: {$ref: '#/components/schemas/RelationGap'}
         assets:
           type: array
           description: 本地 ZIP 中固化的历史资产与关联快照；恢复计划以此为准。

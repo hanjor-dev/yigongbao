@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.backup.manifest.OrderManifestService;
+import com.yigongbao.module.backup.manifest.RelationshipStateHasher;
 import com.yigongbao.module.backup.manifest.model.ManifestAsset;
 import com.yigongbao.module.backup.manifest.model.OrderManifest;
 import com.yigongbao.module.backup.common.enums.BackupErrorCode;
@@ -107,7 +108,7 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
         OrderManifest manifest = resolveCurrentManifest(orderId, command);
         if (manifest != null) {
             verifyManifest(command, manifest);
-            verifyRelationshipOwnership(command, manifest);
+            if (command.manifestSchemaVersion() < 2) verifyRelationshipOwnership(command, manifest);
         }
         String externalId = UUID.randomUUID().toString();
         RestoreSessionEntity session = new RestoreSessionEntity();
@@ -119,6 +120,9 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
         session.setManifestSha256(command.manifestSha256());
         session.setConflictPolicy(command.conflictPolicy());
         session.setRelationSetHash(command.relationSetHash());
+        session.setManifestSchemaVersion(command.manifestSchemaVersion());
+        session.setBackupCompleteness(command.backupCompleteness());
+        session.setRelationshipStateHash(command.relationshipStateHash());
         session.setSessionStatus(STATUS_PREPARED);
         session.setVersion(0);
         try {
@@ -173,6 +177,8 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
         RestorePlanEntity plan = new RestorePlanEntity();
         plan.setSessionId(session.getId());
         plan.setRelationSetHash(command.relationSetHash());
+        plan.setRelationshipStateHash(command.relationshipStateHash());
+        plan.setRelationGapsJson(write(command.relationGaps()));
         plan.setOrderVersionToken(order.getVersion() == null ? "0" : order.getVersion().toString());
         plan.setVersionTokensJson(write(Map.of("order", plan.getOrderVersionToken())));
         plan.setUploadTargetsJson(write(targets));
@@ -209,6 +215,7 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
             throw new RestoreProtocolException(BackupErrorCode.PLAN_CHANGED, "恢复计划不存在、已失效或摘要不一致");
         }
         Map<String, TargetPlan> targets = readTargets(plan.getUploadTargetsJson());
+        revalidateBeforeCommit(session, plan, targets);
         Map<String, UploadedAsset> uploads = new LinkedHashMap<>();
         for (UploadedAsset upload : command.uploads()) {
             if (upload == null || blank(upload.assetIdentity()) || uploads.putIfAbsent(upload.assetIdentity(), upload) != null) {
@@ -449,6 +456,14 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
      * 默认 REJECT 仍必须解析当前清单，以防把历史资产写入已变更的订单关系。
      */
     private OrderManifest resolveCurrentManifest(Long orderId, PrepareCommand command) {
+        if (command.manifestSchemaVersion() >= 2) {
+            try {
+                return manifestService.createRelationshipState(orderId);
+            } catch (RuntimeException ex) {
+                throw new RestoreProtocolException(BackupErrorCode.RESTORE_CONFLICT,
+                        "无法解析线上订单当前关系状态: " + ex.getMessage());
+            }
+        }
         try {
             return manifestService.createManifest(orderId);
         } catch (RuntimeException ex) {
@@ -469,7 +484,9 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
         List<String> identities = assets.stream().map(RestoreAsset::assetIdentity).sorted().toList();
         String assetDigest = sha256(write(identities));
         String relationDigest = canonicalRelationSetDigest(assets);
-        String requestDigest = sha256(orderId + "\n" + command.manifestSha256() + "\n" + assetDigest + "\n" + relationDigest);
+        String relationshipDigest = command.manifestSchemaVersion() >= 2
+                ? command.relationshipStateHash() : relationDigest;
+        String requestDigest = sha256(orderId + "\n" + command.manifestSha256() + "\n" + assetDigest + "\n" + relationshipDigest);
         if (!assetDigest.equals(command.assetSetDigest()) || !relationDigest.equals(command.relationSetHash())
                 || !requestDigest.equals(command.requestDigest())) {
             log.warn("恢复清单摘要校验失败｜订单ID={}｜资产数={}｜资产摘要[请求={},重算={}]｜关系摘要[请求={},重算={}]｜请求摘要[请求={},重算={}]",
@@ -477,6 +494,17 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
                     shortHash(command.relationSetHash()), shortHash(relationDigest),
                     shortHash(command.requestDigest()), shortHash(requestDigest));
             throw new RestoreProtocolException(BackupErrorCode.OBJECT_EVIDENCE_INVALID, "恢复清单摘要校验失败");
+        }
+        if (command.manifestSchemaVersion() >= 2) {
+            RelationshipStateHasher.StateDigests state;
+            try {
+                state = RelationshipStateHasher.summarize(toManifestAssets(command.assets()), toManifestGaps(command.relationGaps()));
+            } catch (RuntimeException invalid) {
+                throw new RestoreProtocolException(BackupErrorCode.OBJECT_EVIDENCE_INVALID, "恢复 v2 关系状态证据非法");
+            }
+            if (!state.relationshipStateHash().equals(command.relationshipStateHash())) {
+                throw new RestoreProtocolException(BackupErrorCode.OBJECT_EVIDENCE_INVALID, "恢复 v2 关系状态摘要不一致");
+            }
         }
         for (RestoreAsset asset : assets) {
             if (blank(asset.assetIdentity()) || asset.size() < 0 || blank(asset.platform())) {
@@ -513,8 +541,22 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
     }
 
     private void verifyManifest(PrepareCommand c, OrderManifest manifest) {
+        if (c.manifestSchemaVersion() >= 2) {
+            if ("REJECT".equals(c.conflictPolicy())) {
+                if (!c.manifestRevision().equals(manifest.revision())
+                        || !c.relationshipStateHash().equals(manifest.relationshipStateHash())) {
+                    throw new RestoreProtocolException(BackupErrorCode.MANIFEST_CHANGED, "线上订单关系状态已变化，拒绝覆盖恢复");
+                }
+            } else {
+                RestoreRelationshipTransitionPolicy.validateOverwrite(toManifestAssets(c.assets()),
+                        toManifestGaps(c.relationGaps()), manifest.assets(), manifest.relationGaps());
+            }
+            return;
+        }
         if ("REJECT".equals(c.conflictPolicy()) && (!c.manifestRevision().equals(manifest.revision())
-                || !c.manifestSha256().equals(manifest.revision()))) throw new RestoreProtocolException(BackupErrorCode.MANIFEST_CHANGED, "线上订单文件已变化，拒绝覆盖恢复");
+                || !c.manifestSha256().equals(manifest.revision()))) {
+            throw new RestoreProtocolException(BackupErrorCode.MANIFEST_CHANGED, "线上订单文件已变化，拒绝覆盖恢复");
+        }
     }
 
     /**
@@ -549,6 +591,10 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
         if (orderId == null || c == null || blank(c.manifestRevision()) || blank(c.manifestSha256())
                 || blank(c.conflictPolicy()) || blank(c.requestDigest()) || blank(c.assetSetDigest())
                 || blank(c.relationSetHash()) || blank(key)) throw new IllegalArgumentException("恢复准备参数不完整");
+        if (c.manifestSchemaVersion() >= 2 && (blank(c.relationshipStateHash())
+                || !("COMPLETE".equals(c.backupCompleteness()) || "INCOMPLETE".equals(c.backupCompleteness())))) {
+            throw new IllegalArgumentException("恢复 v2 关系状态参数不完整");
+        }
         // 空文件订单无需恢复；拒绝创建注定无法提交的空会话，且此类业务拒绝不应进入重试。
         if (c.assets() == null || c.assets().isEmpty()) {
             throw new RestoreProtocolException(BackupErrorCode.RESTORE_CONFLICT, "恢复订单不含关联文件，无需创建恢复会话");
@@ -558,6 +604,61 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
         try { return json.readValue(value, new TypeReference<LinkedHashMap<String, TargetPlan>>() {}); }
         catch (Exception ex) { throw new IllegalStateException("恢复计划对象数据损坏", ex); }
     }
+
+    private void revalidateBeforeCommit(RestoreSessionEntity session, RestorePlanEntity plan,
+                                        Map<String, TargetPlan> targets) {
+        if (session.getManifestSchemaVersion() == null || session.getManifestSchemaVersion() < 2) return;
+        OrderMainEntity lockedOrder = orderMapper.selectOne(new LambdaQueryWrapper<OrderMainEntity>()
+                .eq(OrderMainEntity::getId, session.getOrderId()).last("LIMIT 1 FOR UPDATE"));
+        if (lockedOrder == null) {
+            throw new RestoreProtocolException(BackupErrorCode.RESTORE_CONFLICT, "提交前订单已删除或不存在");
+        }
+        OrderManifest current;
+        try {
+            current = manifestService.createRelationshipStateForUpdate(session.getOrderId());
+        } catch (RestoreProtocolException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            throw new RestoreProtocolException(BackupErrorCode.RESTORE_CONFLICT,
+                    "提交前无法解析线上订单当前关系状态: " + ex.getMessage());
+        }
+        if ("REJECT".equals(session.getConflictPolicy())) {
+            if (!session.getManifestRevision().equals(current.revision())
+                    || !session.getRelationshipStateHash().equals(current.relationshipStateHash())) {
+                throw new RestoreProtocolException(BackupErrorCode.MANIFEST_CHANGED, "恢复准备后线上关系状态已变化");
+            }
+            return;
+        }
+        List<ManifestAsset> backupAssets = targets.values().stream().map(target -> new ManifestAsset(
+                target.assetIdentity(), "RESTORE", target.objectKey(), target.originalFilename(),
+                target.expectedSha256(), target.expectedSize(), target.relations())).toList();
+        RestoreRelationshipTransitionPolicy.validateOverwrite(backupAssets, readGaps(plan.getRelationGapsJson()),
+                current.assets(), current.relationGaps());
+    }
+
+    private List<com.yigongbao.module.backup.manifest.model.RelationGap> readGaps(String value) {
+        if (blank(value)) return List.of();
+        try {
+            List<RestoreSessionService.RelationGap> gaps = json.readValue(value, new TypeReference<List<RestoreSessionService.RelationGap>>() {});
+            return toManifestGaps(gaps);
+        } catch (Exception ex) {
+            throw new RestoreProtocolException(BackupErrorCode.OBJECT_EVIDENCE_INVALID, "恢复计划关系缺口证据损坏");
+        }
+    }
+
+    private static List<ManifestAsset> toManifestAssets(List<RestoreAsset> assets) {
+        return (assets == null ? List.<RestoreAsset>of() : assets).stream().map(asset -> new ManifestAsset(
+                asset.assetIdentity(), "RESTORE", value(asset.sourceObjectKey(), "restore"),
+                asset.originalFilename(), asset.sha256(), asset.size(), asset.relations())).toList();
+    }
+
+    private static List<com.yigongbao.module.backup.manifest.model.RelationGap> toManifestGaps(List<RestoreSessionService.RelationGap> gaps) {
+        return (gaps == null ? List.<RestoreSessionService.RelationGap>of() : gaps).stream().map(gap -> new com.yigongbao.module.backup.manifest.model.RelationGap(
+                gap.relationKind(), gap.sourceRecordId(), gap.relationOwnerKey(), gap.relationValue(),
+                gap.originalFileId(), gap.reasonCode(), gap.reason(), gap.relationHash())).toList();
+    }
+
+    private static String value(String value, String fallback) { return blank(value) ? fallback : value; }
     private String write(Object value) { try { return json.writeValueAsString(value); } catch (Exception ex) { throw new IllegalStateException("恢复数据序列化失败", ex); } }
     private static String safeFilename(String assetId, String name) { return assetId + "-" + (blank(name) ? "file" : name.replaceAll("[\\\\/:*?\"<>|]", "_")); }
     private static String extension(String name) { int dot = name == null ? -1 : name.lastIndexOf('.'); return dot < 0 ? null : name.substring(dot + 1); }

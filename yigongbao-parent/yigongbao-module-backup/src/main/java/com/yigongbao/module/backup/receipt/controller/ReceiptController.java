@@ -6,6 +6,7 @@ import com.yigongbao.module.backup.receipt.ReceiptConflictException;
 import com.yigongbao.module.backup.common.enums.BackupErrorCode;
 import com.yigongbao.module.backup.receipt.entity.OrderBackupReceiptEntity;
 import com.yigongbao.module.backup.receipt.model.ReceiptCommand;
+import com.yigongbao.module.backup.manifest.model.BackupCompleteness;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -41,7 +42,10 @@ public class ReceiptController {
                 ? java.util.List.of() : request.objects();
         ReceiptCommand command = new ReceiptCommand(orderId, request.manifestRevision(),
                 request.manifestSha256(), request.packageSha256(), request.fileCount(),
-                request.totalSize(), idempotencyKey, 1, request.completedAt().toLocalDateTime(),
+                request.totalSize(), idempotencyKey, 1,
+                request.backupCompleteness() == null ? BackupCompleteness.COMPLETE : request.backupCompleteness(),
+                request.relationGapCount(), request.relationGapHash(), request.relationshipStateHash(),
+                request.completedAt().toLocalDateTime(),
                 objects.stream().map(item -> new ReceiptCommand.ReceiptObject(
                         item.assetIdentity(), item.fileId(), item.assetType(), item.platform(), item.bucket(),
                         item.objectKey(), item.versionIdentity(), item.sizeBytes(), item.sha256())).toList());
@@ -51,6 +55,9 @@ public class ReceiptController {
     /** 与内部OpenAPI一致的订单备份凭证请求。 */
     public record ReceiptPutRequest(String manifestRevision, String manifestSha256,
                                     String packageSha256, int fileCount, long totalSize,
+                                    BackupCompleteness backupCompleteness,
+                                    int relationGapCount, String relationGapHash,
+                                    String relationshipStateHash,
                                     java.time.OffsetDateTime completedAt,
                                     java.util.List<ReceiptObjectRequest> objects) { }
 

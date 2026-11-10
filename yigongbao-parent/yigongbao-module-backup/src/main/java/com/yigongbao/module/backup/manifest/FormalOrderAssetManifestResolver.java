@@ -3,6 +3,8 @@ package com.yigongbao.module.backup.manifest;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.backup.manifest.model.ManifestAsset;
+import com.yigongbao.module.backup.manifest.model.OrderAssetResolution;
+import com.yigongbao.module.backup.manifest.model.RelationGap;
 import com.yigongbao.module.basic.file.entity.FileDetail;
 import com.yigongbao.module.basic.file.mapper.FileDetailMapper;
 import com.yigongbao.module.design.entity.DesignDrawingEntity;
@@ -23,26 +25,15 @@ import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.HashSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * 解析正式订单当前所有文件关系。
- *
- * <p>业务关系表只保存文件 ID 或文件 URL，清单必须把它们解析到
- * {@code file_detail} 后再生成对象键、原始文件名、哈希和大小。任何关系指向的文件
- * 不存在时均失败，禁止生成不完整清单。</p>
- */
+/** 逐条枚举正式订单文件关系；严格读取与降级读取共享同一份关系事实。 */
 @Component
 public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
     private static final Pattern SHA256_PATTERN = Pattern.compile(
@@ -84,138 +75,263 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
 
     @Override
     public List<ManifestAsset> resolve(OrderMainEntity order) {
+        OrderAssetResolution result = resolveWithGaps(order);
+        if (!result.relationGaps().isEmpty()) {
+            RelationGap first = result.relationGaps().getFirst();
+            throw new ManifestResolutionException("订单文件关系不完整: " + first.reasonCode()
+                    + " (" + first.reason() + ")");
+        }
+        return result.assets();
+    }
+
+    @Override
+    public OrderAssetResolution resolveWithGaps(OrderMainEntity order) {
+        return resolveWithGaps(order, false);
+    }
+
+    @Override
+    public OrderAssetResolution resolveWithGapsForUpdate(OrderMainEntity order) {
+        return resolveWithGaps(order, true);
+    }
+
+    private OrderAssetResolution resolveWithGaps(OrderMainEntity order, boolean forUpdate) {
         if (order == null || order.getId() == null) {
             throw new ManifestResolutionException("订单不能为空");
         }
-        Long orderId = order.getId();
+        List<RelationCandidate> candidates = enumerateRelations(order.getId(), forUpdate);
         List<ManifestAsset> assets = new ArrayList<>();
-        List<DesignPackageEntity> packages = packageMapper.selectList(active(DesignPackageEntity.class)
-                .eq(DesignPackageEntity::getOrderId, orderId)
-                .eq(DesignPackageEntity::getIsDeleted, 0));
+        List<RelationGap> gaps = new ArrayList<>();
+        for (RelationCandidate candidate : candidates) {
+            resolveCandidate(candidate, assets, gaps, forUpdate);
+        }
+        return new OrderAssetResolution(assets, gaps);
+    }
+
+    private List<RelationCandidate> enumerateRelations(Long orderId, boolean forUpdate) {
+        List<RelationCandidate> candidates = new ArrayList<>();
+        List<DesignPackageEntity> packages = requireList(packageMapper.selectList(
+                lock(active(DesignPackageEntity.class).eq(DesignPackageEntity::getOrderId, orderId)
+                        .eq(DesignPackageEntity::getIsDeleted, 0), forUpdate)), "设计包");
         List<Long> packageIds = packages.stream().map(DesignPackageEntity::getId)
                 .filter(Objects::nonNull).toList();
 
-        for (OrderFileEntity relation : orderFileMapper.selectList(active(OrderFileEntity.class)
-                .eq(OrderFileEntity::getOrderId, orderId)
-                .eq(OrderFileEntity::getIsDeleted, 0))) {
-            assets.add(asset(relation.getFileId(), "ORDER_FILE", relation.getId(), relation.getFileCategory()));
+        for (OrderFileEntity relation : requireList(orderFileMapper.selectList(
+                lock(active(OrderFileEntity.class).eq(OrderFileEntity::getOrderId, orderId)
+                        .eq(OrderFileEntity::getIsDeleted, 0), forUpdate)), "订单文件")) {
+            addFile(candidates, RelationKind.ORDER_FILE, relation.getId(), relation.getFileCategory(),
+                    relation.getFileId(), true);
         }
         for (DesignPackageEntity relation : packages) {
-            assets.add(asset(relation.getFileId(), "DESIGN_PACKAGE", relation.getId(), relation.getPackageCode()));
+            addFile(candidates, RelationKind.DESIGN_PACKAGE, relation.getId(), relation.getPackageCode(),
+                    relation.getFileId(), true);
         }
 
-        List<DesignPackageFileEntity> packageFiles = packageIds.isEmpty() ? List.of()
-                : packageFileMapper.selectList(active(DesignPackageFileEntity.class)
-                .in(DesignPackageFileEntity::getPackageId, packageIds)
-                .eq(DesignPackageFileEntity::getIsDeleted, 0));
+        List<DesignPackageFileEntity> packageFiles = packageIds.isEmpty() ? List.of() : requireList(
+                packageFileMapper.selectList(lock(active(DesignPackageFileEntity.class)
+                        .in(DesignPackageFileEntity::getPackageId, packageIds)
+                        .eq(DesignPackageFileEntity::getIsDeleted, 0), forUpdate)), "设计包文件");
         for (DesignPackageFileEntity relation : packageFiles) {
-            assets.add(asset(relation.getFileId(), "DESIGN_PACKAGE_FILE", relation.getId(), relation.getFilePath()));
+            addFile(candidates, RelationKind.DESIGN_PACKAGE_FILE, relation.getId(), relation.getFilePath(),
+                    relation.getFileId(), true);
         }
 
-        Set<Long> packageFileIds = packageFiles.stream().map(DesignPackageFileEntity::getId)
-                .filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        List<Long> packageFileIds = packageFiles.stream().map(DesignPackageFileEntity::getId)
+                .filter(Objects::nonNull).toList();
         if (!packageFileIds.isEmpty()) {
-            for (DesignPackageFileScreenshotEntity relation : screenshotMapper.selectList(
-                    active(DesignPackageFileScreenshotEntity.class).in(DesignPackageFileScreenshotEntity::getPackageFileId, packageFileIds)
-                            .eq(DesignPackageFileScreenshotEntity::getIsDeleted, 0))) {
-                assets.add(asset(relation.getFileId(), "DESIGN_SCREENSHOT", relation.getId(), null));
+            for (DesignPackageFileScreenshotEntity relation : requireList(screenshotMapper.selectList(
+                    lock(active(DesignPackageFileScreenshotEntity.class)
+                            .in(DesignPackageFileScreenshotEntity::getPackageFileId, packageFileIds)
+                            .eq(DesignPackageFileScreenshotEntity::getIsDeleted, 0), forUpdate)), "设计截图")) {
+                addFile(candidates, RelationKind.DESIGN_SCREENSHOT, relation.getId(), null,
+                        relation.getFileId(), true);
             }
         }
 
-        for (DesignModelEntity relation : modelMapper.selectList(active(DesignModelEntity.class)
-                .eq(DesignModelEntity::getOrderId, orderId)
-                .eq(DesignModelEntity::getIsDeleted, 0))) {
-            assets.add(asset(relation.getFileId(), "DESIGN_MODEL", relation.getId(), null));
+        for (DesignModelEntity relation : requireList(modelMapper.selectList(lock(active(DesignModelEntity.class)
+                .eq(DesignModelEntity::getOrderId, orderId).eq(DesignModelEntity::getIsDeleted, 0), forUpdate)), "设计模型")) {
+            addFile(candidates, RelationKind.DESIGN_MODEL, relation.getId(), null, relation.getFileId(), true);
         }
-        for (DesignInstructionEntity relation : instructionMapper.selectList(active(DesignInstructionEntity.class)
-                .eq(DesignInstructionEntity::getOrderId, orderId)
-                .eq(DesignInstructionEntity::getIsDeleted, 0))) {
-            addIfPresent(assets, relation.getTemplateFileId(), "DESIGN_INSTRUCTION_TEMPLATE", relation.getId(), null);
-            addIfPresent(assets, relation.getRevisedFileId(), "DESIGN_INSTRUCTION_REVISED", relation.getId(), null);
+        for (DesignInstructionEntity relation : requireList(instructionMapper.selectList(
+                lock(active(DesignInstructionEntity.class).eq(DesignInstructionEntity::getOrderId, orderId)
+                        .eq(DesignInstructionEntity::getIsDeleted, 0), forUpdate)), "设计说明")) {
+            addFile(candidates, RelationKind.DESIGN_INSTRUCTION_TEMPLATE, relation.getId(), null,
+                    relation.getTemplateFileId(), false);
+            addFile(candidates, RelationKind.DESIGN_INSTRUCTION_REVISED, relation.getId(), null,
+                    relation.getRevisedFileId(), false);
         }
-        for (DesignDrawingEntity relation : drawingMapper.selectList(active(DesignDrawingEntity.class)
-                .eq(DesignDrawingEntity::getOrderId, orderId)
-                .eq(DesignDrawingEntity::getIsDeleted, 0))) {
-            addIfPresent(assets, relation.getTemplateFileId(), "DESIGN_DRAWING_TEMPLATE", relation.getId(), null);
-            addIfPresent(assets, relation.getQrFileId(), "DESIGN_DRAWING_QR", relation.getId(), null);
-            addIfPresent(assets, relation.getRevisedFileId(), "DESIGN_DRAWING_REVISED", relation.getId(), null);
+        for (DesignDrawingEntity relation : requireList(drawingMapper.selectList(lock(active(DesignDrawingEntity.class)
+                .eq(DesignDrawingEntity::getOrderId, orderId).eq(DesignDrawingEntity::getIsDeleted, 0), forUpdate)), "设计图纸")) {
+            addFile(candidates, RelationKind.DESIGN_DRAWING_TEMPLATE, relation.getId(), null,
+                    relation.getTemplateFileId(), false);
+            addFile(candidates, RelationKind.DESIGN_DRAWING_QR, relation.getId(), null,
+                    relation.getQrFileId(), false);
+            addFile(candidates, RelationKind.DESIGN_DRAWING_REVISED, relation.getId(), null,
+                    relation.getRevisedFileId(), false);
         }
-        for (ProductionRecordEntity relation : productionMapper.selectList(active(ProductionRecordEntity.class)
-                .eq(ProductionRecordEntity::getOrderId, orderId)
-                .eq(ProductionRecordEntity::getIsDeleted, 0))) {
-            if (!hasText(relation.getFlowCardFileUrl())) {
-                continue;
+        for (ProductionRecordEntity relation : requireList(productionMapper.selectList(
+                lock(active(ProductionRecordEntity.class).eq(ProductionRecordEntity::getOrderId, orderId)
+                        .eq(ProductionRecordEntity::getIsDeleted, 0), forUpdate)), "生产记录")) {
+            if (hasText(relation.getFlowCardFileUrl())) {
+                candidates.add(candidate(RelationKind.FLOW_CARD, relation.getId(), null,
+                        TargetMode.URL, relation.getFlowCardFileUrl()));
             }
-            FileDetail detail = fileMapper.selectOne(new LambdaQueryWrapper<FileDetail>()
-                    .eq(FileDetail::getUrl, relation.getFlowCardFileUrl())
-                    .eq(FileDetail::getIsDeleted, 0));
-            if (detail == null) {
-                throw new ManifestResolutionException("找不到流转卡文件: " + relation.getFlowCardFileUrl());
-            }
-            assets.add(asset(detail, "FLOW_CARD", relation.getId(), null));
         }
-        return assets;
+        return deduplicate(candidates);
     }
 
-    private ManifestAsset asset(String fileId, String relationKind, Long relationId, String relationValue) {
-        if (!hasText(fileId)) {
-            throw new ManifestResolutionException("订单文件关系缺少文件 ID: " + relationKind + ":" + relationId);
+    private void addFile(List<RelationCandidate> candidates, RelationKind kind, Long sourceId,
+                         String relationValue, String fileId, boolean required) {
+        if (required || hasText(fileId)) {
+            candidates.add(candidate(kind, sourceId, relationValue, TargetMode.FILE_ID, fileId));
         }
-        FileDetail detail = fileMapper.selectById(fileId);
+    }
+
+    private RelationCandidate candidate(RelationKind kind, Long sourceId, String relationValue,
+                                        TargetMode targetMode, String target) {
+        if (sourceId == null || sourceId < 0) {
+            throw new ManifestResolutionException(kind.name() + " 来源记录缺少稳定主键");
+        }
+        String sourceRecordId = sourceId.toString();
+        String ownerKey;
+        try {
+            ownerKey = RelationshipStateHasher.relationOwnerKey(kind.name(), sourceRecordId);
+        } catch (IllegalArgumentException ex) {
+            throw new ManifestResolutionException(kind.name() + " 来源记录主键非法");
+        }
+        return new RelationCandidate(kind, sourceRecordId, ownerKey, relationValue, targetMode, target);
+    }
+
+    private List<RelationCandidate> deduplicate(List<RelationCandidate> candidates) {
+        Map<String, RelationCandidate> byOwner = new LinkedHashMap<>();
+        for (RelationCandidate candidate : candidates) {
+            RelationCandidate previous = byOwner.putIfAbsent(candidate.relationOwnerKey(), candidate);
+            if (previous != null && !previous.equals(candidate)) {
+                throw new ManifestResolutionException("同一业务关系存在冲突字段: " + candidate.kind()
+                        + ":" + candidate.sourceRecordId());
+            }
+        }
+        return List.copyOf(byOwner.values());
+    }
+
+    private void resolveCandidate(RelationCandidate candidate, List<ManifestAsset> assets,
+                                  List<RelationGap> gaps, boolean forUpdate) {
+        if (candidate.targetMode() == TargetMode.FILE_ID) {
+            resolveFileCandidate(candidate, assets, gaps, forUpdate);
+        } else {
+            resolveUrlCandidate(candidate, assets, gaps, forUpdate);
+        }
+    }
+
+    private void resolveFileCandidate(RelationCandidate candidate, List<ManifestAsset> assets,
+                                      List<RelationGap> gaps, boolean forUpdate) {
+        if (!hasText(candidate.target())) {
+            gaps.add(gap(candidate, null, "FILE_ID_MISSING", "关系记录缺少文件 ID"));
+            return;
+        }
+        validateFileId(candidate.target());
+        FileDetail detail = forUpdate ? fileMapper.selectIncludingDeletedForUpdate(candidate.target())
+                : fileMapper.selectIncludingDeleted(candidate.target());
         if (detail == null) {
-            throw new ManifestResolutionException("订单文件不存在: " + fileId);
+            gaps.add(gap(candidate, candidate.target(), "FILE_RECORD_NOT_FOUND",
+                    "订单文件不存在: " + candidate.target()));
+            return;
         }
-        return asset(detail, relationKind, relationId, relationValue);
+        if (!candidate.target().equals(detail.getId())) {
+            throw new ManifestResolutionException("文件查询返回了不一致的文件 ID: " + candidate.target());
+        }
+        if (detail.getIsDeleted() != null && detail.getIsDeleted() != 0) {
+            gaps.add(gap(candidate, detail.getId(), "FILE_RECORD_DELETED",
+                    "订单文件已删除: " + detail.getId()));
+            return;
+        }
+        resolveFileMetadata(candidate, detail, assets, gaps);
     }
 
-    private void addIfPresent(List<ManifestAsset> assets, String fileId, String relationKind,
-                              Long relationId, String relationValue) {
-        if (hasText(fileId)) {
-            assets.add(asset(fileId, relationKind, relationId, relationValue));
+    private void resolveUrlCandidate(RelationCandidate candidate, List<ManifestAsset> assets,
+                                     List<RelationGap> gaps, boolean forUpdate) {
+        List<FileDetail> matches = requireList(fileMapper.selectList(lock(new LambdaQueryWrapper<FileDetail>()
+                .eq(FileDetail::getUrl, candidate.target()).eq(FileDetail::getIsDeleted, 0), forUpdate)), "URL 文件匹配");
+        if (matches.isEmpty()) {
+            gaps.add(gap(candidate, null, "URL_TARGET_NOT_FOUND", "URL 未匹配到文件记录"));
+            return;
         }
-    }
-
-    private ManifestAsset asset(FileDetail detail, String relationKind, Long relationId, String relationValue) {
+        if (matches.size() > 1) {
+            gaps.add(gap(candidate, null, "URL_TARGET_AMBIGUOUS", "URL 匹配到多个文件记录"));
+            return;
+        }
+        FileDetail detail = matches.getFirst();
         if (detail == null || !hasText(detail.getId())) {
-            throw new ManifestResolutionException("文件明细不存在");
+            throw new ManifestResolutionException("URL 匹配结果缺少稳定文件 ID");
         }
+        validateFileId(detail.getId());
+        resolveFileMetadata(candidate, detail, assets, gaps);
+    }
+
+    private void resolveFileMetadata(RelationCandidate candidate, FileDetail detail,
+                                     List<ManifestAsset> assets, List<RelationGap> gaps) {
         if (detail.getSize() == null || detail.getSize() < 0) {
-            throw new ManifestResolutionException("文件大小缺失: " + detail.getId());
+            gaps.add(gap(candidate, detail.getId(), "FILE_SIZE_MISSING", "文件大小缺失: " + detail.getId()));
+            return;
         }
         String objectKey = objectKey(detail);
         if (!hasText(objectKey)) {
-            throw new ManifestResolutionException("文件对象键缺失: " + detail.getId());
+            gaps.add(gap(candidate, detail.getId(), "OBJECT_KEY_MISSING", "文件对象定位缺失: " + detail.getId()));
+            return;
         }
-        String originalFilename = hasText(detail.getOriginalFilename()) ? detail.getOriginalFilename() : detail.getFilename();
+        String originalFilename = hasText(detail.getOriginalFilename())
+                ? detail.getOriginalFilename() : detail.getFilename();
         if (!hasText(originalFilename)) {
-            throw new ManifestResolutionException("文件原始名称缺失: " + detail.getId());
+            gaps.add(gap(candidate, detail.getId(), "ORIGINAL_FILENAME_MISSING",
+                    "文件原始名称缺失: " + detail.getId()));
+            return;
         }
-        String relationIdText = relationId == null ? "0" : relationId.toString();
-        String relationHash = sha256(relationKind + "|" + relationIdText + "|" + detail.getId()
-                + "|" + (relationValue == null ? "" : relationValue));
-        Map<String, Object> relation = Map.of(
-                "relationKind", relationKind,
-                "sourceRecordId", relationIdText,
-                "relationVersion", relationVersion(detail),
-                "relationHash", relationHash,
-                "originalFileId", detail.getId(),
-                "originalUrl", hasText(detail.getUrl()) ? detail.getUrl() : objectKey);
-        return new ManifestAsset(detail.getId(), "file", objectKey, originalFilename,
-                sha256FromHashInfo(detail.getHashInfo()), detail.getSize(), List.of(relation));
+
+        String relationHash = RelationshipStateHasher.relationHash(candidate.kind().name(),
+                candidate.sourceRecordId(), candidate.relationValue(), detail.getId());
+        Map<String, Object> relation = new LinkedHashMap<>();
+        relation.put("relationKind", candidate.kind().name());
+        relation.put("sourceRecordId", candidate.sourceRecordId());
+        relation.put("relationOwnerKey", candidate.relationOwnerKey());
+        relation.put("relationValue", candidate.relationValue());
+        relation.put("relationVersion", RelationshipStateHasher.formatRelationVersion(
+                detail.getUpdateTime() != null ? detail.getUpdateTime() : detail.getCreateTime()));
+        relation.put("relationHash", relationHash);
+        relation.put("originalFileId", detail.getId());
+        relation.put("originalUrl", hasText(detail.getUrl()) ? detail.getUrl() : objectKey);
+        assets.add(new ManifestAsset(detail.getId(), "file", objectKey, originalFilename,
+                sha256FromHashInfo(detail.getHashInfo()), detail.getSize(), List.of(relation)));
     }
 
-    private static <T> LambdaQueryWrapper<T> active(Class<T> type) {
-        return new LambdaQueryWrapper<T>();
+    private RelationGap gap(RelationCandidate candidate, String originalFileId,
+                            String reasonCode, String reason) {
+        String relationHash = RelationshipStateHasher.relationHash(candidate.kind().name(),
+                candidate.sourceRecordId(), candidate.relationValue(), originalFileId);
+        return new RelationGap(candidate.kind().name(), candidate.sourceRecordId(),
+                candidate.relationOwnerKey(), candidate.relationValue(), originalFileId,
+                reasonCode, sanitizeReason(reason), relationHash);
     }
 
-    private static String relationVersion(FileDetail detail) {
-        if (detail.getUpdateTime() != null) {
-            return detail.getUpdateTime().toString();
+    private static void validateFileId(String fileId) {
+        try {
+            RelationshipStateHasher.relationHash("ORDER_FILE", "0", null, fileId);
+        } catch (IllegalArgumentException ex) {
+            throw new ManifestResolutionException("文件 ID 不是规范无符号十进制字符串: " + fileId);
         }
-        if (detail.getCreateTime() != null) {
-            return detail.getCreateTime().toString();
+    }
+
+    private static <T> List<T> requireList(List<T> values, String source) {
+        if (values == null) {
+            throw new ManifestResolutionException(source + " 查询返回空结果");
         }
-        return "0";
+        return values;
+    }
+
+    private static <T> LambdaQueryWrapper<T> active(Class<T> ignored) {
+        return new LambdaQueryWrapper<>();
+    }
+
+    private static <T> LambdaQueryWrapper<T> lock(LambdaQueryWrapper<T> query, boolean forUpdate) {
+        return forUpdate ? query.last("FOR UPDATE") : query;
     }
 
     private static String objectKey(FileDetail detail) {
@@ -235,6 +351,16 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
         return matcher.find() ? matcher.group(1).toLowerCase() : null;
     }
 
+    private static String sanitizeReason(String reason) {
+        String safe = reason == null ? "" : reason.replace('\r', ' ').replace('\n', ' ');
+        return safe.length() <= 500 ? safe : safe.substring(0, 500);
+    }
+
+    private static String safeMessage(RuntimeException ex) {
+        String message = ex.getMessage();
+        return message == null || message.isBlank() ? ex.getClass().getSimpleName() : sanitizeReason(message);
+    }
+
     private static String text(String value) {
         return value == null ? "" : value;
     }
@@ -243,12 +369,23 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
         return value != null && !value.isBlank();
     }
 
-    private static String sha256(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("JVM 不支持 SHA-256", ex);
-        }
+    private enum TargetMode { FILE_ID, URL }
+
+    private enum RelationKind {
+        ORDER_FILE,
+        DESIGN_PACKAGE,
+        DESIGN_PACKAGE_FILE,
+        DESIGN_SCREENSHOT,
+        DESIGN_MODEL,
+        DESIGN_INSTRUCTION_TEMPLATE,
+        DESIGN_INSTRUCTION_REVISED,
+        DESIGN_DRAWING_TEMPLATE,
+        DESIGN_DRAWING_QR,
+        DESIGN_DRAWING_REVISED,
+        FLOW_CARD
+    }
+
+    private record RelationCandidate(RelationKind kind, String sourceRecordId, String relationOwnerKey,
+                                     String relationValue, TargetMode targetMode, String target) {
     }
 }

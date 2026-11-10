@@ -1,5 +1,7 @@
 package com.yigongbao.module.backup.manifest.model;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
 
@@ -35,7 +37,8 @@ public record ManifestAsset(
             throw new IllegalArgumentException("清单资产大小不能为负数");
         }
         relations = relations == null ? List.of() : relations.stream()
-                .map(item -> item == null ? Map.<String, Object>of() : Map.copyOf(item))
+                .map(item -> item == null ? Map.<String, Object>of()
+                        : Collections.unmodifiableMap(new LinkedHashMap<>(item)))
                 .distinct()
                 .toList();
     }

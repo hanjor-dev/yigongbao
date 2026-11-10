@@ -24,4 +24,18 @@ class RestoreSessionContractTest {
         assertEquals("plan", session.signedPlanDigest());
         assertEquals("https://cos.example/upload", session.uploadTargets().get("file-1"));
     }
+
+    @Test
+    void v2PrepareCarriesCompletenessRelationshipStateAndGapEvidence() {
+        RestoreSessionService.RelationGap gap = new RestoreSessionService.RelationGap(
+                "ORDER_FILE", "1", "a".repeat(64), "1", "10",
+                "FILE_RECORD_NOT_FOUND", "missing", "b".repeat(64));
+        RestoreSessionService.PrepareCommand command = new RestoreSessionService.PrepareCommand(
+                "revision", "manifest", "REJECT", "request", "assets", "relations",
+                2, "INCOMPLETE", "c".repeat(64), List.of(gap), List.of());
+
+        assertEquals(2, command.manifestSchemaVersion());
+        assertEquals("INCOMPLETE", command.backupCompleteness());
+        assertEquals(1, command.relationGaps().size());
+    }
 }

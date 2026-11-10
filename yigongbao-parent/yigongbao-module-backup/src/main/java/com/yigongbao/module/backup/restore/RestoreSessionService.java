@@ -17,12 +17,30 @@ public interface RestoreSessionService {
 
     record RestoreAsset(String assetIdentity, String originalFilename, long size, String sha256,
                         String platform, String sourceObjectKey, List<Map<String, Object>> relations) {}
+    record RelationGap(String relationKind, String sourceRecordId, String relationOwnerKey,
+                       String relationValue, String originalFileId, String reasonCode,
+                       String reason, String relationHash) {}
     record PrepareCommand(String manifestRevision, String manifestSha256, String conflictPolicy,
                           String requestDigest, String assetSetDigest, String relationSetHash,
+                          int manifestSchemaVersion, String backupCompleteness,
+                          String relationshipStateHash, List<RelationGap> relationGaps,
                           List<RestoreAsset> assets) {
         public PrepareCommand(String manifestRevision, String manifestSha256, String conflictPolicy,
                               String requestDigest, String assetSetDigest, String relationSetHash) {
-            this(manifestRevision, manifestSha256, conflictPolicy, requestDigest, assetSetDigest, relationSetHash, List.of());
+            this(manifestRevision, manifestSha256, conflictPolicy, requestDigest, assetSetDigest, relationSetHash,
+                    1, "COMPLETE", null, List.of(), List.of());
+        }
+        public PrepareCommand(String manifestRevision, String manifestSha256, String conflictPolicy,
+                              String requestDigest, String assetSetDigest, String relationSetHash,
+                              List<RestoreAsset> assets) {
+            this(manifestRevision, manifestSha256, conflictPolicy, requestDigest, assetSetDigest, relationSetHash,
+                    1, "COMPLETE", null, List.of(), assets);
+        }
+        public PrepareCommand {
+            manifestSchemaVersion = manifestSchemaVersion <= 0 ? 1 : manifestSchemaVersion;
+            backupCompleteness = backupCompleteness == null ? "COMPLETE" : backupCompleteness;
+            relationGaps = relationGaps == null ? List.of() : List.copyOf(relationGaps);
+            assets = assets == null ? List.of() : List.copyOf(assets);
         }
     }
     record CommitCommand(String signedPlanDigest, List<UploadedAsset> uploads) {}

@@ -19,6 +19,8 @@ class OrderBackupCandidateMapperContractTest {
         String sql = String.join(" ", search.getAnnotation(Select.class).value()).toLowerCase();
 
         assertThat(sql).contains("event_status = 'active'", "not exists", "order_backup_receipt",
+                "receipt.is_current = 1", "receipt.receipt_status = 'active'",
                 "order_created_at < #{ordercreatedbefore}");
+        assertThat(sql).doesNotContain("backup_completeness");
     }
 }

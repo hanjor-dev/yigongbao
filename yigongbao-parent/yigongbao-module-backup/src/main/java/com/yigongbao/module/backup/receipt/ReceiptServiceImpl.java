@@ -6,6 +6,7 @@ import com.yigongbao.module.backup.receipt.mapper.OrderBackupReceiptMapper;
 import com.yigongbao.module.backup.receipt.mapper.OrderBackupReceiptObjectMapper;
 import com.yigongbao.module.backup.receipt.model.ReceiptCommand;
 import com.yigongbao.module.backup.common.enums.BackupErrorCode;
+import com.yigongbao.module.backup.manifest.model.BackupCompleteness;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.yigongbao.module.backup.common.BackupLogFormatter;
@@ -14,6 +15,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Objects;
+import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
+import java.util.List;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 
 /** 凭证版本、当前唯一性和状态 CAS 服务。 */
 @Service
@@ -35,8 +40,7 @@ public class ReceiptServiceImpl implements ReceiptService {
                 BackupLogFormatter.shortHash(command.packageSha256()));
         OrderBackupReceiptEntity existing = mapper.selectByIdempotencyKey(command.idempotencyKey());
         if (existing != null) {
-            if (!Objects.equals(existing.getManifestSha256(), command.manifestSha256())
-                    || !Objects.equals(existing.getPackageSha256(), command.packageSha256())) {
+            if (!sameEvidence(existing, command)) {
                 log.warn("线上备份回执拒绝｜订单ID={}｜原因=幂等键对应的摘要不一致｜已有凭证ID={}｜请求包摘要={}｜已有包摘要={}",
                         command.orderId(), existing.getId(), BackupLogFormatter.shortHash(command.packageSha256()),
                         BackupLogFormatter.shortHash(existing.getPackageSha256()));
@@ -47,15 +51,18 @@ public class ReceiptServiceImpl implements ReceiptService {
                     existing.getId(), BackupLogFormatter.status(existing.getReceiptStatus()));
             return existing;
         }
+        OrderBackupReceiptEntity latest = mapper.selectLatestForUpdate(command.orderId());
         OrderBackupReceiptEntity previous = mapper.selectCurrent(command.orderId());
-        if (previous != null && command.receiptVersion() <= previous.getReceiptVersion()) {
-            log.warn("线上备份回执拒绝｜订单ID={}｜原因=凭证版本未递增｜请求版本={}｜当前版本={}｜当前凭证ID={}",
-                    command.orderId(), command.receiptVersion(), previous.getReceiptVersion(), previous.getId());
+        if (previous != null && "ACTIVE".equals(previous.getReceiptStatus())) {
+            log.warn("线上备份回执拒绝｜订单ID={}｜原因=订单已有活动终态凭证｜当前凭证ID={}",
+                    command.orderId(), previous.getId());
             throw new ReceiptConflictException(BackupErrorCode.STATE_CONFLICT,
-                    "凭证版本必须大于当前凭证版本");
+                    "订单已有有效完整或降级备份凭证");
         }
-        // current_order_id 具有唯一约束；先在同一事务内关闭旧当前凭证，再写入新版本。
-        mapper.clearCurrent(command.orderId());
+        // 非 ACTIVE 历史记录不阻止形成新的唯一终态。
+        if (previous != null) {
+            mapper.clearCurrent(command.orderId());
+        }
         OrderBackupReceiptEntity entity = new OrderBackupReceiptEntity();
         entity.setOrderId(command.orderId());
         entity.setManifestRevision(command.manifestRevision());
@@ -64,7 +71,11 @@ public class ReceiptServiceImpl implements ReceiptService {
         entity.setFileCount(command.fileCount());
         entity.setSourceTotalSize(command.sourceTotalSize());
         entity.setLocalIdempotencyKey(command.idempotencyKey());
-        entity.setReceiptVersion(command.receiptVersion());
+        entity.setReceiptVersion(latest == null ? 1 : latest.getReceiptVersion() + 1);
+        entity.setBackupCompleteness(command.backupCompleteness().name());
+        entity.setRelationGapCount(command.relationGapCount());
+        entity.setRelationGapHash(command.relationGapHash());
+        entity.setRelationshipStateHash(command.relationshipStateHash());
         entity.setPreviousReceiptId(previous == null ? null : previous.getId());
         entity.setIsCurrent(1);
         entity.setStateVersion(0);
@@ -88,9 +99,13 @@ public class ReceiptServiceImpl implements ReceiptService {
             }
         } catch (DuplicateKeyException duplicate) {
             OrderBackupReceiptEntity raced = mapper.selectByIdempotencyKey(command.idempotencyKey());
-            if (raced != null && Objects.equals(raced.getManifestSha256(), command.manifestSha256())
-                    && Objects.equals(raced.getPackageSha256(), command.packageSha256())) {
+            if (raced != null && sameEvidence(raced, command)) {
                 return raced;
+            }
+            OrderBackupReceiptEntity winner = mapper.selectCurrent(command.orderId());
+            if (winner != null && "ACTIVE".equals(winner.getReceiptStatus())) {
+                throw new ReceiptConflictException(BackupErrorCode.STATE_CONFLICT,
+                        "订单终态凭证已由并发任务创建");
             }
             throw duplicate;
         }
@@ -120,10 +135,73 @@ public class ReceiptServiceImpl implements ReceiptService {
                 || command.backupCompletedAt() == null
                 || command.objects() == null || command.objects().size() != command.fileCount()
                 || command.objects().stream().anyMatch(this::invalidObject)
+                || command.backupCompleteness() == null
+                || command.backupCompleteness() == BackupCompleteness.NOT_APPLICABLE
+                || command.relationGapCount() < 0
+                || (command.backupCompleteness() == BackupCompleteness.COMPLETE
+                    && command.relationGapCount() != 0)
+                || (command.backupCompleteness() == BackupCompleteness.INCOMPLETE
+                    && command.relationGapCount() < 1)
+                || !validRelationshipEvidence(command)
                 || command.manifestSha256() == null || !command.manifestSha256().matches("[0-9a-f]{64}")
                 || command.packageSha256() == null || !command.packageSha256().matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("凭证摘要参数无效");
         }
+    }
+
+    private boolean validRelationshipEvidence(ReceiptCommand command) {
+        boolean bothAbsent = command.relationGapHash() == null && command.relationshipStateHash() == null;
+        if (bothAbsent) {
+            return command.backupCompleteness() == BackupCompleteness.COMPLETE;
+        }
+        return command.relationGapHash() != null && command.relationGapHash().matches("[0-9a-f]{64}")
+                && command.relationshipStateHash() != null
+                && command.relationshipStateHash().matches("[0-9a-f]{64}");
+    }
+
+    private boolean sameEvidence(OrderBackupReceiptEntity existing, ReceiptCommand command) {
+        return Objects.equals(existing.getOrderId(), command.orderId())
+                && Objects.equals(existing.getManifestRevision(), command.manifestRevision())
+                && Objects.equals(existing.getManifestSha256(), command.manifestSha256())
+                && Objects.equals(existing.getPackageSha256(), command.packageSha256())
+                && Objects.equals(existing.getFileCount(), command.fileCount())
+                && Objects.equals(existing.getSourceTotalSize(), command.sourceTotalSize())
+                && sameTime(existing.getBackupCompletedAt(), command.backupCompletedAt())
+                && Objects.equals(existing.getBackupCompleteness(), command.backupCompleteness().name())
+                && Objects.equals(existing.getRelationGapCount(), command.relationGapCount())
+                && Objects.equals(existing.getRelationGapHash(), command.relationGapHash())
+                && Objects.equals(existing.getRelationshipStateHash(), command.relationshipStateHash())
+                && sameObjects(existing.getId(), command.objects());
+    }
+
+    private boolean sameObjects(Long receiptId, List<ReceiptCommand.ReceiptObject> requested) {
+        if (receiptId == null) return requested == null || requested.isEmpty();
+        List<OrderBackupReceiptObjectEntity> stored = objectMapper.selectList(
+                Wrappers.<OrderBackupReceiptObjectEntity>lambdaQuery()
+                        .eq(OrderBackupReceiptObjectEntity::getReceiptId, receiptId)
+                        .orderByAsc(OrderBackupReceiptObjectEntity::getAssetIdentity));
+        List<ReceiptCommand.ReceiptObject> expected = requested == null ? List.of() : requested.stream()
+                .sorted(Comparator.comparing(ReceiptCommand.ReceiptObject::assetIdentity)).toList();
+        if (stored == null || stored.size() != expected.size()) return false;
+        for (int i = 0; i < expected.size(); i++) {
+            OrderBackupReceiptObjectEntity actual = stored.get(i);
+            ReceiptCommand.ReceiptObject item = expected.get(i);
+            if (!Objects.equals(actual.getAssetIdentity(), item.assetIdentity())
+                    || !Objects.equals(actual.getFileId(), item.fileId())
+                    || !Objects.equals(actual.getAssetType(), item.assetType())
+                    || !Objects.equals(actual.getPlatform(), item.platform())
+                    || !Objects.equals(actual.getBucket(), item.bucket())
+                    || !Objects.equals(actual.getObjectKey(), item.objectKey())
+                    || !Objects.equals(actual.getVersionIdentity(), item.versionIdentity())
+                    || !Objects.equals(actual.getSizeBytes(), item.sizeBytes())
+                    || !Objects.equals(actual.getSha256(), item.sha256())) return false;
+        }
+        return true;
+    }
+
+    private static boolean sameTime(java.time.LocalDateTime left, java.time.LocalDateTime right) {
+        if (left == null || right == null) return left == right;
+        return left.truncatedTo(ChronoUnit.MILLIS).equals(right.truncatedTo(ChronoUnit.MILLIS));
     }
 
     private boolean invalidObject(ReceiptCommand.ReceiptObject object) {

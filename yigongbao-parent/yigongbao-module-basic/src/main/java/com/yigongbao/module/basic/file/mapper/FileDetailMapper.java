@@ -24,6 +24,10 @@ public interface FileDetailMapper extends BaseMapper<FileDetail> {
     @Select("SELECT * FROM file_detail WHERE id = #{id} LIMIT 1")
     FileDetail selectIncludingDeleted(@Param("id") String id);
 
+    /** 恢复提交事务锁定文件身份，防止校验后被其他订单接管。 */
+    @Select("SELECT * FROM file_detail WHERE id = #{id} LIMIT 1 FOR UPDATE")
+    FileDetail selectIncludingDeletedForUpdate(@Param("id") String id);
+
     /** 恢复历史文件时撤销逻辑删除标记；业务字段仍通过 BaseMapper 更新。 */
     @Update("UPDATE file_detail SET is_deleted = 0, update_time = CURRENT_TIMESTAMP(3) WHERE id = #{id}")
     int revive(@Param("id") String id);
