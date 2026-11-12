@@ -13,6 +13,7 @@ public enum BackupErrorCode {
     IDEMPOTENCY_KEY_REUSED(HttpStatus.CONFLICT, "幂等键已被其他请求使用", false),
     ORDER_NOT_ELIGIBLE(HttpStatus.CONFLICT, "订单不符合备份条件", false),
     RELATION_BROKEN(HttpStatus.CONFLICT, "订单文件关系不完整", false),
+    RELATION_GAPS_RESOLVED(HttpStatus.CONFLICT, "订单文件关系已恢复完整", false),
     MANIFEST_CHANGED(HttpStatus.PRECONDITION_FAILED, "备份清单已变化", true),
     STATE_CONFLICT(HttpStatus.CONFLICT, "资源状态冲突", true),
     VERIFICATION_REJECTED(HttpStatus.UNAUTHORIZED, "内部请求尚未通过机器身份验证", false),

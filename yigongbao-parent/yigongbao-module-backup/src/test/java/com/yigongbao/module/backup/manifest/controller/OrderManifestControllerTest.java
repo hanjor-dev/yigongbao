@@ -31,7 +31,7 @@ class OrderManifestControllerTest {
         detail.setId("file-1");
         detail.setFilename("a.dcm");
         detail.setOriginalFilename("检查.dcm");
-        when(files.selectById("file-1")).thenReturn(detail);
+        when(files.selectBatchIds(anyCollection())).thenReturn(List.of(detail));
         when(urls.generate(any(), eq("检查.dcm"))).thenReturn("https://cos.example/a?signature=short-lived");
         when(service.createManifest(1L)).thenReturn(new OrderManifest(1L, 1L, "rev", java.time.Instant.now(), Map.of(),
                 List.of(new ManifestAsset("file-1", "file", "orders/a.dcm", "检查.dcm", null, 3L, List.of())), "{}", "sha"));
@@ -40,6 +40,8 @@ class OrderManifestControllerTest {
 
         assertThat(response.data().assets().getFirst().sourceObject().url())
                 .isEqualTo("https://cos.example/a?signature=short-lived");
+        verify(files).selectBatchIds(anyCollection());
+        verify(files, never()).selectById(any());
     }
 
     @Test
@@ -70,12 +72,14 @@ class OrderManifestControllerTest {
 
         var strict = controller.relationBroken(new ManifestResolutionException("missing"));
         var repaired = controller.relationBroken(new ManifestResolutionException(
-                BackupErrorCode.STATE_CONFLICT, "关系已修复"));
+                BackupErrorCode.RELATION_GAPS_RESOLVED, "关系已修复"));
         var drift = controller.relationBroken(new ManifestResolutionException(
                 BackupErrorCode.MANIFEST_CHANGED, "状态已变化"));
 
         assertThat(strict.getBody().code()).isEqualTo("RELATION_BROKEN");
-        assertThat(repaired.getBody().code()).isEqualTo("STATE_CONFLICT");
+        assertThat(repaired.getBody().code()).isEqualTo("RELATION_GAPS_RESOLVED");
+        assertThat(repaired.getBody().retryable()).isFalse();
+        assertThat(repaired.getStatusCode().value()).isEqualTo(409);
         assertThat(drift.getBody().code()).isEqualTo("MANIFEST_CHANGED");
         assertThat(drift.getStatusCode().value()).isEqualTo(412);
     }
@@ -88,7 +92,7 @@ class OrderManifestControllerTest {
         FileDetail detail = new FileDetail();
         detail.setId("201");
         detail.setFilename("a.dcm");
-        when(files.selectById("201")).thenReturn(detail);
+        when(files.selectBatchIds(anyCollection())).thenReturn(List.of(detail));
         when(service.createDegradedManifest(1L)).thenReturn(new OrderManifest(
                 2, 1, "rev", java.time.Instant.now(), Map.of(), Map.of(),
                 List.of(new ManifestAsset("201", "file", "orders/a.dcm", "a.dcm", null, 3, List.of())),

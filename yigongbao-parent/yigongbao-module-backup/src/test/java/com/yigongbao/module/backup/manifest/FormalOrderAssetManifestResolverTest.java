@@ -60,6 +60,12 @@ class FormalOrderAssetManifestResolverTest {
         when(instructionMapper.selectList(any())).thenReturn(List.of());
         when(drawingMapper.selectList(any())).thenReturn(List.of());
         when(productionMapper.selectList(any())).thenReturn(List.of());
+        when(fileMapper.selectIncludingDeletedBatch(any())).thenAnswer(invocation ->
+                invocation.<List<String>>getArgument(0).stream().map(fileMapper::selectIncludingDeleted)
+                        .filter(java.util.Objects::nonNull).toList());
+        when(fileMapper.selectIncludingDeletedBatchForUpdate(any())).thenAnswer(invocation ->
+                invocation.<List<String>>getArgument(0).stream().map(fileMapper::selectIncludingDeletedForUpdate)
+                        .filter(java.util.Objects::nonNull).toList());
     }
 
     @Test
@@ -122,8 +128,15 @@ class FormalOrderAssetManifestResolverTest {
             when(orderFileMapper.selectList(any())).thenReturn(List.of(valid));
             when(productionMapper.selectList(any())).thenReturn(
                     List.of(flowCard(100L, "https://cos.example/missing-flow.xlsx")));
-            when(fileMapper.selectList(any())).thenReturn(reasonCode.equals("URL_TARGET_NOT_FOUND")
-                    ? List.of() : List.of(file("202"), file("203")));
+            if (reasonCode.equals("URL_TARGET_NOT_FOUND")) {
+                when(fileMapper.selectList(any())).thenReturn(List.of());
+            } else {
+                FileDetail first = file("202");
+                FileDetail second = file("203");
+                first.setUrl("https://cos.example/missing-flow.xlsx");
+                second.setUrl("https://cos.example/missing-flow.xlsx");
+                when(fileMapper.selectList(any())).thenReturn(List.of(first, second));
+            }
         } else {
             OrderFileEntity broken = orderFile(100L, reasonCode.equals("FILE_ID_MISSING") ? null : "200", "10.1");
             when(orderFileMapper.selectList(any())).thenReturn(List.of(broken, valid));

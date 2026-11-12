@@ -144,7 +144,7 @@ public class OrderManifestServiceImpl implements OrderManifestService {
         Map<String, Object> orderDisplaySnapshot = snapshotOrderDisplay(order);
         ResolutionAggregate aggregate = resolve(order, degraded, forUpdate);
         if (degraded && requireGap && aggregate.gaps().isEmpty()) {
-            throw new ManifestResolutionException(BackupErrorCode.STATE_CONFLICT,
+            throw new ManifestResolutionException(BackupErrorCode.RELATION_GAPS_RESOLVED,
                     "当前订单关系已完整，不允许创建降级备份");
         }
         RelationshipStateHasher.StateDigests state = RelationshipStateHasher.summarize(

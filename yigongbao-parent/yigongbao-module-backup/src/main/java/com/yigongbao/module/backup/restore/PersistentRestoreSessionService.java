@@ -516,7 +516,11 @@ public class PersistentRestoreSessionService implements RestoreSessionService {
         String relationshipDigest = command.manifestSchemaVersion() >= 2
                 ? command.relationshipStateHash() : relationDigest;
         String requestDigest = sha256(orderId + "\n" + command.manifestSha256() + "\n" + assetDigest + "\n" + relationshipDigest);
-        if (!assetDigest.equals(command.assetSetDigest()) || !relationDigest.equals(command.relationSetHash())
+        // v2 已使用固定字段投影的 relationshipStateHash 绑定关系状态。relationSetHash 是为 v1
+        // 保留的原始 Map 摘要，会受 HTTP NON_NULL 是否保留空字段影响，不能再作为 v2 拒绝条件。
+        boolean legacyRelationDigestMismatch = command.manifestSchemaVersion() < 2
+                && !relationDigest.equals(command.relationSetHash());
+        if (!assetDigest.equals(command.assetSetDigest()) || legacyRelationDigestMismatch
                 || !requestDigest.equals(command.requestDigest())) {
             log.warn("恢复清单摘要校验失败｜订单ID={}｜资产数={}｜资产摘要[请求={},重算={}]｜关系摘要[请求={},重算={}]｜请求摘要[请求={},重算={}]",
                     orderId, assets.size(), shortHash(command.assetSetDigest()), shortHash(assetDigest),

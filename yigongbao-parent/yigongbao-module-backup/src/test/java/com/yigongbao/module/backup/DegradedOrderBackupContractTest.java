@@ -31,10 +31,11 @@ class DegradedOrderBackupContractTest {
     }
 
     @Test
-    void migrationIsRepeatableOnMySqlWithoutInventingHistoricalHashes() throws Exception {
-        String sql = Files.readString(Path.of("../sql/migration/2026-11-10-10-degraded-order-backup.sql"));
+    void productionMigrationIncludesRepeatableDegradedBackupSchemaWithoutInventingHistoricalHashes() throws Exception {
+        String sql = Files.readString(Path.of("../sql/migration/2026-10-27-backup-production-migration.sql"));
 
         assertThat(sql).contains(
+                "来源脚本：2026-11-10-10-degraded-order-backup.sql",
                 "information_schema.columns",
                 "CALL add_degraded_online_column",
                 "backup_completeness = 'COMPLETE'",

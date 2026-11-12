@@ -14,7 +14,7 @@ class InternalApiResponseTest {
     void errorCodesMatchFrozenOpenApiContract() {
         Set<String> frozenCodes = Set.of(
                 "CURSOR_INVALID", "IDEMPOTENCY_KEY_REUSED", "ORDER_NOT_ELIGIBLE",
-                "RELATION_BROKEN", "MANIFEST_CHANGED", "STATE_CONFLICT",
+                "RELATION_BROKEN", "RELATION_GAPS_RESOLVED", "MANIFEST_CHANGED", "STATE_CONFLICT",
                 "VERIFICATION_REJECTED", "ORDER_MISSING", "RESTORE_CONFLICT",
                 "PLAN_CHANGED", "OBJECT_EVIDENCE_INVALID", "SESSION_NOT_FOUND",
                 "CLEANUP_DISABLED", "LOCAL_COPY_UNSAFE", "SAFETY_EVENT_PENDING",

@@ -101,8 +101,9 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
         List<RelationCandidate> candidates = enumerateRelations(order.getId(), forUpdate);
         List<ManifestAsset> assets = new ArrayList<>();
         List<RelationGap> gaps = new ArrayList<>();
+        ResolvedFiles resolved = resolveFiles(candidates, forUpdate);
         for (RelationCandidate candidate : candidates) {
-            resolveCandidate(candidate, assets, gaps, forUpdate);
+            resolveCandidate(candidate, assets, gaps, resolved);
         }
         return new OrderAssetResolution(assets, gaps);
     }
@@ -213,24 +214,43 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
         return List.copyOf(byOwner.values());
     }
 
+    private ResolvedFiles resolveFiles(List<RelationCandidate> candidates, boolean forUpdate) {
+        List<String> ids = candidates.stream().filter(item -> item.targetMode() == TargetMode.FILE_ID)
+                .map(RelationCandidate::target).filter(FormalOrderAssetManifestResolver::hasText)
+                .peek(FormalOrderAssetManifestResolver::validateFileId).distinct().toList();
+        List<FileDetail> byIdRows = ids.isEmpty() ? List.of() : requireList(forUpdate
+                ? fileMapper.selectIncludingDeletedBatchForUpdate(ids)
+                : fileMapper.selectIncludingDeletedBatch(ids), "文件ID批量匹配");
+        Map<String, FileDetail> byId = byIdRows.stream().collect(java.util.stream.Collectors.toMap(
+                FileDetail::getId, item -> item, (left, right) -> left, LinkedHashMap::new));
+        List<String> urls = candidates.stream().filter(item -> item.targetMode() == TargetMode.URL)
+                .map(RelationCandidate::target).filter(FormalOrderAssetManifestResolver::hasText).distinct().toList();
+        List<FileDetail> byUrlRows = urls.isEmpty() ? List.of() : requireList(fileMapper.selectList(lock(
+                new LambdaQueryWrapper<FileDetail>().in(FileDetail::getUrl, urls)
+                        .eq(FileDetail::getIsDeleted, 0), forUpdate)), "URL文件批量匹配");
+        Map<String, List<FileDetail>> byUrl = byUrlRows.stream().collect(
+                java.util.stream.Collectors.groupingBy(FileDetail::getUrl, LinkedHashMap::new,
+                        java.util.stream.Collectors.toList()));
+        return new ResolvedFiles(byId, byUrl);
+    }
+
     private void resolveCandidate(RelationCandidate candidate, List<ManifestAsset> assets,
-                                  List<RelationGap> gaps, boolean forUpdate) {
+                                  List<RelationGap> gaps, ResolvedFiles resolved) {
         if (candidate.targetMode() == TargetMode.FILE_ID) {
-            resolveFileCandidate(candidate, assets, gaps, forUpdate);
+            resolveFileCandidate(candidate, assets, gaps, resolved.byId());
         } else {
-            resolveUrlCandidate(candidate, assets, gaps, forUpdate);
+            resolveUrlCandidate(candidate, assets, gaps, resolved.byUrl());
         }
     }
 
     private void resolveFileCandidate(RelationCandidate candidate, List<ManifestAsset> assets,
-                                      List<RelationGap> gaps, boolean forUpdate) {
+                                      List<RelationGap> gaps, Map<String, FileDetail> byId) {
         if (!hasText(candidate.target())) {
             gaps.add(gap(candidate, null, "FILE_ID_MISSING", "关系记录缺少文件 ID"));
             return;
         }
         validateFileId(candidate.target());
-        FileDetail detail = forUpdate ? fileMapper.selectIncludingDeletedForUpdate(candidate.target())
-                : fileMapper.selectIncludingDeleted(candidate.target());
+        FileDetail detail = byId.get(candidate.target());
         if (detail == null) {
             gaps.add(gap(candidate, candidate.target(), "FILE_RECORD_NOT_FOUND",
                     "订单文件不存在: " + candidate.target()));
@@ -248,9 +268,8 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
     }
 
     private void resolveUrlCandidate(RelationCandidate candidate, List<ManifestAsset> assets,
-                                     List<RelationGap> gaps, boolean forUpdate) {
-        List<FileDetail> matches = requireList(fileMapper.selectList(lock(new LambdaQueryWrapper<FileDetail>()
-                .eq(FileDetail::getUrl, candidate.target()).eq(FileDetail::getIsDeleted, 0), forUpdate)), "URL 文件匹配");
+                                     List<RelationGap> gaps, Map<String, List<FileDetail>> byUrl) {
+        List<FileDetail> matches = byUrl.getOrDefault(candidate.target(), List.of());
         if (matches.isEmpty()) {
             gaps.add(gap(candidate, null, "URL_TARGET_NOT_FOUND", "URL 未匹配到文件记录"));
             return;
@@ -266,6 +285,8 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
         validateFileId(detail.getId());
         resolveFileMetadata(candidate, detail, assets, gaps);
     }
+
+    private record ResolvedFiles(Map<String, FileDetail> byId, Map<String, List<FileDetail>> byUrl) { }
 
     private void resolveFileMetadata(RelationCandidate candidate, FileDetail detail,
                                      List<ManifestAsset> assets, List<RelationGap> gaps) {

@@ -13,6 +13,8 @@ import com.yigongbao.module.basic.file.mapper.FileDetailMapper;
 import com.yigongbao.module.basic.file.service.FileDownloadUrlService;
 import com.yigongbao.module.basic.file.service.impl.FileRecorderService;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -38,12 +40,14 @@ public class OrderManifestController {
 
     /** 生成当前正式订单的只读清单，清单摘要作为恢复和备份幂等依据。 */
     @GetMapping("/{orderId}/manifest")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ResponseEntity<InternalApiResponse<ManifestResponse>> get(@PathVariable Long orderId) {
         return ResponseEntity.ok(InternalApiResponse.success(toResponse(service.createManifest(orderId)), "backup-manifest"));
     }
 
     /** 仅供显式降级任务调用；不会由严格接口自动回退。 */
     @GetMapping("/{orderId}/manifest/degraded")
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ResponseEntity<InternalApiResponse<ManifestResponse>> getDegraded(@PathVariable Long orderId) {
         return ResponseEntity.ok(InternalApiResponse.success(
                 toResponse(service.createDegradedManifest(orderId)), "backup-manifest-degraded"));
@@ -97,15 +101,18 @@ public class OrderManifestController {
     }
 
     private ManifestResponse toResponse(OrderManifest manifest) {
-        List<AssetResponse> assets = manifest.assets().stream().map(this::toAssetResponse).toList();
+        List<String> assetIds = manifest.assets().stream().map(ManifestAsset::assetId).distinct().toList();
+        Map<String, FileDetail> details = (assetIds.isEmpty() ? List.<FileDetail>of() : fileMapper.selectBatchIds(assetIds))
+                .stream().collect(java.util.stream.Collectors.toMap(FileDetail::getId, item -> item));
+        List<AssetResponse> assets = manifest.assets().stream()
+                .map(asset -> toAssetResponse(asset, details.get(asset.assetId()))).toList();
         return new ManifestResponse(manifest.revision(), manifest.revision(), manifest.identityDigest(),
                 manifest.schemaVersion(), manifest.backupCompleteness().name(), manifest.relationGaps(),
                 manifest.relationGapCount(), manifest.relationGapHash(), manifest.relationshipStateHash(),
                 manifest.orderId(), manifest.order(), manifest.order(), manifest.orderDisplay(), assets, Map.of());
     }
 
-    private AssetResponse toAssetResponse(ManifestAsset asset) {
-        FileDetail detail = fileMapper.selectById(asset.assetId());
+    private AssetResponse toAssetResponse(ManifestAsset asset, FileDetail detail) {
         String platform = detail == null || detail.getPlatform() == null ? "UNKNOWN" : detail.getPlatform();
         String objectKey = detail == null ? asset.objectKey()
                 : String.join("", value(detail.getBasePath()), value(detail.getPath()), value(detail.getFilename()));
@@ -116,10 +123,6 @@ public class OrderManifestController {
     }
 
     /** 为每次清单请求签发短时效只读地址，不向本地系统暴露永久访问凭据。 */
-    private String presignedUrl(ManifestAsset asset) {
-        return presignedUrl(asset, fileMapper.selectById(asset.assetId()));
-    }
-
     private String presignedUrl(ManifestAsset asset, FileDetail detail) {
         String url = detail == null ? null
                 : downloadUrls.generate(fileRecorder.toFileInfo(detail), asset.originalFilename());

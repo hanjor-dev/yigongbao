@@ -192,7 +192,7 @@ class OrderManifestServiceImplTest {
         assertThatThrownBy(() -> service.createDegradedManifest(7L))
                 .isInstanceOf(ManifestResolutionException.class)
                 .extracting(error -> ((ManifestResolutionException) error).errorCode())
-                .isEqualTo(BackupErrorCode.STATE_CONFLICT);
+                .isEqualTo(BackupErrorCode.RELATION_GAPS_RESOLVED);
     }
 
     @Test
