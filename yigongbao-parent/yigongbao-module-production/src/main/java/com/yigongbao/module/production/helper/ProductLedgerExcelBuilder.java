@@ -1,5 +1,7 @@
 package com.yigongbao.module.production.helper;
 
+import com.yigongbao.module.production.enums.ProductStatusEnum;
+
 import org.apache.poi.ss.usermodel.BorderStyle;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
@@ -117,8 +119,11 @@ public class ProductLedgerExcelBuilder {
                 setStringCell(row, 17, data.get("doctor_name"), dataStyle);
                 setStringCell(row, 18, data.get("hospital_dept_name"), dataStyle);
                 setStringCell(row, 19, data.get("business_operator"), dataStyle);
+                boolean shipped = data.get("warehouse_out_time") != null
+                        || ProductStatusEnum.WAREHOUSE_OUT.getCode().equals(data.get("product_status"))
+                        || ProductStatusEnum.COMPLETED.getCode().equals(data.get("product_status"));
                 setStringCell(row, 20,
-                        data.get("warehouse_out_time") == null ? "未出库" : "已出库", dataStyle);
+                        shipped ? "已出库" : "未出库", dataStyle);
                 setStringCell(row, 21, "", dataStyle);
             }
 

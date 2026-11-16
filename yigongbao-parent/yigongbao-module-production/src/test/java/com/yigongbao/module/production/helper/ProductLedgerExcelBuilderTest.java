@@ -120,6 +120,7 @@ class ProductLedgerExcelBuilderTest {
         zeroMinutes.put("product_name", "x".repeat(32768));
 
         Map<String, Object> oneHour = emptyLedgerData();
+        oneHour.put("product_status", "warehouse_out");
         oneHour.put("print_start_time", LocalDate.of(2026, 8, 8));
         oneHour.put("file_name", ".gitignore");
         oneHour.put("print_duration_seconds", -1L);
@@ -167,6 +168,7 @@ class ProductLedgerExcelBuilderTest {
             assertEquals("红色", row2.getCell(7).getStringCellValue());
             assertEquals("1小时", row2.getCell(10).getStringCellValue());
             assertEquals("女", row2.getCell(14).getStringCellValue());
+            assertEquals("已出库", row2.getCell(20).getStringCellValue());
 
             var row3 = sheet.getRow(3);
             assertEquals("guide", row3.getCell(4).getStringCellValue());

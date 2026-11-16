@@ -3,6 +3,7 @@ package com.yigongbao.module.production.listener;
 import cn.hutool.core.collection.CollUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.common.event.DesignCompletedEvent;
 import com.yigongbao.common.event.ProductionCardsCreatedEvent;
 import com.yigongbao.flow.enums.FlowStatusEnum;
@@ -289,7 +290,7 @@ public class DesignCompletedListener {
     }
 
     /**
-     * 按设计产品列表创建生产产品记录，按 quantity 字段展开数量，返回总产品数
+     * 按设计产品的每个模型展开 quantity 件生产产品，返回总产品数
      *
      * @param record 流转卡实体
      * @param designProducts 设计产品列表
@@ -308,41 +309,48 @@ public class DesignCompletedListener {
         List<DesignProductFileEntity> allFiles = designProductFileMapper.selectList(
             new LambdaQueryWrapper<DesignProductFileEntity>()
                 .in(DesignProductFileEntity::getDesignProductId, designProductIds)
-                .orderByAsc(DesignProductFileEntity::getSortOrder));
+                .orderByAsc(DesignProductFileEntity::getSortOrder, DesignProductFileEntity::getId));
 
-        // 构建映射：designProductId -> 第一个文件
-        Map<Long, DesignProductFileEntity> fileMap = allFiles.stream()
-            .collect(Collectors.toMap(
-                DesignProductFileEntity::getDesignProductId,
-                file -> file,
-                (existing, replacement) -> existing)); // 保留第一个文件
+        Map<Long, List<DesignProductFileEntity>> filesByProductId = allFiles.stream()
+            .collect(Collectors.groupingBy(DesignProductFileEntity::getDesignProductId));
+
+        long plannedCount = designProducts.stream()
+            .mapToLong(dp -> (long) filesByProductId.getOrDefault(dp.getId(), Collections.singletonList(null)).size()
+                * productionQuantity(dp))
+            .sum();
+        if (plannedCount > 99) {
+            throw new BusinessException("同一工单最多支持99件产品，当前计划生产" + plannedCount + "件");
+        }
 
         int totalCount = 0;
         for (DesignProductEntity dp : designProducts) {
-            // 从映射中获取文件
-            DesignProductFileEntity dpFile = fileMap.get(dp.getId());
-
-            // 按数量展开创建产品记录
-            int qty = dp.getQuantity() != null && dp.getQuantity() > 0 ? dp.getQuantity() : 1;
-            for (int i = 0; i < qty; i++) {
-                ProductionProductEntity product = new ProductionProductEntity();
-                product.setProductionRecordId(record.getId());
-                product.setPrintFileId(dpFile != null ? dpFile.getPackageFileId() : null);
-                // 产品编号将在分配设备时生成正式编号（包含批号、设备、上机次数等信息）
-                product.setProductNo(null);
-                product.setProductName(dp.getProductName());
-                product.setSpecName(dp.getSpecName());
-                product.setCertNo(dp.getCertNo());
-                product.setMaterialName(dp.getMaterialName());
-                product.setColorName(dp.getColorName());
-                product.setFileName(dpFile != null ? dpFile.getPackageFileName() : null);
-                product.setStatus(ProductStatusEnum.PENDING.getCode());
-                productMapper.insert(product);
+            List<DesignProductFileEntity> files = filesByProductId.getOrDefault(
+                dp.getId(), Collections.singletonList(null));
+            int qty = productionQuantity(dp);
+            for (DesignProductFileEntity file : files) {
+                for (int i = 0; i < qty; i++) {
+                    ProductionProductEntity product = new ProductionProductEntity();
+                    product.setProductionRecordId(record.getId());
+                    product.setPrintFileId(file != null ? file.getPackageFileId() : null);
+                    product.setProductName(dp.getProductName());
+                    product.setSpecName(dp.getSpecName());
+                    product.setCertNo(dp.getCertNo());
+                    product.setMaterialName(dp.getMaterialName());
+                    product.setColorName(dp.getColorName());
+                    product.setFileName(file != null ? file.getPackageFileName() : null);
+                    product.setStatus(ProductStatusEnum.PENDING.getCode());
+                    productMapper.insert(product);
+                }
+                totalCount += qty;
             }
-            totalCount += qty;
         }
         return totalCount;
     }
+    private int productionQuantity(DesignProductEntity designProduct) {
+        Integer quantity = designProduct.getQuantity();
+        return quantity != null && quantity > 0 ? quantity : 1;
+    }
+
 
     /**
      * 按订单类型创建工序记录：医疗器械5个（打印+清洗+固化+清洁干燥+包装），非医疗器械2个（打印+包装）

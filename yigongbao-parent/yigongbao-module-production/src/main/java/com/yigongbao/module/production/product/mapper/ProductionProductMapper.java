@@ -68,6 +68,7 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "    om.doctor_name AS doctor_name, " +
             "    om.hospital_dept_name AS hospital_dept_name, " +
             "    om.operator_name AS business_operator, " +
+            "    pp.status AS product_status, " +
             "    pp.warehouse_out_time AS warehouse_out_time " +
             "FROM production_product pp " +
             "INNER JOIN production_record pr ON pp.production_record_id = pr.id " +

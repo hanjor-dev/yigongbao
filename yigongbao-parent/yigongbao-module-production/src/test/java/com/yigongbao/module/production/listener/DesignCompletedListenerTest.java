@@ -1,6 +1,7 @@
 package com.yigongbao.module.production.listener;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.basic.code.service.CodeGeneratorService;
 import com.yigongbao.module.basic.product.mapper.ProductMapper;
@@ -14,7 +15,10 @@ import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -64,6 +68,64 @@ class DesignCompletedListenerTest {
 
     @InjectMocks
     private DesignCompletedListener listener;
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 49, 50})
+    void createsProductionProductsForEveryModelInTheSameSpec(int quantity) {
+        OrderMainEntity order = new OrderMainEntity();
+        order.setId(3735L);
+        order.setOrderType(1);
+        DesignPackageEntity pkg = new DesignPackageEntity();
+        pkg.setId(2789L);
+        DesignProductEntity design = new DesignProductEntity();
+        design.setId(5298L);
+        design.setProductId(15L);
+        design.setProductName("定制式3D打印骨模型");
+        design.setSpecName("KG");
+        design.setQuantity(quantity);
+
+        DesignProductFileEntity hip = new DesignProductFileEntity();
+        hip.setDesignProductId(design.getId());
+        hip.setPackageFileId(6657L);
+        hip.setPackageFileName("髋骨.stl");
+        hip.setSortOrder(0);
+        DesignProductFileEntity femur = new DesignProductFileEntity();
+        femur.setDesignProductId(design.getId());
+        femur.setPackageFileId(6656L);
+        femur.setPackageFileName("股骨.stl");
+        femur.setSortOrder(1);
+
+        when(orderMainMapper.selectById(order.getId())).thenReturn(order);
+        when(designPackageMapper.selectList(any())).thenReturn(List.of(pkg));
+        when(designProductMapper.selectList(any())).thenReturn(List.of(design));
+        when(designProductFileMapper.selectList(any())).thenReturn(List.of(hip, femur));
+        when(codeGeneratorService.generate(anyString())).thenReturn("PR-TEST");
+        when(recordMapper.insert(any(ProductionRecordEntity.class))).thenAnswer(invocation -> {
+            invocation.<ProductionRecordEntity>getArgument(0).setId(2739L);
+            return 1;
+        });
+
+        DesignCompletedEvent event = new DesignCompletedEvent(this, order.getId());
+        if (quantity == 50) {
+            assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
+            verify(productMapper, never()).insert(any(ProductionProductEntity.class));
+            return;
+        }
+        listener.onDesignCompleted(event);
+
+        ArgumentCaptor<ProductionProductEntity> products = ArgumentCaptor.forClass(ProductionProductEntity.class);
+        verify(productMapper, times(2 * quantity)).insert(products.capture());
+        List<ProductionProductEntity> details = products.getAllValues();
+        assertEquals(quantity, details.stream().filter(p -> Long.valueOf(6657L).equals(p.getPrintFileId())
+                && "髋骨.stl".equals(p.getFileName())).count());
+        assertEquals(quantity, details.stream().filter(p -> Long.valueOf(6656L).equals(p.getPrintFileId())
+                && "股骨.stl".equals(p.getFileName())).count());
+        assertTrue(details.stream().allMatch(p -> Long.valueOf(2739L).equals(p.getProductionRecordId())
+                && "KG".equals(p.getSpecName()) && p.getProductNo() == null && p.getWeight() == null));
+        ArgumentCaptor<ProductionRecordEntity> record = ArgumentCaptor.forClass(ProductionRecordEntity.class);
+        verify(recordMapper).updateById(record.capture());
+        assertEquals(2 * quantity, record.getValue().getTotalProductCount());
+    }
 
     @Test
     void testGroupDesignProductsByProductId() throws Exception {
