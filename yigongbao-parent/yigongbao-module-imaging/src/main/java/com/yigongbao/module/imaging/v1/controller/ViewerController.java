@@ -6,10 +6,12 @@ import cn.dev33.satoken.stp.StpUtil;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.result.Result;
+import com.yigongbao.common.result.VisualModelListResult;
 import com.yigongbao.module.imaging.v1.service.ViewerService;
 import com.yigongbao.module.imaging.v1.vo.StlFileVO;
 import com.yigongbao.module.imaging.v1.vo.ViewerConfigVO;
 import com.yigongbao.module.imaging.v1.vo.ViewerStlVO;
+import com.yigongbao.module.order.service.OrderMainService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
@@ -39,6 +41,7 @@ import java.util.Map;
 public class ViewerController {
 
     private final ViewerService viewerService;
+    private final OrderMainService orderMainService;
 
     @Operation(summary = "获取查看器初始化配置（paths + token）")
     @GetMapping("/config")
@@ -72,8 +75,10 @@ public class ViewerController {
     @SaIgnore
     @Operation(summary = "stlList - STL文件列表")
     @GetMapping("/stl-list")
-    public Result<List<StlFileVO>> getStlList(@RequestParam Long orderId) {
-        return Result.success(viewerService.getStlFileList(orderId));
+    public VisualModelListResult<StlFileVO> getStlList(@RequestParam Long orderId) {
+        var order = orderMainService.getById(orderId);
+        return new VisualModelListResult<>(viewerService.getStlFileList(orderId),
+                order == null ? null : order.getVisualModelRemark());
     }
 
     @SaIgnore

@@ -1,5 +1,7 @@
 package com.yigongbao.common.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -288,6 +290,10 @@ public class OrderMainEntity extends BaseEntity implements Serializable {
      * 设计师备注
      */
     private String designerRemark;
+
+    /** 订单的可视化模型整体备注，通过备注保存流程显式更新。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private String visualModelRemark;
 
     // ==================== 审核信息（区域字段仅兼容历史订单） ====================
     /**

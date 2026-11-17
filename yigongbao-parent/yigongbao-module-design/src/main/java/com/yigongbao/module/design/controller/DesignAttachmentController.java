@@ -2,12 +2,14 @@ package com.yigongbao.module.design.controller;
 
 import com.yigongbao.common.enums.OperationTypeEnum;
 import com.yigongbao.common.result.Result;
+import com.yigongbao.common.result.VisualModelListResult;
 import com.yigongbao.framework.annotation.OperationLog;
 import com.yigongbao.framework.annotation.RequirePermission;
 import com.yigongbao.module.basic.file.vo.FileVO;
 import com.yigongbao.module.design.dto.LinkFilesDTO;
 import com.yigongbao.module.design.service.DesignFileService;
 import com.yigongbao.module.design.vo.DesignModelVO;
+import com.yigongbao.module.order.service.OrderMainService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -34,6 +36,7 @@ import java.util.List;
 public class DesignAttachmentController {
 
     private final DesignFileService designFileService;
+    private final OrderMainService orderMainService;
 
     // ==================== 可视化模型 ====================
 
@@ -44,7 +47,7 @@ public class DesignAttachmentController {
     @OperationLog(module = "设计管理", businessType = OperationTypeEnum.UPLOAD, operation = "关联可视化模型")
     @PostMapping("/models/link")
     public Result<List<DesignModelVO>> linkModels(@Valid @RequestBody LinkFilesDTO dto) {
-        return Result.success(designFileService.linkModels(dto.getOrderId(), dto.getFileIds()));
+        return Result.success(designFileService.linkModels(dto.getOrderId(), dto.getFileIds(), dto.getRemark()));
     }
 
     /**
@@ -65,9 +68,23 @@ public class DesignAttachmentController {
      */
     @Operation(summary = "获取可视化模型列表")
     @GetMapping("/models")
-    public Result<List<DesignModelVO>> listModels(
+    public VisualModelListResult<DesignModelVO> listModels(
             @Parameter(description = "订单ID") @RequestParam Long orderId) {
-        return Result.success(designFileService.listModels(orderId));
+        var order = orderMainService.getById(orderId);
+        return new VisualModelListResult<>(designFileService.listModels(orderId),
+                order == null ? null : order.getVisualModelRemark());
+    }
+
+    @Operation(summary = "更新订单的可视化模型整体备注")
+    @PutMapping("/models/remark")
+    public Result<Void> updateVisualModelRemark(@Valid @RequestBody ModelRemarkRequest dto) {
+        designFileService.updateVisualModelRemark(dto.orderId(), dto.remark());
+        return Result.success();
+    }
+
+    public record ModelRemarkRequest(
+            @jakarta.validation.constraints.NotNull Long orderId,
+            @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Size(max = 500) String remark) {
     }
 
     // ==================== 设计报告 ====================

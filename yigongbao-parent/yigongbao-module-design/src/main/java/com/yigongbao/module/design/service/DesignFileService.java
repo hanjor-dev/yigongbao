@@ -78,7 +78,11 @@ public interface DesignFileService {
      * @param fileIds 文件ID列表
      * @return 模型信息列表
      */
-    List<DesignModelVO> linkModels(Long orderId, List<String> fileIds);
+    default List<DesignModelVO> linkModels(Long orderId, List<String> fileIds) {
+        return linkModels(orderId, fileIds, null);
+    }
+
+    List<DesignModelVO> linkModels(Long orderId, List<String> fileIds, String remark);
 
     /**
      * 删除可视化模型
@@ -87,6 +91,8 @@ public interface DesignFileService {
      * @param modelId 模型ID
      */
     void deleteModel(Long orderId, Long modelId);
+
+    void updateVisualModelRemark(Long orderId, String remark);
 
     /**
      * 获取订单的可视化模型列表

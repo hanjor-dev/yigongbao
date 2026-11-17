@@ -49,11 +49,11 @@ public class Result<T> {
     }
 
     /**
-     * 私有构造函数，带数据
+     * 构造带数据的成功响应
      *
      * @param data 响应数据
      */
-    private Result(T data) {
+    protected Result(T data) {
         this.code = 200;
         this.message = "操作成功";
         this.data = data;

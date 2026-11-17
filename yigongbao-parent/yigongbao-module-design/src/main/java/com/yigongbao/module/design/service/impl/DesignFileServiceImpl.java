@@ -480,7 +480,7 @@ public class DesignFileServiceImpl implements DesignFileService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public List<DesignModelVO> linkModels(Long orderId, List<String> fileIds) {
+    public List<DesignModelVO> linkModels(Long orderId, List<String> fileIds, String remark) {
         log.info("批量关联可视化模型, orderId={}, fileIds={}", orderId, fileIds);
         if (CollUtil.isEmpty(fileIds)) {
             throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "至少选择一个可视化模型文件");
@@ -551,6 +551,9 @@ public class DesignFileServiceImpl implements DesignFileService {
                     })
                     .collect(Collectors.toList());
             modelService.saveBatch(modelEntities);
+            if (remark != null) {
+                saveVisualModelRemark(orderId, remark);
+            }
 
             List<DesignModelVO> results = modelEntities.stream()
                     .map(entity -> buildModelVO(entity, fileMap.get(entity.getFileId())))
@@ -562,6 +565,21 @@ public class DesignFileServiceImpl implements DesignFileService {
             cleanupOrphanFiles(fileVOs, newFileIds);
             throw ex;
         }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateVisualModelRemark(Long orderId, String remark) {
+        orderMainService.checkNotClassicCase(orderId, "修改可视化模型备注");
+        checkIsAssignedDesigner(checkDesignAttachmentMutation(orderId));
+        saveVisualModelRemark(orderId, remark);
+    }
+
+    private void saveVisualModelRemark(Long orderId, String remark) {
+        orderMainService.lambdaUpdate()
+                .eq(OrderMainEntity::getId, orderId)
+                .set(OrderMainEntity::getVisualModelRemark, StrUtil.isBlank(remark) ? null : remark.strip())
+                .update();
     }
 
     @Override

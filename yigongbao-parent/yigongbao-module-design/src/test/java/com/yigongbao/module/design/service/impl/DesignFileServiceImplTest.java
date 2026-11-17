@@ -2,6 +2,7 @@ package com.yigongbao.module.design.service.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.exception.BusinessException;
@@ -212,11 +213,12 @@ class DesignFileServiceImplTest {
                 assertEquals(2, results.size());
                 verify(modelService).saveBatch(anyList());
                 verify(fileService, times(2)).linkFile(anyString(), eq("10.6"), eq(orderId));
+                verify(orderMainService, never()).lambdaUpdate();
             }
         }
 
         @Test
-        @DisplayName("设计完成后的生产状态仍可增量关联模型")
+        @DisplayName("设计完成后追加模型可以覆盖订单原有备注")
         void shouldLinkModelsAfterDesignCompleted() {
             try (MockedStatic<StpUtil> stpUtilMock = mockStatic(StpUtil.class)) {
                 stpUtilMock.when(StpUtil::getLoginIdAsLong).thenReturn(designerId);
@@ -230,7 +232,17 @@ class DesignFileServiceImplTest {
                 when(fileService.linkFile(eq("late-model"), eq("10.6"), eq(orderId))).thenReturn(fileVO);
                 when(modelService.saveBatch(anyList())).thenReturn(true);
 
-                assertEquals(1, designFileService.linkModels(orderId, List.of("late-model")).size());
+                designingOrder.setVisualModelRemark("原有备注");
+                LambdaUpdateChainWrapper<OrderMainEntity> update = mock(LambdaUpdateChainWrapper.class);
+                when(orderMainService.lambdaUpdate()).thenReturn(update);
+                when(update.eq(any(), eq(orderId))).thenReturn(update);
+                when(update.set(any(), eq("更新后的备注"))).thenReturn(update);
+                when(update.update()).thenReturn(true);
+
+                assertEquals(1, designFileService.linkModels(orderId, List.of("late-model"), "  更新后的备注  ").size());
+                verify(update).eq(argThat(field -> orderId.equals(field.apply(designingOrder))), eq(orderId));
+                verify(update).set(argThat(field -> "原有备注".equals(field.apply(designingOrder))), eq("更新后的备注"));
+                verify(update).update();
                 verify(fileService).linkFile("late-model", "10.6", orderId);
             }
         }
