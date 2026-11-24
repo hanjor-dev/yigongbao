@@ -16,6 +16,7 @@ SET @write_enabled = @apply = 1 AND COALESCE(@repair_lock_acquired, 0) = 1;
 
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_repair;
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_numbers;
+DROP TEMPORARY TABLE IF EXISTS tmp_production_model_totals;
 START TRANSACTION;
 
 CREATE TEMPORARY TABLE tmp_production_model_repair AS
@@ -124,6 +125,25 @@ SELECT record_no, record_status, decision, print_file_id, file_name,
 FROM tmp_production_model_repair
 WHERE decision <> 'NUMBER_ONLY' AND (decision <> 'READY' OR missing_count > 0)
 ORDER BY decision, record_id, design_product_id, print_file_id;
+
+-- Reconcile earlier backfills independently of new inserts and number updates.
+-- NUMBER_ONLY proves all current model counts match their historical design.
+CREATE TEMPORARY TABLE tmp_production_model_totals AS
+SELECT r.record_id, r.record_no, r.had_flow_card, pr.total_product_count AS old_total,
+       COUNT(pp.id) AS actual_total
+FROM (
+    SELECT DISTINCT record_id, record_no, had_flow_card
+    FROM tmp_production_model_repair
+    WHERE decision = 'NUMBER_ONLY'
+) r
+JOIN production_record pr ON pr.id = r.record_id
+JOIN production_product pp ON pp.production_record_id = r.record_id AND pp.is_deleted = 0
+GROUP BY r.record_id, r.record_no, r.had_flow_card, pr.total_product_count
+HAVING pr.total_product_count <> COUNT(pp.id);
+
+SELECT record_no, old_total, actual_total
+FROM tmp_production_model_totals
+ORDER BY record_id;
 
 -- Plan numbers for both already repaired products and rows this run will create.
 -- Only non-first design files are eligible. The old bug could not generate them.
@@ -292,10 +312,21 @@ SET pr.content_update_time = CURRENT_TIMESTAMP,
     pr.flow_card_generate_time = NULL
 WHERE @write_enabled = 1 AND @numbered_existing_count > 0;
 
+UPDATE production_record pr
+JOIN tmp_production_model_totals t ON t.record_id = pr.id
+SET pr.total_product_count = t.actual_total,
+    pr.content_update_time = CURRENT_TIMESTAMP,
+    pr.flow_card_file_url = NULL,
+    pr.flow_card_generate_time = NULL
+WHERE @write_enabled = 1 AND pr.is_deleted = 0 AND pr.total_product_count = t.old_total;
+
+SET @reconciled_total_count = ROW_COUNT();
+
 COMMIT;
 
 SELECT @apply AS apply_mode, @write_enabled AS write_enabled,
        @inserted_count AS inserted_count, @numbered_existing_count AS numbered_existing_count,
+       @reconciled_total_count AS reconciled_total_count,
        CASE WHEN @apply = 1 AND @write_enabled = 0 THEN 'REPAIR_LOCK_UNAVAILABLE' END AS apply_error;
 
 -- Regenerate these previously saved flow cards through the application.
@@ -308,8 +339,13 @@ SELECT record_id, record_no
 FROM tmp_production_model_numbers
 WHERE @write_enabled = 1 AND @numbered_existing_count > 0
   AND existing_product_id IS NOT NULL AND product_no IS NOT NULL AND had_flow_card = 1
+UNION
+SELECT record_id, record_no
+FROM tmp_production_model_totals
+WHERE @write_enabled = 1 AND @reconciled_total_count > 0 AND had_flow_card = 1
 ORDER BY record_id;
 
 DO IF(@write_enabled = 1, RELEASE_LOCK(@repair_lock), NULL);
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_repair;
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_numbers;
+DROP TEMPORARY TABLE IF EXISTS tmp_production_model_totals;

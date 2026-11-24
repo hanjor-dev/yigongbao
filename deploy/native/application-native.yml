@@ -1,0 +1,35 @@
+server:
+  address: 127.0.0.1
+  port: 8081
+
+spring:
+  mail:
+    host: 127.0.0.1
+    port: 25
+  data:
+    redis:
+      host: 127.0.0.1
+
+dromara:
+  x-file-storage:
+    default-platform: local-plus-1
+    aliyun-oss:
+      - platform: aliyun-oss-1
+        enable-storage: false
+    local-plus:
+      - platform: local-plus-1
+        enable-storage: true
+        enable-access: true
+        domain: "${NATIVE_FILE_BASE_URL:http://localhost:8080/api/files/public/}"
+        path-patterns: /files/public/**
+        storage-path: /var/lib/yigongbao-native/files/
+
+yigongbao:
+  legacy-datasource:
+    enabled: false
+
+springdoc:
+  swagger-ui:
+    enabled: false
+  api-docs:
+    enabled: false

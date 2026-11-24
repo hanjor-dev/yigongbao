@@ -1,0 +1,25 @@
+[Unit]
+Description=Yigongbao native test backend
+After=network.target mysql.service redis-server.service
+Requires=mysql.service redis-server.service
+
+[Service]
+User=yigongbao-native
+Group=yigongbao-native
+WorkingDirectory=/opt/yigongbao-native
+StateDirectory=yigongbao-native
+Environment=SPRING_PROFILES_ACTIVE=test,native
+Environment=SPRING_CONFIG_ADDITIONAL_LOCATION=file:/etc/yigongbao-native/
+EnvironmentFile=/etc/yigongbao-native/runtime.env
+ExecStart=/usr/bin/java -Djava.awt.headless=true -Xms256m -Xmx1024m -jar /opt/yigongbao-native/app.jar
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/yigongbao-native/logs
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
