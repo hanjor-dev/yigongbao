@@ -1,5 +1,9 @@
 package com.yigongbao.module.backup.manifest;
 
+import com.yigongbao.module.design.mapper.ProcessingApplicationMapper;
+import com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper;
+import com.yigongbao.module.design.entity.ProcessingApplicationEntity;
+import com.yigongbao.module.design.entity.ProcessingApplicationDocumentEntity;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.backup.manifest.model.ManifestAsset;
 import com.yigongbao.module.backup.manifest.model.OrderAssetResolution;
@@ -45,13 +49,15 @@ class FormalOrderAssetManifestResolverTest {
     private final DesignModelMapper modelMapper = mock(DesignModelMapper.class);
     private final DesignInstructionMapper instructionMapper = mock(DesignInstructionMapper.class);
     private final DesignDrawingMapper drawingMapper = mock(DesignDrawingMapper.class);
+    private final ProcessingApplicationMapper processingApplications = mock(ProcessingApplicationMapper.class);
+    private final ProcessingApplicationDocumentMapper processingDocuments = mock(ProcessingApplicationDocumentMapper.class);
     private final ProductionRecordMapper productionMapper = mock(ProductionRecordMapper.class);
     private FormalOrderAssetManifestResolver resolver;
 
     @BeforeEach
     void setUp() {
         resolver = new FormalOrderAssetManifestResolver(fileMapper, orderFileMapper, packageMapper,
-                packageFileMapper, screenshotMapper, modelMapper, instructionMapper, drawingMapper, productionMapper);
+                packageFileMapper, screenshotMapper, modelMapper, instructionMapper, drawingMapper, productionMapper, processingApplications, processingDocuments);
         when(orderFileMapper.selectList(any())).thenReturn(List.of());
         when(packageMapper.selectList(any())).thenReturn(List.of());
         when(packageFileMapper.selectList(any())).thenReturn(List.of());
@@ -66,6 +72,27 @@ class FormalOrderAssetManifestResolverTest {
         when(fileMapper.selectIncludingDeletedBatchForUpdate(any())).thenAnswer(invocation ->
                 invocation.<List<String>>getArgument(0).stream().map(fileMapper::selectIncludingDeletedForUpdate)
                         .filter(java.util.Objects::nonNull).toList());
+    }
+
+    @Test
+    void missingArchivedVersionIsReportedAsARelationGap() {
+        var app = new ProcessingApplicationEntity();
+        app.setId(900L);
+        app.setRevision(3);
+        app.setArchivedDocumentId(901L);
+        when(processingApplications.selectList(any())).thenReturn(List.of(app));
+        var resolution = resolver.resolveWithGaps(order());
+        assertThat(resolution.relationGaps()).hasSize(1);
+        var doc = new ProcessingApplicationDocumentEntity();
+        doc.setId(901L);
+        doc.setApplicationId(900L);
+        doc.setRevision(3);
+        doc.setFileId("201");
+        when(processingDocuments.selectList(any())).thenReturn(List.of(doc));
+        when(fileMapper.selectIncludingDeleted("201")).thenReturn(file("201"));
+        assertThat(resolver.resolve(order())).singleElement().satisfies(asset ->
+                assertThat(asset.relations()).singleElement().satisfies(relation ->
+                        assertThat(relation).containsEntry("relationKind", "PROCESSING_APPLICATION_DOCUMENT")));
     }
 
     @Test

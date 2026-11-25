@@ -30,8 +30,12 @@ public class DesignFileDetailVO implements Serializable {
         private LocalDateTime createTime;
     }
 
+    public record ProcessingApplicationDocument(Long documentId, int revision, String fileName,
+                                                String previewUrl, String downloadUrl) implements Serializable {}
+
     @Data
     public static class DesignPackageVO implements Serializable {
+        private ProcessingApplicationDocument processingApplication;
         private Long id;
         private Long orderId;
         private Long batchId;

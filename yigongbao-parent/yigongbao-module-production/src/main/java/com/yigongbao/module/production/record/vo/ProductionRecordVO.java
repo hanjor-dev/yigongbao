@@ -26,6 +26,10 @@ public class ProductionRecordVO {
     private String designerRemark;
     private Integer orderType;
     private Long designPackageId;
+    private Long processingApplicationId;
+    private FileVO processingApplicationFile;
+    private String processingPostalAddress;
+    private LocalDateTime processingDeliveryTime;
     private String designPackageCode;
     /**
      * 产品ID

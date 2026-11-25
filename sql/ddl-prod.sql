@@ -1727,6 +1727,64 @@ CREATE TABLE device_state_log (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备状态变更日志';
 
 -- 生产流转卡表
+DROP TABLE IF EXISTS design_processing_application;
+CREATE TABLE design_processing_application (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    order_id BIGINT NOT NULL,
+    package_id BIGINT NOT NULL,
+    revision INT NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    delivery_time DATETIME NULL,
+    processing_requirements TEXT,
+    postal_address TEXT,
+    header_snapshot JSON NOT NULL,
+    archived_document_id BIGINT NULL,
+    archived_at DATETIME NULL,
+    create_by BIGINT NULL,
+    update_by BIGINT NULL,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    is_deleted TINYINT NOT NULL DEFAULT 0,
+    UNIQUE KEY uk_processing_package (package_id),
+    KEY idx_processing_order (order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='包级加工申请';
+
+DROP TABLE IF EXISTS design_processing_application_item;
+CREATE TABLE design_processing_application_item (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    application_id BIGINT NOT NULL,
+    sort_order INT NOT NULL,
+    package_file_id BIGINT NULL,
+    file_name VARCHAR(256),
+    material_code VARCHAR(32),
+    material_name VARCHAR(64),
+    quantity INT NULL,
+    remark VARCHAR(500),
+    create_by BIGINT NULL,
+    update_by BIGINT NULL,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    is_deleted TINYINT NOT NULL DEFAULT 0,
+    KEY idx_processing_item_order (application_id, sort_order),
+    KEY idx_processing_item_file (package_file_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='加工申请模型明细';
+
+DROP TABLE IF EXISTS design_processing_application_document;
+CREATE TABLE design_processing_application_document (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    application_id BIGINT NOT NULL,
+    revision INT NOT NULL,
+    file_id VARCHAR(32) NOT NULL,
+    template_version VARCHAR(32) NOT NULL,
+    generated_at DATETIME NOT NULL,
+    create_by BIGINT NULL,
+    update_by BIGINT NULL,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    is_deleted TINYINT NOT NULL DEFAULT 0,
+    UNIQUE KEY uk_processing_document_version (application_id, revision)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='加工申请文档版本';
+
 DROP TABLE IF EXISTS production_record;
 CREATE TABLE production_record (
     id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
@@ -1782,6 +1840,8 @@ CREATE TABLE production_record (
     create_by BIGINT COMMENT '创建人ID',
     update_by BIGINT COMMENT '更新人ID',
     is_deleted TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除（0=否，1=是）',
+    processing_application_id BIGINT NULL,
+    UNIQUE KEY uk_production_processing_application (processing_application_id),
     KEY idx_order_id (order_id),
     KEY idx_design_package_id (design_package_id),
     KEY idx_status (status),
@@ -1804,7 +1864,7 @@ CREATE TABLE production_product (
     cert_no VARCHAR(200) COMMENT '注册证号',
     material_name VARCHAR(100) COMMENT '材质名称',
     color_name VARCHAR(100) COMMENT '颜色名称',
-    file_name VARCHAR(255) COMMENT '打印文件名',
+    file_name VARCHAR(256) COMMENT '打印文件名',
     weight DECIMAL(10,2) COMMENT '产品重量，单位：克',
     udi_code VARCHAR(200) COMMENT 'UDI码（仅医疗器械）',
     udi_di VARCHAR(100) COMMENT 'UDI-DI（设备标识符）',
@@ -1827,6 +1887,8 @@ CREATE TABLE production_product (
     create_by BIGINT COMMENT '创建人ID',
     update_by BIGINT COMMENT '更新人ID',
     is_deleted TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除（0=否，1=是）',
+    processing_item_id BIGINT NULL,
+    KEY idx_production_processing_item (processing_item_id),
     KEY idx_production_record_id (production_record_id),
     KEY idx_status (status),
     KEY idx_record_status (production_record_id, status)

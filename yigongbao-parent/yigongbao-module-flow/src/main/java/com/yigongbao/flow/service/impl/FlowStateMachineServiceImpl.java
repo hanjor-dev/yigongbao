@@ -168,9 +168,12 @@ public class FlowStateMachineServiceImpl implements FlowStateMachineService {
             // ========== Step 8: 正常状态 - 记录历史 ==========
             // phase 取推进后的阶段（如果有），否则取当前阶段
             Integer recordPhase = (nextPhase != null) ? nextPhase : currentPhase.getValue();
+            // 非器械没有后处理阶段，历史应显示实际进入的质检状态。
+            Integer historyTarget = action == FlowActionEnum.START_POST_PROCESSING && initialStatus != null
+                    ? initialStatus : targetStatusValue;
             flowStatusHistoryService.recordTransition(
                     order.getId(), order.getOrderCode(), recordPhase,
-                    fromStatus, targetStatusValue,
+                    fromStatus, historyTarget,
                     action.getCode(), action.getName(),
                     operator);
 

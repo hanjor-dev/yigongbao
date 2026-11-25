@@ -180,6 +180,8 @@ class ProductionRecordClaimTransactionTest {
                     designPackageMapper,
                     mock(DesignInstructionMapper.class),
                     mock(DesignDrawingMapper.class),
+                    mock(com.yigongbao.module.design.mapper.ProcessingApplicationMapper.class),
+                    mock(com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper.class),
                     orderMainMapper,
                     mock(DeviceMapper.class),
                     userMapper,

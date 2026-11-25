@@ -1,5 +1,9 @@
 package com.yigongbao.module.design.service.impl;
 
+import com.yigongbao.module.design.service.ProcessingApplicationService;
+import com.yigongbao.module.design.mapper.ProcessingApplicationMapper;
+import com.yigongbao.module.order.mapper.OrderMainMapper;
+import com.yigongbao.module.design.helper.ProcessingOrderRules;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
@@ -94,6 +98,9 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
     private final OrderMainService orderMainService;
     private final OrderItemService orderItemService;
+    private final OrderMainMapper orderMainMapper;
+    private final ProcessingApplicationService processingApplications;
+    private final ProcessingApplicationMapper processingApplicationMapper;
     private final FileService fileService;
     private final DesignPackageMapper designPackageMapper;
     private final DesignProductMapper designProductMapper;
@@ -306,7 +313,25 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 提交校验状态（读取系统配置的设计模式）
         Integer designMode = getDesignMode();
         vo.setDesignMode(designMode);
-        vo.setSubmitCheck(buildSubmitCheck(orderId, designMode));
+        if (ProcessingOrderRules.applies(order)) {
+            SubmitCheckVO check = new SubmitCheckVO();
+            // 待设计/设计中的进度按本次包计算；归档后实际资料随包展示。
+            boolean submitted = order.getStatus() != null && order.getStatus() >= 2030;
+            List<DesignPackageEntity> scope = submitted ? designPackageMapper.selectList(
+                    new LambdaQueryWrapper<DesignPackageEntity>().eq(DesignPackageEntity::getOrderId, orderId)) : handoffPackages(orderId);
+            String issue = scope.isEmpty() ? "请上传本次生产的打印文件数据包" : null;
+            for (DesignPackageEntity pkg : scope) {
+                issue = processingApplications.completionIssue(order, pkg);
+                if (issue != null) break;
+            }
+            check.setHasPackage(!scope.isEmpty());
+            check.setHasProcessingApplication(issue == null);
+            check.setCanSubmit(!submitted && issue == null && Integer.valueOf(2020).equals(order.getStatus()));
+            check.setBlockReason(submitted ? null : issue);
+            vo.setSubmitCheck(check);
+        } else {
+            vo.setSubmitCheck(buildSubmitCheck(order, designMode));
+        }
 
         // 订单影像文件（订单阶段上传）
         fillOrderImageFiles(vo, orderId);
@@ -681,6 +706,13 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                 .map(DesignProductEntity::getOrderId)
                 .collect(Collectors.toSet());
 
+        List<Long> processingIds = voList.stream()
+                .filter(vo -> ProcessingOrderRules.applies(vo.getOrderType(), vo.getNeedsPhysicalDelivery()))
+                .map(DesignWorkorderListVO::getId).toList();
+        if (!processingIds.isEmpty()) {
+            orderIdsWithPrintInfo.removeAll(processingIds);
+            orderIdsWithPrintInfo.addAll(processingApplicationMapper.ordersWithItems(processingIds));
+        }
         for (DesignWorkorderListVO vo : voList) {
             vo.setHasPrintInfo(orderIdsWithPrintInfo.contains(vo.getId()) ? StatusConstants.YES : StatusConstants.NO);
         }
@@ -757,11 +789,13 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
      * @param orderId    订单ID
      * @param designMode 设计模式（前端展示用，后端校验不依赖此值）
      */
-    private SubmitCheckVO buildSubmitCheck(Long orderId, Integer designMode) {
+    private SubmitCheckVO buildSubmitCheck(OrderMainEntity order, Integer designMode) {
+        Long orderId = order.getId();
         SubmitCheckVO check = new SubmitCheckVO();
 
-        // 1. 查询所有未删除数据包
-        List<DesignPackageEntity> packages = designPackageMapper.selectList(
+        List<DesignPackageEntity> packages = Integer.valueOf(2020).equals(order.getStatus())
+                && PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())
+                ? handoffPackages(orderId) : designPackageMapper.selectList(
                 new LambdaQueryWrapper<DesignPackageEntity>()
                         .eq(DesignPackageEntity::getOrderId, orderId)
                         .eq(DesignPackageEntity::getIsDeleted, StatusConstants.NOT_DELETED));
@@ -944,7 +978,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
     @Transactional(rollbackFor = Exception.class)
     public void completeDesign(Long orderId, Integer version) {
         // 根据ID查询订单实体
-        OrderMainEntity order = orderMainService.getById(orderId);
+        OrderMainEntity order = orderMainMapper.selectByIdForUpdate(orderId);
         // 校验订单是否存在
         if (order == null) {
             throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
@@ -970,14 +1004,27 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
             throw new BusinessException(ErrorCodeEnum.ORDER_DESIGNER_MISMATCH);
         }
 
+        int expected = version == null ? 0 : version;
+        if (expected != (order.getVersion() == null ? 0 : order.getVersion())) {
+            throw new BusinessException(ErrorCodeEnum.ORDER_VERSION_CONFLICT);
+        }
+
         // 根据是否需要实体交付执行不同校验
         log.info("开始完成设计校验: orderId={}, orderType={}, needsPhysicalDelivery={}, currentStatus={}",
             orderId, order.getOrderType(), order.getNeedsPhysicalDelivery(), order.getStatus());
 
+        List<Long> issuedScope = List.of();
         if (PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())) {
-            // 校验实体交付所需的完整数据
-            log.info("执行实体交付校验: orderId={}", orderId);
-            validatePhysicalDelivery(order, orderId);
+            var packages = handoffPackages(orderId);
+            if (packages.isEmpty()) {
+                throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请上传本次生产的打印文件数据包");
+            }
+            if (ProcessingOrderRules.applies(order)) {
+                for (var pkg : packages) processingApplications.archiveForCompletion(order, pkg);
+            } else {
+                validateMedicalPackages(packages);
+            }
+            issuedScope = packages.stream().map(DesignPackageEntity::getId).toList();
         }
 
         // 获取当前操作用户ID
@@ -991,7 +1038,11 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 使用乐观锁更新订单状态和设计提交时间
         boolean updated = orderMainService.update(new LambdaUpdateWrapper<OrderMainEntity>()
                 .eq(OrderMainEntity::getId, orderId)
-                .eq(OrderMainEntity::getVersion, version)
+                .and(lock -> {
+                    lock.eq(OrderMainEntity::getVersion, expected);
+                    if (expected == 0) lock.or().isNull(OrderMainEntity::getVersion);
+                })
+                .set(OrderMainEntity::getVersion, expected + 1)
                 .set(OrderMainEntity::getPhase, result.getTargetPhase())
                 .set(OrderMainEntity::getStatus, result.getFinalStatus())
                 .set(OrderMainEntity::getDesignSubmitTime, LocalDateTime.now())
@@ -1003,35 +1054,40 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         }
 
         // 追加批次只有在用户完成全部设计校验后才收口，并只为新增数据包生成生产数据。
-        java.util.List<Long> appendedPackageIds = packageBatchService.completeUnfinishedBatches(orderId);
-        eventPublisher.publishEvent(appendedPackageIds.isEmpty()
+        List<Long> appended = packageBatchService.completeUnfinishedBatches(orderId);
+        var dispatched = issuedScope.isEmpty() ? appended : issuedScope;
+        eventPublisher.publishEvent(dispatched.isEmpty()
                 ? new com.yigongbao.common.event.DesignCompletedEvent(this, orderId)
-                : new com.yigongbao.common.event.DesignCompletedEvent(this, orderId, appendedPackageIds));
+                : new com.yigongbao.common.event.DesignCompletedEvent(this, orderId, dispatched));
 
         log.info("完成设计: orderId={}, needsPhysicalDelivery={}, {} -> {}, userId={}",
                 orderId, order.getNeedsPhysicalDelivery(),
                 FlowStatusEnum.DESIGN_IN_PROGRESS.getName(), FlowStatusEnum.DESIGN_COMPLETED.getName(), currentUserId);
     }
 
-    /**
-     * 校验实体交付订单：数据包 → 打印信息 → 指令单 → 图纸 → 图纸确认 → 指令单确认
-     */
-    private void validatePhysicalDelivery(OrderMainEntity order, Long orderId) {
-        // 查询所有未删除数据包
-        List<DesignPackageEntity> packages = designPackageMapper.selectList(
-                new LambdaQueryWrapper<DesignPackageEntity>()
-                        .eq(DesignPackageEntity::getOrderId, orderId)
-                        .eq(DesignPackageEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-        if (packages.isEmpty()) {
-            // 非医疗器械订单允许不上传打印文件数据包
-            if (OrderTypeEnum.NON_MEDICAL_DEVICE.getValue().equals(order.getOrderType())) {
-                log.info("非医疗器械订单无打印文件数据包，跳过完成设计校验: orderId={}", orderId);
-                return;
-            }
-            // 医疗器械订单必须上传打印文件
-            throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请先上传打印文件数据包");
+    /** 首次交接可同时含未投产原包和当前追加包。生产中追加只选当前批次。 */
+    private List<DesignPackageEntity> handoffPackages(Long orderId) {
+        var batch = packageBatchService.findUnfinished(orderId);
+        var query = new LambdaQueryWrapper<DesignPackageEntity>().eq(DesignPackageEntity::getOrderId, orderId);
+        String issued = "SELECT 1 FROM production_record r WHERE r.design_package_id=design_package.id AND r.is_deleted=0";
+        if (batch == null) {
+            query.isNull(DesignPackageEntity::getBatchId).notExists(issued);
+        } else {
+            query.and(scope -> {
+                scope.eq(DesignPackageEntity::getBatchId, batch.getId());
+                if (Objects.equals(batch.getSourceOrderStatus(), 2020)) {
+                    scope.or(original -> original.isNull(DesignPackageEntity::getBatchId).notExists(issued));
+                }
+            });
         }
+        var packages = designPackageMapper.selectList(query.orderByAsc(DesignPackageEntity::getId));
+        if (batch != null && packages.stream().noneMatch(pkg -> Objects.equals(batch.getId(), pkg.getBatchId()))) {
+            return List.of();
+        }
+        return packages;
+    }
 
+    private void validateMedicalPackages(List<DesignPackageEntity> packages) {
         Set<Long> packageIds = packages.stream().map(DesignPackageEntity::getId).collect(Collectors.toSet());
 
         // 打印信息：每个数据包都有至少一条 design_product 记录

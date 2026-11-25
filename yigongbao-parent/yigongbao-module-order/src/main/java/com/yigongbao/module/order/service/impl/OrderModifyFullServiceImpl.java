@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
 import com.yigongbao.common.constant.DictCodeConstants;
@@ -62,6 +63,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
     private static final Set<String> BUSINESS_ROLES = Set.of(RoleCodeEnum.SALESMAN.getCode(),
             RoleCodeEnum.SALESMAN_SELF.getCode(), RoleCodeEnum.REGIONAL_MANAGER.getCode());
 
+    private final OrderProductionRouteGuard productionRouteGuard;
     private final OrderMainMapper orderMainMapper;
     private final OrderItemMapper orderItemMapper;
     private final OrderFileMapper orderFileMapper;
@@ -110,7 +112,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             orderDataScopeChecker.checkOrderAccess(orderId, modifierRoleCode);
         }
         // 1. 查询当前订单
-        OrderMainEntity order = orderMainMapper.selectById(orderId);
+        OrderMainEntity order = orderMainMapper.selectByIdForUpdate(orderId);
         if (order == null) {
             throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND, "订单不存在");
         }
@@ -119,6 +121,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         mergeMissingScalarFields(order, dto);
         validatePhysicalDeliveryValue(dto.getNeedsPhysicalDelivery());
         validatePhysicalDeliveryChange(order, dto.getNeedsPhysicalDelivery());
+        productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
 
         // 2. 获取当前用户角色（用于权限校验）
         Long currentUserId = StpUtil.getLoginIdAsLong();

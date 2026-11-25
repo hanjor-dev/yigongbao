@@ -11,6 +11,12 @@ import com.yigongbao.module.design.entity.DesignProductFileEntity;
 import com.yigongbao.module.design.mapper.DesignPackageMapper;
 import com.yigongbao.module.design.mapper.DesignProductFileMapper;
 import com.yigongbao.module.design.mapper.DesignProductMapper;
+import com.yigongbao.module.design.mapper.ProcessingApplicationMapper;
+import com.yigongbao.module.design.mapper.ProcessingApplicationItemMapper;
+import com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper;
+import com.yigongbao.module.design.entity.ProcessingApplicationEntity;
+import com.yigongbao.module.design.entity.ProcessingApplicationItemEntity;
+import com.yigongbao.module.design.entity.ProcessingApplicationDocumentEntity;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
@@ -59,6 +65,9 @@ class DesignCompletedListenerTest {
     @Mock private DesignPackageMapper designPackageMapper;
     @Mock private DesignProductMapper designProductMapper;
     @Mock private DesignProductFileMapper designProductFileMapper;
+    @Mock private ProcessingApplicationMapper applicationMapper;
+    @Mock private ProcessingApplicationItemMapper applicationItemMapper;
+    @Mock private ProcessingApplicationDocumentMapper applicationDocumentMapper;
     @Mock private ProductionRecordMapper recordMapper;
     @Mock private ProductionProductMapper productMapper;
     @Mock private ProductionProcessMapper processMapper;
@@ -125,6 +134,86 @@ class DesignCompletedListenerTest {
         ArgumentCaptor<ProductionRecordEntity> record = ArgumentCaptor.forClass(ProductionRecordEntity.class);
         verify(recordMapper).updateById(record.capture());
         assertEquals(2 * quantity, record.getValue().getTotalProductCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {2, 98, 99})
+    void nonMedicalPackageCreatesOneCardWithFrozenRowsAndRealFileIds(int quantity) {
+        OrderMainEntity order = new OrderMainEntity();
+        order.setId(20L);
+        order.setOrderType(2);
+        DesignPackageEntity pkg = new DesignPackageEntity();
+        pkg.setId(10L);
+        pkg.setBatchId(30L);
+        ProcessingApplicationEntity application = new ProcessingApplicationEntity();
+        application.setId(5L);
+        application.setPackageId(10L);
+        application.setOrderId(20L);
+        application.setStatus("ARCHIVED");
+        application.setRevision(3);
+        application.setArchivedDocumentId(80L);
+        application.setDeliveryTime(java.time.LocalDateTime.of(2026, 12, 1, 18, 0));
+        ProcessingApplicationDocumentEntity document = new ProcessingApplicationDocumentEntity();
+        document.setId(80L);
+        document.setApplicationId(5L);
+        document.setRevision(3);
+        document.setFileId("frozen-xlsx");
+        ProcessingApplicationItemEntity first = sourceItem(11L, 100L, quantity);
+        ProcessingApplicationItemEntity second = sourceItem(12L, 200L, 1);
+        when(orderMainMapper.selectById(20L)).thenReturn(order);
+        when(designPackageMapper.selectList(any())).thenReturn(List.of(pkg));
+        when(applicationMapper.selectOne(any())).thenReturn(application);
+        when(applicationDocumentMapper.selectOne(any())).thenReturn(document);
+        when(applicationItemMapper.selectList(any())).thenReturn(List.of(first, second));
+        when(codeGeneratorService.generate(anyString())).thenReturn("PR");
+        when(recordMapper.insert(any(ProductionRecordEntity.class))).thenAnswer(call -> {
+            call.<ProductionRecordEntity>getArgument(0).setId(50L);
+            return 1;
+        });
+        var event = new DesignCompletedEvent(this, 20L, List.of(10L));
+        if (quantity == 99) {
+            assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
+            verify(recordMapper, never()).insert(any(ProductionRecordEntity.class));
+            return;
+        }
+        listener.onDesignCompleted(event);
+        var newCard = ArgumentCaptor.forClass(ProductionRecordEntity.class);
+        verify(recordMapper).insert(newCard.capture());
+        var card = newCard.getValue();
+        assertEquals(5L, card.getProcessingApplicationId());
+        assertEquals(30L, card.getBatchId());
+        assertEquals(application.getDeliveryTime(), card.getExpectedDeliveryDate());
+        assertNull(card.getProductId());
+        assertEquals(2030, card.getStatus());
+        assertEquals(quantity + 1, card.getTotalProductCount());
+        var pieces = ArgumentCaptor.forClass(ProductionProductEntity.class);
+        verify(productMapper, times(quantity + 1)).insert(pieces.capture());
+        assertEquals(quantity, pieces.getAllValues().stream().filter(p -> p.getProcessingItemId() == 11L
+                && p.getPrintFileId() == 100L && "resin".equals(p.getMaterialName())).count());
+        assertEquals(1, pieces.getAllValues().stream().filter(p -> p.getProcessingItemId() == 12L
+                && p.getPrintFileId() == 200L).count());
+        var processes = ArgumentCaptor.forClass(com.yigongbao.module.production.process.entity.ProductionProcessEntity.class);
+        verify(processMapper, times(2)).insert(processes.capture());
+        assertEquals(List.of("print", "pack"), processes.getAllValues().stream().map(p -> p.getProcessType()).toList());
+
+        when(recordMapper.selectList(any())).thenReturn(List.of(card));
+        when(productMapper.selectList(any())).thenReturn(pieces.getAllValues());
+        listener.onDesignCompleted(event);
+        verify(recordMapper, times(1)).insert(any(ProductionRecordEntity.class));
+        when(productMapper.selectList(any())).thenReturn(List.of());
+        assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
+    }
+
+    private ProcessingApplicationItemEntity sourceItem(long id, long file, int quantity) {
+        var row = new ProcessingApplicationItemEntity();
+        row.setId(id);
+        row.setApplicationId(5L);
+        row.setPackageFileId(file);
+        row.setFileName("same.stl");
+        row.setMaterialCode("white");
+        row.setMaterialName("resin");
+        row.setQuantity(quantity);
+        return row;
     }
 
     @Test

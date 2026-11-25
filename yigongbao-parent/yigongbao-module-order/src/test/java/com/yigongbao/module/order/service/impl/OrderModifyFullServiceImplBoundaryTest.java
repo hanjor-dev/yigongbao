@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import cn.dev33.satoken.stp.StpUtil;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.common.enums.ErrorCodeEnum;
@@ -41,6 +42,7 @@ import org.mockito.ArgumentCaptor;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class OrderModifyFullServiceImplBoundaryTest {
 
+    @Mock private OrderProductionRouteGuard productionRouteGuard;
     @Mock private OrderMainMapper orderMainMapper;
     @Mock private OrderItemMapper orderItemMapper;
     @Mock private OrderFileMapper orderFileMapper;
@@ -57,8 +59,24 @@ class OrderModifyFullServiceImplBoundaryTest {
     private OrderModifyFullServiceImpl service;
 
     @Test
+    void routeChangesAreRecheckedAgainstProductionEvidenceWhileOrderIsLocked() {
+        var order = new OrderMainEntity();
+        order.setId(7L);
+        order.setOrderType(1);
+        order.setNeedsPhysicalDelivery(1);
+        var dto = new OrderModifyFullDTO();
+        dto.setOrderType(2);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
+        org.mockito.Mockito.doCallRealMethod().when(productionRouteGuard).check(order, 2, 1);
+        when(productionRouteGuard.hasProductionData(7L)).thenReturn(true);
+        assertThat(assertThrows(BusinessException.class, () -> service.modifyOrderFull(
+                7L, dto, true, 1L, "审核人", "ADMIN")).getMessage()).contains("生产资料");
+        verify(orderMainMapper, never()).updateById(order);
+    }
+
+    @Test
     void modifyOrderFull_rejectsMissingOrder() {
-        when(orderMainMapper.selectById(7L)).thenReturn(null);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(null);
 
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> service.modifyOrderFull(7L, new OrderModifyFullDTO(), true, 1L, "管理员", "ADMIN"));
@@ -71,7 +89,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(7L);
         order.setPhase(10);
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         UserEntity designer = new UserEntity();
         designer.setRoleCode(com.yigongbao.common.enums.RoleCodeEnum.DESIGNER.getCode());
         when(userService.getById(1L)).thenReturn(designer);
@@ -91,7 +109,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(7L);
         order.setPhase(20);
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         UserEntity designer = new UserEntity();
         designer.setRoleCode(com.yigongbao.common.enums.RoleCodeEnum.DESIGNER.getCode());
         when(userService.getById(1L)).thenReturn(designer);
@@ -111,7 +129,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(7L);
         order.setPhase(10);
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         UserEntity productionWorker = new UserEntity();
         productionWorker.setRoleCode(com.yigongbao.common.enums.RoleCodeEnum.PRODUCTION_WORKER.getCode());
         when(userService.getById(1L)).thenReturn(productionWorker);
@@ -135,7 +153,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         order.setPatientName("旧患者");
         order.setPatientGender(null);
         order.setPatientAge(20);
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderMainMapper.updateById(order)).thenReturn(1);
 
         OrderModifyFullDTO dto = new OrderModifyFullDTO();
@@ -165,7 +183,7 @@ class OrderModifyFullServiceImplBoundaryTest {
                             com.yigongbao.common.enums.RoleCodeEnum.REGIONAL_MANAGER.getCode()));
             assertThat(exception.getCode()).isEqualTo(ErrorCodeEnum.ORDER_NOT_FOUND.getCode());
         }
-        verify(orderMainMapper, never()).selectById(anyLong());
+        verify(orderMainMapper, never()).selectByIdForUpdate(anyLong());
     }
 
     @Test
@@ -180,7 +198,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         order.setDoctorId(10L);
         order.setDoctorName("张三");
         order.setDoctorPhone("13800138000");
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderMainMapper.updateById(order)).thenReturn(1);
         OrgEntity newHospital = new OrgEntity();
         newHospital.setId(2L);
@@ -212,7 +230,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         order.setPatientName("旧患者");
         order.setPatientGender("12.1");
         order.setPatientAge(20);
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderItemMapper.selectList(any())).thenReturn(java.util.List.of());
         when(orderFileMapper.selectList(any())).thenReturn(java.util.List.of());
         when(orderMainMapper.updateById(order)).thenReturn(0);
@@ -238,7 +256,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         order.setOrderCode("ORD-7");
         order.setPhase(10);
         order.setVersion(0);
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         UserEntity admin = new UserEntity();
         admin.setRoleCode("admin");
         when(userService.getById(1L)).thenReturn(admin);
@@ -270,7 +288,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         order.setVersion(0);
         order.setOrderType(1);
         order.setBusinessType("11.1");
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderMainMapper.updateById(order)).thenReturn(1);
 
         DictVO oldOrderType = new DictVO();
@@ -311,7 +329,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         order.setOrderCode("ORD-7");
         order.setPhase(10);
         order.setVersion(0);
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderMainMapper.updateById(order)).thenReturn(1);
 
         OrderFileEntity dataFile = new OrderFileEntity();
@@ -344,7 +362,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         order.setOrderCode("ORD-7");
         order.setPhase(10);
         order.setVersion(0);
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderMainMapper.updateById(order)).thenReturn(1);
 
         OrderFileEntity approvalFile = new OrderFileEntity();
@@ -387,7 +405,7 @@ class OrderModifyFullServiceImplBoundaryTest {
         order.setPatientAge(44);
         order.setDoctorName("旧医生");
         order.setDoctorPhone("13800000000");
-        when(orderMainMapper.selectById(7L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderMainMapper.updateById(order)).thenReturn(1);
 
         OrderModifyFullDTO dto = new OrderModifyFullDTO();

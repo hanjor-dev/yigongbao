@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.json.JSONUtil;
 import com.yigongbao.common.enums.ErrorCodeEnum;
@@ -79,6 +80,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
     }
 
     @Mock private OrderModificationLogMapper logMapper;
+    @Mock private OrderProductionRouteGuard productionRouteGuard;
     @Mock private OrderMainMapper orderMainMapper;
     @Mock private OrderItemMapper itemMapper;
     @Mock private OrderFileMapper fileMapper;

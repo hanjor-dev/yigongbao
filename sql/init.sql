@@ -909,7 +909,7 @@ INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (878, 
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (879, 10, 1105);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (880, 10, 1106);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (881, 10, 1119);
-INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (1215, 10, 1313);
+INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (1231, 10, 1313);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (875, 10, 1504);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (732, 11, 1);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (734, 11, 2);
@@ -1661,6 +1661,7 @@ SET config_value = JSON_SET(
                     'sort', JSON_LENGTH(JSON_EXTRACT(config_value, '$.columns')) + 1,
                     'width', 160, 'fixed', NULL)
     )
+)
 WHERE config_key IN ('order.column.config', 'design.column.config', 'production.column.config',
                      'quality.column.config', 'warehouse.column.config')
   AND JSON_SEARCH(config_value, 'one', 'publicOrderCode', NULL, '$.columns[*].field') IS NULL;
@@ -1688,3 +1689,25 @@ WHERE parent_grant.resource_id = @statistics_parent_id
   );
 
 COMMIT;
+
+-- 加工申请单及其初始授权
+INSERT INTO sys_dict (parent_id,dict_code,dict_name,level,sort,status)
+SELECT parent.id,'10.22','加工申请单',2,22,1 FROM sys_dict parent
+WHERE parent.dict_code='10' AND parent.is_deleted=0
+  AND NOT EXISTS (SELECT 1 FROM sys_dict WHERE dict_code='10.22');
+
+INSERT INTO sys_resource (parent_id,resource_name,resource_code,resource_type,sort,visible,status)
+SELECT src.parent_id,m.label,m.code,3,src.sort+10,1,1 FROM sys_resource src
+JOIN (SELECT 'design:PrintInfo' old_code, '填写加工申请单' label, 'design:ProcessingApplicationEdit' code
+      UNION ALL SELECT 'design:DocumentPreview','查看加工申请单','design:ProcessingApplicationView') m
+  ON m.old_code=src.resource_code
+WHERE src.is_deleted=0 AND NOT EXISTS (SELECT 1 FROM sys_resource existing
+    WHERE existing.resource_code=m.code AND existing.is_deleted=0);
+
+INSERT INTO sys_role_resource (role_id,resource_id)
+SELECT rr.role_id,dest.id FROM sys_role_resource rr
+JOIN sys_resource src ON src.id=rr.resource_id AND src.is_deleted=0
+JOIN sys_resource dest ON dest.is_deleted=0 AND
+    ((src.resource_code='design:PrintInfo' AND dest.resource_code='design:ProcessingApplicationEdit')
+      OR (src.resource_code='design:DocumentPreview' AND dest.resource_code='design:ProcessingApplicationView'))
+WHERE NOT EXISTS (SELECT 1 FROM sys_role_resource existing WHERE existing.role_id=rr.role_id AND existing.resource_id=dest.id);

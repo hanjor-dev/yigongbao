@@ -25,6 +25,10 @@ import com.yigongbao.module.basic.device.entity.DeviceEntity;
 import com.yigongbao.module.basic.device.enums.DeviceTypeEnum;
 import com.yigongbao.module.basic.device.mapper.DeviceMapper;
 import com.yigongbao.module.design.entity.DesignDrawingEntity;
+import com.yigongbao.module.design.entity.ProcessingApplicationEntity;
+import com.yigongbao.module.design.entity.ProcessingApplicationDocumentEntity;
+import com.yigongbao.module.design.mapper.ProcessingApplicationMapper;
+import com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper;
 import com.yigongbao.module.design.entity.DesignInstructionEntity;
 import com.yigongbao.module.design.entity.DesignPackageEntity;
 import com.yigongbao.module.design.mapper.DesignDrawingMapper;
@@ -106,6 +110,8 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     private final DesignPackageMapper designPackageMapper;
     private final DesignInstructionMapper designInstructionMapper;
     private final DesignDrawingMapper designDrawingMapper;
+    private final ProcessingApplicationMapper applicationMapper;
+    private final ProcessingApplicationDocumentMapper applicationDocumentMapper;
     private final OrderMainMapper orderMainMapper;
     private final DeviceMapper deviceMapper;
     private final UserMapper userMapper;
@@ -193,6 +199,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         ProductionRecordVO vo = new ProductionRecordVO();
         BeanUtil.copyProperties(record, vo);
         OrderMainEntity detailOrder = orderMainMapper.selectById(record.getOrderId());
+        if (record.getProcessingApplicationId() != null) {
+            requireProcessingApplicationScope(record, detailOrder);
+        }
         if (detailOrder != null) {
             vo.setPublicOrderCode(detailOrder.getPublicOrderCode());
             vo.setDesignerRemark(detailOrder.getDesignerRemark());
@@ -220,6 +229,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             pkgFile.setFileSize(pkg.getFileSize());
             vo.setDataPackageFile(pkgFile);
 
+            if (record.getProcessingApplicationId() != null) {
+                fillArchivedApplication(vo, record);
+                return;
+            }
             DesignInstructionEntity instruction = designInstructionMapper.selectOne(
                     new LambdaQueryWrapper<DesignInstructionEntity>()
                             .eq(DesignInstructionEntity::getPackageId, designPackageId)
@@ -249,6 +262,35 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                 vo.setDrawingFile(drawFile);
             }
         }
+    }
+
+    private void requireProcessingApplicationScope(ProductionRecordEntity record, OrderMainEntity order) {
+        Long userId = StpUtil.getLoginIdAsLong();
+        UserEntity user = userMapper.selectById(userId);
+        if (user == null || order == null) throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
+        if (RoleCodeEnum.DESIGNER.getCode().equals(user.getRoleCode())
+                || userHospitalService.getDataScopeType(userId) == DataScopeTypeEnum.ALL
+                || record.getProcessingCenterId() == null) return;
+        if (user.getCenterId() == null || !Objects.equals(order.getCenterId(), user.getCenterId())) {
+            throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
+        }
+    }
+
+    private void fillArchivedApplication(ProductionRecordVO vo, ProductionRecordEntity record) {
+        ProcessingApplicationEntity app = applicationMapper.selectById(record.getProcessingApplicationId());
+        if (app == null || !"ARCHIVED".equals(app.getStatus())
+                || !Objects.equals(app.getPackageId(), record.getDesignPackageId())
+                || !Objects.equals(app.getOrderId(), record.getOrderId()) || app.getArchivedDocumentId() == null) {
+            throw new BusinessException("生产卡关联的加工申请档案不存在");
+        }
+        ProcessingApplicationDocumentEntity doc = applicationDocumentMapper.selectById(app.getArchivedDocumentId());
+        if (doc == null || !Objects.equals(doc.getApplicationId(), app.getId())
+                || !Objects.equals(doc.getRevision(), app.getRevision())) {
+            throw new BusinessException("加工申请归档版本不一致");
+        }
+        vo.setProcessingApplicationFile(fileService.getById(doc.getFileId()));
+        vo.setProcessingPostalAddress(app.getPostalAddress());
+        vo.setProcessingDeliveryTime(app.getDeliveryTime());
     }
 
     /** 填充最近一次生成的流转卡Excel文件；Excel只在用户显式点击生成时重新生成。 */
@@ -525,11 +567,12 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
 
     @Override
     public void triggerFlowIfAllReach(Long orderId, Long batchId, Integer requiredStatus, FlowActionEnum action) {
-        if (batchId == null && hasAdditionalDesignPackages(orderId)) {
+        ProductionScope scope = productionScope(orderId, batchId);
+        if (scope == null) {
             log.info("订单存在追加设计数据包，跳过原始流转卡聚合推进: orderId={}", orderId);
             return;
         }
-        long totalActive = count(scope(orderId, batchId)
+        long totalActive = count(scope.query()
                 .notIn(ProductionRecordEntity::getStatus,
                         FlowStatusEnum.PRINT_FAILED.getValue(),
                         FlowStatusEnum.REWORK.getValue(),
@@ -538,7 +581,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             return;
         }
         List<Integer> reachedStatuses = getReachedOrBeyondStatuses(requiredStatus);
-        long reachedCount = count(scope(orderId, batchId)
+        long reachedCount = count(scope.query()
                 .in(ProductionRecordEntity::getStatus, reachedStatuses));
         if (totalActive == reachedCount) {
             try {
@@ -560,11 +603,12 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
 
     @Override
     public void triggerFlowIfAllExact(Long orderId, Long batchId, Integer exactStatus, FlowActionEnum action) {
-        if (batchId == null && hasAdditionalDesignPackages(orderId)) {
+        ProductionScope scope = productionScope(orderId, batchId);
+        if (scope == null) {
             log.info("订单存在追加设计数据包，跳过原始流转卡精确聚合推进: orderId={}", orderId);
             return;
         }
-        long totalActive = count(scope(orderId, batchId)
+        long totalActive = count(scope.query()
                 .notIn(ProductionRecordEntity::getStatus,
                         FlowStatusEnum.PRINT_FAILED.getValue(),
                         FlowStatusEnum.REWORK.getValue(),
@@ -572,7 +616,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (totalActive == 0) {
             return;
         }
-        long matchCount = count(scope(orderId, batchId)
+        long matchCount = count(scope.query()
                 .eq(ProductionRecordEntity::getStatus, exactStatus));
         if (totalActive == matchCount) {
             try {
@@ -597,7 +641,8 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (orderId == null) {
             return;
         }
-        if (batchId == null && hasAdditionalDesignPackages(orderId)) {
+        ProductionScope scope = productionScope(orderId, batchId);
+        if (scope == null) {
             log.info("订单存在追加设计数据包，跳过原始流转卡状态补偿: orderId={}", orderId);
             return;
         }
@@ -606,7 +651,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             return;
         }
 
-        List<ProductionRecordEntity> records = list(scope(orderId, batchId));
+        List<ProductionRecordEntity> records = list(scope.query());
         Integer targetStatus = records.stream()
                 .map(ProductionRecordEntity::getStatus)
                 .filter(this::isActiveNormalProductionStatus)
@@ -623,42 +668,51 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             return;
         }
 
-        for (int i = currentIndex + 1; i <= targetIndex; i++) {
-            Integer nextStatus = NORMAL_PRODUCTION_STATUSES.get(i);
+        while (currentIndex < targetIndex) {
+            Integer nextStatus = NORMAL_PRODUCTION_STATUSES.get(currentIndex + 1);
             FlowActionEnum action = ACTION_TO_REACH_STATUS.get(nextStatus);
             if (action == null) {
                 log.warn("订单状态补偿缺少Flow动作，停止补偿: orderId={}, currentStatus={}, targetStatus={}, nextStatus={}",
                         orderId, order.getStatus(), targetStatus, nextStatus);
                 return;
             }
-            if (!triggerFlowAndSyncSafely(orderId, action)) {
+            Integer advancedStatus = triggerFlowAndSyncSafely(orderId, action);
+            int advancedIndex = NORMAL_PRODUCTION_STATUSES.indexOf(advancedStatus == null ? -1 : advancedStatus);
+            if (advancedIndex <= currentIndex) {
                 log.info("订单状态补偿中止: orderId={}, action={}, nextStatus={}, aggregateTargetStatus={}",
                         orderId, action, nextStatus, targetStatus);
                 return;
             }
+            currentIndex = advancedIndex;
             log.info("订单状态补偿触发Flow成功: orderId={}, action={}, nextStatus={}, aggregateTargetStatus={}",
                     orderId, action, nextStatus, targetStatus);
         }
     }
 
-    private LambdaQueryWrapper<ProductionRecordEntity> scope(Long orderId, Long batchId) {
-        LambdaQueryWrapper<ProductionRecordEntity> wrapper = new LambdaQueryWrapper<ProductionRecordEntity>()
-                .eq(ProductionRecordEntity::getOrderId, orderId);
-        if (batchId == null) {
-            wrapper.isNull(ProductionRecordEntity::getBatchId);
-        } else {
-            wrapper.eq(ProductionRecordEntity::getBatchId, batchId);
+    private record ProductionScope(Long orderId, boolean includeOriginal, List<Long> batchIds) {
+        LambdaQueryWrapper<ProductionRecordEntity> query() {
+            var query = new LambdaQueryWrapper<ProductionRecordEntity>().eq(ProductionRecordEntity::getOrderId, orderId);
+            if (!includeOriginal) {
+                return query.in(ProductionRecordEntity::getBatchId, batchIds);
+            }
+            if (batchIds.isEmpty()) {
+                return query.isNull(ProductionRecordEntity::getBatchId);
+            }
+            return query.and(w -> w.isNull(ProductionRecordEntity::getBatchId).or().in(ProductionRecordEntity::getBatchId, batchIds));
         }
-        return wrapper;
     }
 
-    private boolean hasAdditionalDesignPackages(Long orderId) {
-        if (orderId == null) {
-            return false;
+    private ProductionScope productionScope(Long orderId, Long batchId) {
+        List<Long> initialBatches = baseMapper.selectInitialDesignBatchIds(orderId);
+        if (batchId != null && !initialBatches.contains(batchId)) {
+            return new ProductionScope(orderId, false, List.of(batchId));
         }
-        return designPackageMapper.selectCount(new LambdaQueryWrapper<DesignPackageEntity>()
+        // 后续追加重新打开了订单，旧卡的操作不能越过这一批的新设计或生产。
+        boolean hasLaterPackage = designPackageMapper.selectCount(new LambdaQueryWrapper<DesignPackageEntity>()
                 .eq(DesignPackageEntity::getOrderId, orderId)
-                .isNotNull(DesignPackageEntity::getBatchId)) > 0;
+                .isNotNull(DesignPackageEntity::getBatchId)
+                .notIn(!initialBatches.isEmpty(), DesignPackageEntity::getBatchId, initialBatches)) > 0;
+        return hasLaterPackage ? null : new ProductionScope(orderId, true, initialBatches);
     }
 
     /** 返回已达到或超过指定状态的所有状态码（状态机单向推进） */
@@ -1066,7 +1120,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         triggerFlowAndSyncSafely(orderId, action);
     }
 
-    private boolean triggerFlowAndSyncSafely(Long orderId, FlowActionEnum action) {
+    private Integer triggerFlowAndSyncSafely(Long orderId, FlowActionEnum action) {
         FlowOperator operator;
         try {
             Long operatorId = StpUtil.getLoginIdAsLong();
@@ -1080,11 +1134,11 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             result = flowFacade.executeFlow(orderId, action, operator);
         } catch (com.yigongbao.common.exception.BusinessException e) {
             log.info("Flow状态流转被拒绝（可能已被并发触发）: orderId={}, action={}, reason={}", orderId, action, e.getMessage());
-            return false;
+            return null;
         }
         if (result == null) {
             log.warn("Flow状态流转返回空结果，跳过订单状态回写: orderId={}, action={}", orderId, action);
-            return false;
+            return null;
         }
         OrderMainEntity order = new OrderMainEntity();
         order.setId(orderId);
@@ -1098,7 +1152,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         orderMainMapper.updateById(order);
         log.info("Flow状态流转完成: orderId={}, action={}, targetPhase={}, targetStatus={}",
                 orderId, action, result.getTargetPhase(), result.getFinalStatus());
-        return true;
+        return result.getFinalStatus();
     }
 
     @Override

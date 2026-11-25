@@ -1,5 +1,7 @@
 package com.yigongbao.module.design.service.impl;
 
+import com.yigongbao.module.design.helper.ProcessingOrderRules;
+import com.yigongbao.module.order.mapper.OrderMainMapper;
 import cn.hutool.core.collection.CollUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -61,6 +63,7 @@ import java.util.stream.Collectors;
 @Slf4j
 public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
 
+    private final OrderMainMapper orderMainMapper;
     private final OrderMainService orderMainService;
     private final ProductService productService;
     private final ProductSpecService productSpecService;
@@ -464,6 +467,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
     }
 
     private DesignPackageEntity checkPrintInfoAccess(Long orderId, Long packageId, Long batchId, boolean mutation) {
+        if (mutation) ProcessingOrderRules.requireMedicalDocumentsAllowed(orderMainMapper.selectByIdForUpdate(orderId));
         OrderMainEntity order = batchId == null && mutation ? checkDesignPhase(orderId)
                 : orderMainService.getById(orderId);
         if (order == null) {

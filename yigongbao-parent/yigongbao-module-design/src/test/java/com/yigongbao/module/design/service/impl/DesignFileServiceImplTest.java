@@ -60,6 +60,9 @@ class DesignFileServiceImplTest {
 
     @Mock
     private OrderMainService orderMainService;
+    @Mock private com.yigongbao.module.design.service.DesignDocService designDocService;
+    @Mock private ProcessingPackageData processingPackages;
+    @Mock private com.yigongbao.module.order.mapper.OrderMainMapper orderMainMapper;
 
     @Mock
     private DesignPackageService packageService;
@@ -126,6 +129,23 @@ class DesignFileServiceImplTest {
             }
             return null;
         }).when(designQueryHelper).checkIsAssignedDesigner(any());
+    }
+
+    @Test
+    void issuedNonMedicalPackageCannotBeRemoved() {
+        designingOrder.setOrderType(2);
+        designingOrder.setNeedsPhysicalDelivery(1);
+        var pack = new DesignPackageEntity();
+        pack.setId(7L);
+        pack.setOrderId(orderId);
+        when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+        doNothing().when(designQueryHelper).checkIsAssignedDesigner(designingOrder);
+        when(packageService.getById(7L)).thenReturn(pack);
+        doThrow(new BusinessException("已归档")).when(processingPackages).removeDraft(7L);
+        assertThrows(BusinessException.class, () -> designFileService.deletePackage(orderId, 7L));
+        verify(processingPackages).removeDraft(7L);
+        verify(packageService, never()).removeById(7L);
+        verifyNoInteractions(fileService);
     }
 
     @Nested

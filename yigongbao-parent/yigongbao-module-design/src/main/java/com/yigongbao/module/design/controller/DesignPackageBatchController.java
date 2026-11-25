@@ -1,5 +1,10 @@
 package com.yigongbao.module.design.controller;
 
+import com.yigongbao.module.design.helper.ProcessingOrderRules;
+import com.yigongbao.module.design.service.impl.ProcessingPackageData;
+import com.yigongbao.module.design.entity.DesignPackageFileEntity;
+import com.yigongbao.module.design.service.DesignPackageFileService;
+import java.util.stream.Collectors;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.common.enums.ErrorCodeEnum;
@@ -36,6 +41,8 @@ public class DesignPackageBatchController {
     private final DesignPackageBatchService batchService;
     private final DesignPackageService packageService;
     private final DesignProductService productService;
+    private final DesignPackageFileService packageFiles;
+    private final ProcessingPackageData processingPackages;
     private final com.yigongbao.module.design.helper.DesignQueryHelper designQueryHelper;
 
     @Operation(summary = "创建追加设计批次")
@@ -44,7 +51,7 @@ public class DesignPackageBatchController {
         OrderMainEntity order = checkAllowedOrder(orderId);
         designQueryHelper.checkIsAssignedDesigner(order);
 
-        return Result.success(toVO(batchService.createOrReuse(orderId)));
+        return Result.success(toVO(batchService.createOrReuse(orderId), order));
     }
 
     @Operation(summary = "查询追加设计批次")
@@ -52,17 +59,18 @@ public class DesignPackageBatchController {
     public Result<DesignPackageBatchVO> get(@PathVariable Long batchId, @RequestParam Long orderId) {
         designQueryHelper.checkOrderReadable(orderId);
         DesignPackageBatchEntity entity = getOwnedBatch(orderId, batchId);
-        return Result.success(toVO(entity));
+        return Result.success(toVO(entity, orderMainService.getById(orderId)));
     }
 
     @Operation(summary = "查询订单追加设计批次")
     @GetMapping
     public Result<List<DesignPackageBatchVO>> list(@RequestParam Long orderId) {
         designQueryHelper.checkOrderReadable(orderId);
+        var order = orderMainService.getById(orderId);
         return Result.success(batchService.list(new LambdaQueryWrapper<DesignPackageBatchEntity>()
                         .eq(DesignPackageBatchEntity::getOrderId, orderId)
                         .orderByDesc(DesignPackageBatchEntity::getCreateTime))
-                .stream().map(this::toVO).toList());
+                .stream().map(batch -> toVO(batch, order)).toList());
     }
 
     private OrderMainEntity checkAllowedOrder(Long orderId) {
@@ -85,12 +93,23 @@ public class DesignPackageBatchController {
         return entity;
     }
 
-    private DesignPackageBatchVO toVO(DesignPackageBatchEntity entity) {
+    private DesignPackageBatchVO toVO(DesignPackageBatchEntity entity, OrderMainEntity order) {
         List<DesignPackageEntity> packages = packageService.list(new LambdaQueryWrapper<DesignPackageEntity>()
                 .eq(DesignPackageEntity::getOrderId, entity.getOrderId())
                 .eq(DesignPackageEntity::getBatchId, entity.getId()));
-        long completed = packages.stream().filter(pkg -> productService.lambdaQuery()
-                .eq(com.yigongbao.module.design.entity.DesignProductEntity::getPackageId, pkg.getId()).exists()).count();
+        long completed;
+        if (ProcessingOrderRules.applies(order) && !packages.isEmpty()) {
+            var ids = packages.stream().map(DesignPackageEntity::getId).toList();
+            var byPackage = packageFiles.list(new LambdaQueryWrapper<DesignPackageFileEntity>()
+                    .in(DesignPackageFileEntity::getPackageId, ids)).stream()
+                    .collect(Collectors.groupingBy(DesignPackageFileEntity::getPackageId));
+            ids.forEach(id -> byPackage.putIfAbsent(id, List.of()));
+            completed = processingPackages.summaries(order, byPackage).values().stream()
+                    .filter(ProcessingPackageData.Summary::complete).count();
+        } else {
+            completed = packages.stream().filter(pkg -> productService.lambdaQuery()
+                    .eq(com.yigongbao.module.design.entity.DesignProductEntity::getPackageId, pkg.getId()).exists()).count();
+        }
         DesignPackageBatchVO vo = new DesignPackageBatchVO();
         vo.setBatchId(entity.getId());
         vo.setBatchNo(entity.getBatchNo());

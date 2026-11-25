@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
@@ -95,6 +96,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
             RoleCodeEnum.DESIGNER.getCode(), RoleCodeEnum.DESIGNER_MANAGER.getCode());
 
     private final OrderModificationLogMapper orderModificationLogMapper;
+    private final OrderProductionRouteGuard productionRouteGuard;
     private final OrderMainMapper orderMainMapper;
     private final OrderItemMapper orderItemMapper;
     private final OrderFileMapper orderFileMapper;
@@ -184,6 +186,8 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
                 new LambdaQueryWrapper<OrderFileEntity>()
                         .eq(OrderFileEntity::getOrderId, orderId)
         );
+
+        productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
 
         // 验证账户级别限制（orderType 和 businessType）
         if (dto.getOrderType() != null && !dto.getOrderType().equals(order.getOrderType())) {

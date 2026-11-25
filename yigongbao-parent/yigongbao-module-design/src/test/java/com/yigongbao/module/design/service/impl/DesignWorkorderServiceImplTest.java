@@ -105,6 +105,9 @@ class DesignWorkorderServiceImplTest {
     }
 
     @Mock private OrderMainService orderMainService;
+    @Mock private com.yigongbao.module.order.mapper.OrderMainMapper orderMainMapper;
+    @Mock private com.yigongbao.module.design.mapper.ProcessingApplicationMapper processingApplicationMapper;
+    @Mock private com.yigongbao.module.design.service.ProcessingApplicationService processingApplications;
     @Mock private OrderItemService orderItemService;
     @Mock private FileService fileService;
     @Mock private DesignPackageMapper designPackageMapper;
@@ -902,6 +905,55 @@ class DesignWorkorderServiceImplTest {
     @Nested
     @DisplayName("completeDesign")
     class CompleteDesign {
+        @Test
+        void nonMedicalPhysicalOrderWithNoPackageMustStayInDesign() {
+            try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+                OrderMainEntity order = buildOrder(8L);
+                order.setOrderType(2);
+                order.setStatus(2020);
+                when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                BusinessException error = assertThrows(BusinessException.class, () -> service.completeDesign(8L, 0));
+                assertTrue(error.getMessage().contains("数据包"));
+                verifyNoInteractions(eventPublisher);
+            }
+        }
+
+
+        @Test
+        void staleOrderVersionCannotGenerateOrArchiveDocuments() {
+            try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+                var order = buildOrder(8L);
+                order.setOrderType(2);
+                order.setStatus(2020);
+                order.setVersion(4);
+                when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                var error = assertThrows(BusinessException.class, () -> service.completeDesign(8L, 3));
+                assertEquals(ErrorCodeEnum.ORDER_VERSION_CONFLICT.getCode(), error.getCode());
+                verifyNoInteractions(processingApplications, eventPublisher);
+            }
+        }
+
+        @Test
+        void unfinishedSecondProcessingPackagePreventsOrderTransition() {
+            try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+                var order = buildOrder(8L);
+                order.setOrderType(2);
+                order.setStatus(2020);
+                when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                var first = new DesignPackageEntity();
+                first.setId(21L);
+                var second = new DesignPackageEntity();
+                second.setId(22L);
+                when(designPackageMapper.selectList(any(Wrapper.class))).thenReturn(List.of(first,second));
+                doThrow(new BusinessException("包22缺少材质")).when(processingApplications).archiveForCompletion(order, second);
+                assertThrows(BusinessException.class, () -> service.completeDesign(8L, 0));
+                verify(processingApplications).archiveForCompletion(order, first);
+                verifyNoInteractions(flowFacade, eventPublisher);
+            }
+        }
 
         @Test
         @DisplayName("成功完成设计 - 需要实体交付")
@@ -913,8 +965,9 @@ class DesignWorkorderServiceImplTest {
                 order.setId(1L);
                 order.setStatus(FlowStatusEnum.DESIGN_IN_PROGRESS.getValue());
                 order.setDesignerId(100L);
+                order.setVersion(1);
                 order.setNeedsPhysicalDelivery(1);
-                when(orderMainService.getById(1L)).thenReturn(order);
+                when(orderMainMapper.selectByIdForUpdate(1L)).thenReturn(order);
 
                 DesignPackageEntity pkg = new DesignPackageEntity();
                 pkg.setId(10L);
@@ -962,8 +1015,9 @@ class DesignWorkorderServiceImplTest {
                 order.setId(1L);
                 order.setStatus(FlowStatusEnum.DESIGN_IN_PROGRESS.getValue());
                 order.setDesignerId(100L);
+                order.setVersion(1);
                 order.setNeedsPhysicalDelivery(0);
-                when(orderMainService.getById(1L)).thenReturn(order);
+                when(orderMainMapper.selectByIdForUpdate(1L)).thenReturn(order);
 
                 UserEntity user = new UserEntity();
                 user.setId(100L);
@@ -985,7 +1039,7 @@ class DesignWorkorderServiceImplTest {
         @Test
         @DisplayName("订单不存在，抛 ORDER_NOT_FOUND")
         void orderNotFound() {
-            when(orderMainService.getById(999L)).thenReturn(null);
+            when(orderMainMapper.selectByIdForUpdate(999L)).thenReturn(null);
             assertThrows(BusinessException.class, () -> service.completeDesign(999L, 1));
         }
 
@@ -999,7 +1053,7 @@ class DesignWorkorderServiceImplTest {
                 order.setId(1L);
                 order.setStatus(FlowStatusEnum.PENDING_DESIGN.getValue());
                 order.setDesignerId(100L);
-                when(orderMainService.getById(1L)).thenReturn(order);
+                when(orderMainMapper.selectByIdForUpdate(1L)).thenReturn(order);
 
                 assertThrows(BusinessException.class, () -> service.completeDesign(1L, 1));
             }
@@ -1015,7 +1069,7 @@ class DesignWorkorderServiceImplTest {
                 order.setId(1L);
                 order.setStatus(FlowStatusEnum.DESIGN_IN_PROGRESS.getValue());
                 order.setDesignerId(200L);
-                when(orderMainService.getById(1L)).thenReturn(order);
+                when(orderMainMapper.selectByIdForUpdate(1L)).thenReturn(order);
 
                 assertThrows(BusinessException.class, () -> service.completeDesign(1L, 1));
             }

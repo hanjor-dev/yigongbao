@@ -73,6 +73,7 @@ import static org.mockito.Mockito.*;
 @DisplayName("DesignPrintInfoService 单元测试")
 class DesignPrintInfoServiceImplTest {
 
+    @Mock private com.yigongbao.module.order.mapper.OrderMainMapper orderMainMapper;
     @Mock private OrderMainService orderMainService;
     @Mock private ProductService productService;
     @Mock private ProductSpecService productSpecService;

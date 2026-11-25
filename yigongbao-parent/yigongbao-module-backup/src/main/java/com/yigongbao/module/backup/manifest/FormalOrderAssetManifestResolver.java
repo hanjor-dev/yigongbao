@@ -1,5 +1,9 @@
 package com.yigongbao.module.backup.manifest;
 
+import com.yigongbao.module.design.mapper.ProcessingApplicationMapper;
+import com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper;
+import com.yigongbao.module.design.entity.ProcessingApplicationEntity;
+import com.yigongbao.module.design.entity.ProcessingApplicationDocumentEntity;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.backup.manifest.model.ManifestAsset;
@@ -48,6 +52,8 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
     private final DesignInstructionMapper instructionMapper;
     private final DesignDrawingMapper drawingMapper;
     private final ProductionRecordMapper productionMapper;
+    private final ProcessingApplicationMapper processingApplications;
+    private final ProcessingApplicationDocumentMapper processingDocuments;
 
     public FormalOrderAssetManifestResolver(FileDetailMapper fileMapper, OrderFileMapper orderFileMapper,
                                             DesignPackageMapper packageMapper,
@@ -56,7 +62,11 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
                                             DesignModelMapper modelMapper,
                                             DesignInstructionMapper instructionMapper,
                                             DesignDrawingMapper drawingMapper,
-                                            ProductionRecordMapper productionMapper) {
+                                            ProductionRecordMapper productionMapper,
+                                            ProcessingApplicationMapper processingApplications,
+                                            ProcessingApplicationDocumentMapper processingDocuments) {
+        this.processingApplications = Objects.requireNonNull(processingApplications);
+        this.processingDocuments = Objects.requireNonNull(processingDocuments);
         this.fileMapper = Objects.requireNonNull(fileMapper);
         this.orderFileMapper = Objects.requireNonNull(orderFileMapper);
         this.packageMapper = Objects.requireNonNull(packageMapper);
@@ -168,6 +178,23 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
                     relation.getQrFileId(), false);
             addFile(candidates, RelationKind.DESIGN_DRAWING_REVISED, relation.getId(), null,
                     relation.getRevisedFileId(), false);
+        }
+        var archived = requireList(processingApplications.selectList(lock(active(ProcessingApplicationEntity.class)
+                .eq(ProcessingApplicationEntity::getOrderId, orderId).eq(ProcessingApplicationEntity::getStatus, "ARCHIVED")
+                .eq(ProcessingApplicationEntity::getIsDeleted, 0), forUpdate)), "已归档加工申请");
+        var ids = archived.stream().map(ProcessingApplicationEntity::getArchivedDocumentId).filter(Objects::nonNull).toList();
+        Map<Long, ProcessingApplicationDocumentEntity> versions = new LinkedHashMap<>();
+        if (!ids.isEmpty()) {
+            requireList(processingDocuments.selectList(lock(active(ProcessingApplicationDocumentEntity.class)
+                    .in(ProcessingApplicationDocumentEntity::getId, ids)
+                    .eq(ProcessingApplicationDocumentEntity::getIsDeleted, 0), forUpdate)), "归档加工单文件")
+                    .forEach(document -> versions.put(document.getId(), document));
+        }
+        for (var app : archived) {
+            var doc = versions.get(app.getArchivedDocumentId());
+            String fileId = doc != null && Objects.equals(app.getId(), doc.getApplicationId())
+                    && Objects.equals(app.getRevision(), doc.getRevision()) ? doc.getFileId() : null;
+            addFile(candidates, RelationKind.PROCESSING_APPLICATION_DOCUMENT, app.getId(), null, fileId, true);
         }
         for (ProductionRecordEntity relation : requireList(productionMapper.selectList(
                 lock(active(ProductionRecordEntity.class).eq(ProductionRecordEntity::getOrderId, orderId)
@@ -403,6 +430,7 @@ public class FormalOrderAssetManifestResolver implements ManifestAssetResolver {
         DESIGN_DRAWING_TEMPLATE,
         DESIGN_DRAWING_QR,
         DESIGN_DRAWING_REVISED,
+        PROCESSING_APPLICATION_DOCUMENT,
         FLOW_CARD
     }
 

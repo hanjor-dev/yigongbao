@@ -1,5 +1,6 @@
 package com.yigongbao.module.design.service.impl;
 
+import com.yigongbao.module.design.helper.ProcessingOrderRules;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.EncodeHintType;
@@ -607,6 +608,12 @@ public class DesignDocServiceImpl implements DesignDocService {
         OrderMainEntity order = orderMainService.getById(orderId);
         DesignPackageEntity pkg = validatePackage(orderId, packageId);
 
+        if (ProcessingOrderRules.applies(order)) {
+            var historical = instructionService.getLatestVersion(packageId);
+            if (historical != null) return historical;
+            ProcessingOrderRules.requireMedicalDocumentsAllowed(order);
+        }
+
         // 前置校验：打印信息已填写
         long productCount = productService.count(
                 new LambdaQueryWrapper<DesignProductEntity>()
@@ -670,6 +677,13 @@ public class DesignDocServiceImpl implements DesignDocService {
         // 加载基础数据
         OrderMainEntity order = orderMainService.getById(orderId);
         DesignPackageEntity pkg = lockPackageForDrawingMutation(orderId, packageId);
+
+        if (ProcessingOrderRules.applies(order)) {
+            var historical = productCategory == null ? drawingService.getLatestVersion(packageId)
+                    : drawingService.getLatestVersion(packageId, productCategory);
+            if (historical != null) return historical;
+            ProcessingOrderRules.requireMedicalDocumentsAllowed(order);
+        }
 
         // 前置校验：打印信息已填写
         LambdaQueryWrapper<DesignProductEntity> productQuery = new LambdaQueryWrapper<DesignProductEntity>()
@@ -1106,6 +1120,7 @@ public class DesignDocServiceImpl implements DesignDocService {
      * 校验订单存在且处于可操作的设计阶段（委托 DesignQueryHelper）
      */
     private OrderMainEntity checkDesignPhase(Long orderId) {
+        designQueryHelper.checkOrderReadable(orderId);
         Long batchId = activeBatchId.get();
         if (batchId != null) {
             OrderMainEntity order = orderMainService.getById(orderId);
@@ -1118,7 +1133,6 @@ public class DesignDocServiceImpl implements DesignDocService {
             }
             return order;
         }
-        designQueryHelper.checkOrderReadable(orderId);
         OrderMainEntity order = orderMainService.getById(orderId);
         if (order == null) {
             throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
@@ -1127,6 +1141,7 @@ public class DesignDocServiceImpl implements DesignDocService {
     }
 
     private OrderMainEntity checkDesignMutationPhase(Long orderId, Long packageId) {
+        ProcessingOrderRules.requireMedicalDocumentsAllowed(orderMainService.getById(orderId));
         if (activeBatchId.get() != null) {
             var order = checkDesignPhase(orderId);
             var batchQuery = new LambdaQueryWrapper<com.yigongbao.module.design.entity.DesignPackageBatchEntity>()

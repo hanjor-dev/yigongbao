@@ -1,5 +1,6 @@
 package com.yigongbao.module.production.record.mapper;
 
+import java.util.List;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -24,6 +25,11 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntity> {
+
+    /** 原始设计尚未投产时创建的追加包，与原始包一同交接。 */
+    @Select("SELECT id FROM design_package_batch WHERE order_id=#{orderId} AND source_order_status=2020 AND is_deleted=0")
+    List<Long> selectInitialDesignBatchIds(@Param("orderId") Long orderId);
+
 
     @Select("""
         <script>

@@ -92,6 +92,8 @@ class ProductionRecordServiceImplTest {
     @Mock private ProductionRecordMapper recordMapper;
     @Mock private CodeGeneratorService codeGeneratorService;
     @Mock private DesignPackageMapper designPackageMapper;
+    @Mock private com.yigongbao.module.design.mapper.ProcessingApplicationMapper applicationMapper;
+    @Mock private com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper applicationDocumentMapper;
     @Mock private DesignPackageFileMapper designPackageFileMapper;
     @Mock private OrderMainMapper orderMainMapper;
     @Mock private DeviceMapper deviceMapper;
@@ -179,6 +181,46 @@ class ProductionRecordServiceImplTest {
         assertEquals("REC-001", vo.getRecordNo());
         assertEquals(1, vo.getProducts().size());
         assertEquals(new BigDecimal("12.35"), vo.getProducts().get(0).getWeight());
+    }
+
+    @Test
+    void newCardDetailsShowOnlyTheArchivedApplicationWithinProductionScope() {
+        var card = record(1L, 10L, 3030);
+        card.setProcessingApplicationId(40L);
+        card.setDesignPackageId(50L);
+        card.setProcessingCenterId(9L);
+        when(recordMapper.selectById(1L)).thenReturn(card);
+        when(designPackageMapper.selectById(50L)).thenReturn(pkg(50L, 10L));
+        var order = order(10L, 2);
+        order.setCenterId(9L);
+        when(orderMainMapper.selectById(10L)).thenReturn(order);
+        var app = new com.yigongbao.module.design.entity.ProcessingApplicationEntity();
+        app.setId(40L);
+        app.setPackageId(50L);
+        app.setOrderId(10L);
+        app.setStatus("ARCHIVED");
+        app.setRevision(3);
+        app.setArchivedDocumentId(60L);
+        app.setPostalAddress("application address");
+        app.setDeliveryTime(LocalDateTime.of(2027, 1, 1, 12, 0));
+        var doc = new com.yigongbao.module.design.entity.ProcessingApplicationDocumentEntity();
+        doc.setApplicationId(40L);
+        doc.setRevision(3);
+        doc.setFileId("frozen");
+        when(applicationMapper.selectById(40L)).thenReturn(app);
+        when(applicationDocumentMapper.selectById(60L)).thenReturn(doc);
+        when(fileService.getById("frozen")).thenReturn(uploadedFile("preview"));
+        when(userMapper.selectById(1L)).thenReturn(productionWorker(1L, 8L, "B"), productionWorker(1L, 9L, "A"));
+        when(userHospitalService.getDataScopeType(1L)).thenReturn(com.yigongbao.common.enums.DataScopeTypeEnum.CENTER);
+        try (var stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            assertThrows(BusinessException.class, () -> recordService.getRecordDetail(1L));
+            var detail = recordService.getRecordDetail(1L);
+            assertEquals("preview", detail.getProcessingApplicationFile().getFileUrl());
+            assertEquals(app.getPostalAddress(), detail.getProcessingPostalAddress());
+            assertEquals(app.getDeliveryTime(), detail.getProcessingDeliveryTime());
+            assertNull(detail.getInstructionFile());
+        }
     }
 
     @Test
@@ -568,8 +610,8 @@ class ProductionRecordServiceImplTest {
                 ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
         verify(recordMapper).update(isNull(), updateCaptor.capture());
         LambdaUpdateWrapper<ProductionRecordEntity> update = updateCaptor.getValue();
-        assertThat(update.getSqlSet())
-                .contains("flowCardGenerateTime", "flowCardFileUrl");
+        assertThat(update.getSqlSet().replace("_", "").toLowerCase(java.util.Locale.ROOT))
+                .contains("flowcardgeneratetime", "flowcardfileurl");
         assertThat(update.getParamNameValuePairs().values())
                 .contains("https://files/new-card.xlsx")
                 .doesNotContain(generatedAt);
@@ -1231,6 +1273,59 @@ class ProductionRecordServiceImplTest {
         }
 
         verify(flowFacade).executeFlow(eq(10L), eq(FlowActionEnum.COMPLETE_PRINT), any(FlowOperator.class));
+    }
+
+    @Test
+    void laterAppendAggregationExcludesOriginalAndInitialDesignBatches() {
+        when(recordMapper.selectInitialDesignBatchIds(10L)).thenReturn(List.of(40L));
+        when(recordMapper.selectCount(any())).thenReturn(0L);
+        recordService.triggerFlowIfAllReach(10L, 70L, 5010, FlowActionEnum.START_POST_PROCESSING);
+
+        ArgumentCaptor<LambdaQueryWrapper<ProductionRecordEntity>> scope = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(recordMapper).selectCount(scope.capture());
+        assertThat(scope.getValue().getSqlSegment()).doesNotContain("IS NULL");
+        assertThat(scope.getValue().getParamNameValuePairs().values()).contains(70L).doesNotContain(40L);
+    }
+
+    @Test
+    void initialDesignAppendIncludesOriginalAndInitialBatchesInAggregation() {
+        when(recordMapper.selectInitialDesignBatchIds(10L)).thenReturn(List.of(40L));
+        when(recordMapper.selectCount(any())).thenReturn(0L);
+        recordService.triggerFlowIfAllReach(10L, 40L, 5010, FlowActionEnum.START_POST_PROCESSING);
+
+        ArgumentCaptor<LambdaQueryWrapper<ProductionRecordEntity>> scope = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(recordMapper).selectCount(scope.capture());
+        assertThat(scope.getValue().getSqlSegment()).contains("IS NULL", " OR ");
+        assertThat(scope.getValue().getParamNameValuePairs().values()).contains(40L);
+    }
+
+    @Test
+    void nonMedicalReconciliationUsesActualTransitionResultAcrossTwoCards() {
+        OrderMainEntity order = order(10L, ProductionConstants.ORDER_TYPE_NON_MEDICAL);
+        order.setStatus(FlowStatusEnum.PRINTING.getValue());
+        when(orderMainMapper.selectById(10L)).thenReturn(order);
+        var first = record(1L, 10L, FlowStatusEnum.QC_IN_PROGRESS.getValue());
+        var second = record(2L, 10L, FlowStatusEnum.PRINTING.getValue());
+        when(recordMapper.selectList(any())).thenReturn(List.of(first, second));
+
+        recordService.reconcileOrderProductionStatus(10L, 42L);
+        verifyNoInteractions(flowFacade);
+        second.setStatus(FlowStatusEnum.QC_IN_PROGRESS.getValue());
+        when(flowFacade.executeFlow(eq(10L), any(FlowActionEnum.class), any(FlowOperator.class)))
+                .thenAnswer(invocation -> {
+                    FlowActionEnum action = invocation.getArgument(1);
+                    if (action == FlowActionEnum.START_POST_PROCESSING) {
+                        TransitionResult result = mock(TransitionResult.class);
+                        when(result.getFinalStatus()).thenReturn(FlowStatusEnum.QC_IN_PROGRESS.getValue());
+                        return result;
+                    }
+                    return resultForAction(action);
+                });
+        recordService.reconcileOrderProductionStatus(10L, 42L);
+        var sequence = org.mockito.Mockito.inOrder(flowFacade);
+        sequence.verify(flowFacade).executeFlow(eq(10L), eq(FlowActionEnum.COMPLETE_PRINT), any());
+        sequence.verify(flowFacade).executeFlow(eq(10L), eq(FlowActionEnum.START_POST_PROCESSING), any());
+        verify(flowFacade, never()).executeFlow(eq(10L), eq(FlowActionEnum.COMPLETE_POST_PROCESSING), any());
     }
 
     // ---- getColumnConfig ----

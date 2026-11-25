@@ -34,9 +34,11 @@ class ProductionPrintLifecycleServiceImplTest {
 
     @Mock private ProductionRecordMapper recordMapper;
     @Mock private ProductionProcessMapper processMapper;
+    @Mock private com.yigongbao.module.production.product.mapper.ProductionProductMapper productMapper;
     @Mock private IProductionProcessService processService;
     @Mock private IProductionRecordService recordService;
     @Mock private UserMapper userMapper;
+    @Mock private org.springframework.context.ApplicationEventPublisher events;
 
     @InjectMocks
     private ProductionPrintLifecycleServiceImpl service;
@@ -134,6 +136,65 @@ class ProductionPrintLifecycleServiceImplTest {
         }
 
         verifyNoInteractions(processService, processMapper, recordService);
+    }
+
+    @Test
+    void nonMedicalFinishSendsCardToQcWithoutPostProcessing() {
+        ProductionRecordEntity record = printingRecord();
+        record.setOrderType(2);
+        record.setBatchId(42L);
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
+        when(recordMapper.update(isNull(), any())).thenReturn(1);
+        when(processMapper.update(isNull(), any())).thenReturn(1);
+
+        assertTrue(service.completePrint(1L, "device-state"));
+
+        verify(recordMapper).update(isNull(), argThat(wrapper -> {
+            wrapper.getSqlSegment();
+            var update = (com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<?>) wrapper;
+            update.getSqlSet();
+            return update.getParamNameValuePairs().containsValue(FlowStatusEnum.QC_IN_PROGRESS.getValue());
+        }));
+        verifyNoInteractions(processService);
+        verify(events).publishEvent(new com.yigongbao.module.production.listener.NonMedicalPrintReconciler.PrintFinished(20L, 42L));
+        verify(recordService).reconcileOrderProductionStatus(20L, 42L);
+    }
+
+    @Test
+    void repeatedForceCompletionInNonMedicalQcIsIdempotent() {
+        ProductionRecordEntity record = printingRecord();
+        record.setOrderType(2);
+        record.setStatus(FlowStatusEnum.QC_IN_PROGRESS.getValue());
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
+        when(userMapper.selectById(9L)).thenReturn(productionManager());
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(9L);
+            assertDoesNotThrow(() -> service.forceCompletePrint(1L));
+        }
+        verifyNoInteractions(processMapper, processService, recordService);
+    }
+
+    @Test
+    void legacyCompletedCardRequiresFinishedPrintAndInProcessPiecesBeforeRecovery() {
+        var card = printingRecord();
+        card.setOrderType(2);
+        card.setStatus(3030);
+        var print = new ProductionProcessEntity();
+        print.setStatus("completed");
+        print.setEndTime(card.getPrintFinishTime());
+        var piece = new com.yigongbao.module.production.product.entity.ProductionProductEntity();
+        piece.setStatus("in_process");
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(card);
+        when(userMapper.selectById(9L)).thenReturn(productionManager());
+        when(processMapper.selectOne(any())).thenReturn(print);
+        when(productMapper.selectList(any())).thenReturn(java.util.List.of(), java.util.List.of(piece));
+        when(recordMapper.update(isNull(), any())).thenReturn(1);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(9L);
+            assertThrows(BusinessException.class, () -> service.forceCompletePrint(1L));
+            service.forceCompletePrint(1L);
+            verify(recordService).reconcileOrderProductionStatus(20L);
+        }
     }
 
     private ProductionRecordEntity printingRecord() {

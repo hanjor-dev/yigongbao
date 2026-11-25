@@ -23,6 +23,8 @@ public class ProductionProductEntity extends BaseEntity {
     private Long productionRecordId;
     /** 打印文件ID（关联 design_package_file） */
     private Long printFileId;
+    /** 非器械产品对应的冻结申请行 */
+    private Long processingItemId;
     /** 产品编号（系统生成，唯一） */
     private String productNo;
     /** 产品名称（冗余自设计产品） */

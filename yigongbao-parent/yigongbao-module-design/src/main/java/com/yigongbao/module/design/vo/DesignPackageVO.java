@@ -37,6 +37,7 @@ public class DesignPackageVO implements Serializable {
     private Boolean canDelete;
     private Boolean canEditPrintInfo;
     private Boolean canEditDocuments;
+    private ProcessingApplicationDocumentVO processingApplication;
     private Boolean printInfoCompleted;
     private Integer printInfoCount;
 
