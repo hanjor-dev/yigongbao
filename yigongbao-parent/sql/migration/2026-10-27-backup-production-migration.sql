@@ -532,7 +532,7 @@ BEGIN
     INSERT INTO sys_resource
         (parent_id,resource_name,resource_code,resource_type,icon,path,component,redirect,sort,visible,status,remark,
          create_time,update_time,create_by,update_by,is_deleted)
-    SELECT p.id,'COS 清理','BackupCleanup',2,'Delete','/cleanup','system/backup/CleanupTaskList.vue',NULL,10,1,1,
+    SELECT p.id,'COS 清理','BackupCleanup',2,'&#xe612;','/cleanup','system/backup/CleanupTaskList.vue',NULL,10,1,1,
            '备份管理下的 COS 清理任务与保护名单',CURRENT_TIMESTAMP(3),CURRENT_TIMESTAMP(3),NULL,NULL,0
       FROM sys_resource p
      WHERE p.resource_code='Backup' AND p.resource_type=1 AND p.status=1 AND p.is_deleted=0

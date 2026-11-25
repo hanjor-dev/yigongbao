@@ -388,6 +388,7 @@ class OrderMainServiceImplStateTransitionTest {
     void createFromDraft_copiesDraftAndCreatesPendingAuditOrder() {
         OrderDraftEntity draft = new OrderDraftEntity();
         draft.setId(30L);
+        draft.setCreateTime(java.time.LocalDateTime.of(2025, 12, 31, 23, 59));
         draft.setOperatorId(11L);
         draft.setOrgId(101L);
         draft.setOrderType(1);
@@ -415,6 +416,7 @@ class OrderMainServiceImplStateTransitionTest {
         org.junit.jupiter.api.Assertions.assertEquals(300L, orderId);
         verify(service).save(argThat(order ->
                 "ORD-30".equals(order.getOrderCode())
+                        && order.getCreateTime() == null
                         && FlowPhaseEnum.ORDER.getValue().equals(order.getPhase())
                         && FlowStatusEnum.PENDING_DATA_AUDIT.getValue().equals(order.getStatus())));
         verify(flowFacade).executeFlow(eq(300L), eq(FlowActionEnum.CREATE), any());

@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "architecture",
+  "quality": "showcase",
+  "startedAt": "2026-11-13T07:35:48.355Z",
+  "specification": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+    "sha256": "b99a1073f43d564149c0cf8f70500224ad7ea40627bd38e0d961bbbe98346977",
+    "bytes": 7367
+  },
+  "artifact": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+    "sha256": "b2c99edfac2dd8986bba6aced7f9ba5065615473279f42c183987f5f6dd7d0fa",
+    "bytes": 867094
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "D:\\03_DevTools\\04_Server\\nodejs_v24.11.0\\node.exe",
+        "C:\\Users\\hanjor_prod\\.codex\\skills\\archify\\bin\\archify.mjs",
+        "deliver",
+        "architecture",
+        "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+        "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "c1eeb387-47d4-4579-a288-e19ba52aede9",
+        "stage": "render",
+        "type": "architecture",
+        "input": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+        "output": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+        "error": "Architecture layout validation failed:\n- Sublabel \"订单备份 / 线上恢复 / 云端清理 / 调度管理\" needs ~148px at the 6px legible minimum, but component \"backup_console\" provides 130px — shorten the sublabel or widen size.",
+        "diagnostics": [
+          {
+            "code": "architecture/component-sublabel-overflow",
+            "severity": "error",
+            "message": "Sublabel \"订单备份 / 线上恢复 / 云端清理 / 调度管理\" needs ~148px at the 6px legible minimum, but component \"backup_console\" provides 130px — shorten the sublabel or widen size.",
+            "subject": {
+              "diagramType": "architecture",
+              "nodeId": "backup_console"
+            },
+            "evidence": {
+              "text": "订单备份 / 线上恢复 / 云端清理 / 调度管理",
+              "minimumFontPx": 6,
+              "requiredWidthPx": 148,
+              "availableWidthPx": 130
+            },
+            "supportedFixes": [
+              "shorten component \"backup_console\" sublabel \"订单备份 / 线上恢复 / 云端清理 / 调度管理\" while preserving its meaning",
+              "or widen component \"backup_console\" so the sublabel keeps at least 148px of text width at the 6px legible minimum"
+            ]
+          }
+        ],
+        "provenance": "failed",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "architecture/component-sublabel-overflow",
+      "severity": "error",
+      "message": "Sublabel \"订单备份 / 线上恢复 / 云端清理 / 调度管理\" needs ~148px at the 6px legible minimum, but component \"backup_console\" provides 130px — shorten the sublabel or widen size.",
+      "subject": {
+        "diagramType": "architecture",
+        "nodeId": "backup_console"
+      },
+      "evidence": {
+        "text": "订单备份 / 线上恢复 / 云端清理 / 调度管理",
+        "minimumFontPx": 6,
+        "requiredWidthPx": 148,
+        "availableWidthPx": 130
+      },
+      "supportedFixes": [
+        "shorten component \"backup_console\" sublabel \"订单备份 / 线上恢复 / 云端清理 / 调度管理\" while preserving its meaning",
+        "or widen component \"backup_console\" so the sublabel keeps at least 148px of text width at the 6px legible minimum"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-14\\yigongbao-architecture-sketch.finalize.json",
+    "summaryReceipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-14\\yigongbao-architecture-sketch.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-11-13T07:35:48.689Z",
+  "durationMs": 334,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-13T06:51:39.772Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

@@ -1031,7 +1031,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
 
             // Step 2：构建订单主表，从草稿复制字段，排除不可复用字段
             OrderMainEntity order = new OrderMainEntity();
-            BeanUtils.copyProperties(draft, order, "id", "expiresAt", "status");
+            BeanUtils.copyProperties(draft, order, "id", "expiresAt", "status", "createTime", "updateTime");
             order.setOrderCode(orderCode);
             order.setPublicOrderCode(publicOrderCode);
             order.setPhase(FlowPhaseEnum.ORDER.getValue());

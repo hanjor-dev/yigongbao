@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "医工宝线上与备份子系统 · 架构草图",
+    "subtitle": "代码仓库已验证的逻辑边界；入口代理、域名与物理网络位置待部署信息确认",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-yigongbao-overview-20261113-145021/yigongbao-architecture-sketch.html",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    {
+      "id": "online_users",
+      "type": "external",
+      "label": "线上用户",
+      "pos": [34, 246],
+      "size": [126, 60]
+    },
+    {
+      "id": "pc_web",
+      "type": "frontend",
+      "label": "PC端",
+      "pos": [215, 178],
+      "size": [138, 60]
+    },
+    {
+      "id": "h5_web",
+      "type": "frontend",
+      "label": "H5 移动端",
+      "pos": [215, 326],
+      "size": [138, 60]
+    },
+    {
+      "id": "online_app",
+      "type": "backend",
+      "label": "医工宝应用入口",
+      "sublabel": "Spring Boot 模块化单体",
+      "tag": "统一 REST API / 鉴权 / 业务编排",
+      "pos": [432, 174],
+      "size": [194, 68]
+    },
+    {
+      "id": "order_module",
+      "type": "backend",
+      "label": "订单模块",
+      "sublabel": "订单与工单生命周期",
+      "pos": [396, 284],
+      "size": [114, 48]
+    },
+    {
+      "id": "design_module",
+      "type": "backend",
+      "label": "设计模块",
+      "sublabel": "设计任务 / 图纸 / 文件",
+      "pos": [528, 284],
+      "size": [114, 48]
+    },
+    {
+      "id": "production_module",
+      "type": "backend",
+      "label": "生产模块",
+      "sublabel": "生产记录 / 质检 / 仓储",
+      "pos": [396, 362],
+      "size": [114, 48]
+    },
+    {
+      "id": "support_modules",
+      "type": "backend",
+      "label": "支撑业务模块",
+      "sublabel": "基础资料 / 流程 / 影像 / 通知 / 看板",
+      "pos": [528, 362],
+      "size": [160, 48]
+    },
+    {
+      "id": "online_backup_module",
+      "type": "security",
+      "label": "医工宝备份模块",
+      "sublabel": "候选 / 清单 / 回执 / 恢复 / 清理许可",
+      "pos": [452, 442],
+      "size": [178, 48]
+    },
+    {
+      "id": "online_mysql",
+      "type": "database",
+      "label": "线上 MySQL 8",
+      "sublabel": "核心业务与备份模块数据",
+      "pos": [680, 154],
+      "size": [152, 62]
+    },
+    {
+      "id": "online_redis",
+      "type": "database",
+      "label": "线上 Redis 7",
+      "sublabel": "缓存 / 会话等",
+      "pos": [680, 252],
+      "size": [152, 62]
+    },
+    {
+      "id": "object_storage",
+      "type": "cloud",
+      "label": "对象存储",
+      "sublabel": "COS / OSS（按环境配置）",
+      "pos": [890, 270],
+      "size": [152, 62]
+    },
+    {
+      "id": "backup_users",
+      "type": "external",
+      "label": "本地用户",
+      "pos": [34, 674],
+      "size": [126, 60]
+    },
+    {
+      "id": "backup_console",
+      "type": "frontend",
+      "label": "备份控制台",
+      "sublabel": "订单备份 / 线上恢复\n云端清理 / 调度管理",
+      "pos": [215, 674],
+      "size": [190, 82]
+    },
+    {
+      "id": "backup_server",
+      "type": "backend",
+      "label": "本地备份执行服务",
+      "sublabel": "Spring Boot · Windows Service",
+      "tag": "拉取 / 校验 / 封包 / 热备 / 冷备 / 回迁",
+      "pos": [432, 652],
+      "size": [194, 72]
+    },
+    {
+      "id": "backup_mysql",
+      "type": "database",
+      "label": "本地备份 MySQL",
+      "sublabel": "任务、快照、审计与恢复证据",
+      "pos": [704, 576],
+      "size": [152, 62]
+    },
+    {
+      "id": "hot_storage",
+      "type": "cloud",
+      "label": "热备存储卷",
+      "sublabel": "NAS / 本机托管目录",
+      "pos": [704, 676],
+      "size": [152, 62]
+    },
+    {
+      "id": "cold_storage",
+      "type": "cloud",
+      "label": "冷备介质",
+      "sublabel": "可拔插卷 · 批次归档",
+      "pos": [865, 676],
+      "size": [152, 62]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "线上 Docker 容器组（医工宝应用 · MySQL · Redis）",
+      "wraps": ["online_app", "order_module", "design_module", "production_module", "support_modules", "online_backup_module", "online_mysql", "online_redis"],
+      "pad": 14
+    },
+    {
+      "kind": "region",
+      "label": "医工宝系统",
+      "wraps": ["online_app", "order_module", "design_module", "production_module", "support_modules", "online_backup_module"],
+      "pad": 14
+    },
+    {
+      "kind": "region",
+      "label": "本地备份子系统（Windows / 内网）",
+      "wraps": ["backup_console", "backup_server", "backup_mysql", "hot_storage", "cold_storage"],
+      "pad": 24
+    }
+  ],
+  "connections": [
+    { "from": "online_users", "to": "pc_web", "label": "浏览器访问", "variant": "emphasis" },
+    { "from": "online_users", "to": "h5_web", "label": "移动浏览器", "variant": "emphasis" },
+    { "from": "pc_web", "to": "online_app", "label": "API" },
+    { "from": "h5_web", "to": "online_app", "label": "API" },
+    { "from": "online_app", "to": "online_mysql", "label": "业务数据" },
+    { "from": "online_app", "to": "online_redis", "label": "缓存 / 会话" },
+    { "from": "online_app", "to": "object_storage", "label": "文件对象" },
+    { "from": "backup_users", "to": "backup_console", "label": "内网访问", "variant": "emphasis" },
+    { "from": "backup_console", "to": "backup_server", "label": "管理 API" },
+    { "from": "backup_server", "to": "backup_mysql", "label": "任务与审计" },
+    { "from": "backup_server", "to": "hot_storage", "label": "热备包 / 回迁", "variant": "emphasis" },
+    { "from": "hot_storage", "to": "cold_storage", "label": "批次归档", "variant": "dashed" },
+    { "from": "backup_server", "to": "online_backup_module", "label": "请求：候选 / 清单 / 恢复 / 清理许可", "variant": "security" },
+    { "from": "online_backup_module", "to": "backup_server", "label": "数据：订单文件 / 备份凭证 / 恢复结果", "variant": "security" }
+  ],
+  "cards": []
+}
