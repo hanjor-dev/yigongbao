@@ -15,6 +15,9 @@ public class ProcessingApplicationDocumentEntity extends BaseEntity {
     private Long applicationId;
     private Integer revision;
     private String fileId;
+    private String source;
+    private String operatorName;
     private String templateVersion;
     private LocalDateTime generatedAt;
+    private LocalDateTime confirmedAt;
 }

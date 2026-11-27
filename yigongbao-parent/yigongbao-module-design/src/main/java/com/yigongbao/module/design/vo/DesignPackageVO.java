@@ -30,6 +30,8 @@ public class DesignPackageVO implements Serializable {
     private Long orderId;
 
     private Long batchId;
+    /** 按关联资料汇总：空为未办理，1 医疗，2 加工，3 关联冲突。 */
+    private Integer productionType;
     private String batchNo;
     private String batchStatus;
     private Boolean isCurrentBatch;
@@ -37,9 +39,14 @@ public class DesignPackageVO implements Serializable {
     private Boolean canDelete;
     private Boolean canEditPrintInfo;
     private Boolean canEditDocuments;
+    private String processingStatus;
+    private Integer processingRevision;
     private ProcessingApplicationDocumentVO processingApplication;
     private Boolean printInfoCompleted;
     private Integer printInfoCount;
+    /** 与包进度用同一批数据计算，供工单的提交校验使用。 */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String processingIssue;
 
     /**
      * 订单编号

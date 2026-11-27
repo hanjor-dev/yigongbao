@@ -1,6 +1,6 @@
 package com.yigongbao.module.design.controller;
 
-import com.yigongbao.module.design.helper.ProcessingOrderRules;
+import com.yigongbao.module.design.helper.PackageProductionQualifications;
 import com.yigongbao.module.design.service.impl.ProcessingPackageData;
 import com.yigongbao.module.design.entity.DesignPackageFileEntity;
 import com.yigongbao.module.design.service.DesignPackageFileService;
@@ -13,6 +13,7 @@ import com.yigongbao.common.result.Result;
 import com.yigongbao.flow.enums.FlowStatusEnum;
 import com.yigongbao.module.design.entity.DesignPackageBatchEntity;
 import com.yigongbao.module.design.entity.DesignPackageEntity;
+import com.yigongbao.module.design.entity.DesignProductEntity;
 import com.yigongbao.module.design.enums.DesignPackageBatchStatus;
 import com.yigongbao.module.design.service.DesignPackageBatchService;
 import com.yigongbao.module.design.service.DesignPackageService;
@@ -24,8 +25,9 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
-import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @Tag(name = "追加设计批次")
 @RestController
@@ -44,6 +46,7 @@ public class DesignPackageBatchController {
     private final DesignPackageFileService packageFiles;
     private final ProcessingPackageData processingPackages;
     private final com.yigongbao.module.design.helper.DesignQueryHelper designQueryHelper;
+    private final PackageProductionQualifications qualifications;
 
     @Operation(summary = "创建追加设计批次")
     @PostMapping
@@ -51,7 +54,7 @@ public class DesignPackageBatchController {
         OrderMainEntity order = checkAllowedOrder(orderId);
         designQueryHelper.checkIsAssignedDesigner(order);
 
-        return Result.success(toVO(batchService.createOrReuse(orderId), order));
+        return Result.success(batchViews(List.of(batchService.createOrReuse(orderId)), order).getFirst());
     }
 
     @Operation(summary = "查询追加设计批次")
@@ -59,7 +62,7 @@ public class DesignPackageBatchController {
     public Result<DesignPackageBatchVO> get(@PathVariable Long batchId, @RequestParam Long orderId) {
         designQueryHelper.checkOrderReadable(orderId);
         DesignPackageBatchEntity entity = getOwnedBatch(orderId, batchId);
-        return Result.success(toVO(entity, orderMainService.getById(orderId)));
+        return Result.success(batchViews(List.of(entity), orderMainService.getById(orderId)).getFirst());
     }
 
     @Operation(summary = "查询订单追加设计批次")
@@ -67,10 +70,10 @@ public class DesignPackageBatchController {
     public Result<List<DesignPackageBatchVO>> list(@RequestParam Long orderId) {
         designQueryHelper.checkOrderReadable(orderId);
         var order = orderMainService.getById(orderId);
-        return Result.success(batchService.list(new LambdaQueryWrapper<DesignPackageBatchEntity>()
+        var batches = batchService.list(new LambdaQueryWrapper<DesignPackageBatchEntity>()
                         .eq(DesignPackageBatchEntity::getOrderId, orderId)
-                        .orderByDesc(DesignPackageBatchEntity::getCreateTime))
-                .stream().map(batch -> toVO(batch, order)).toList());
+                        .orderByDesc(DesignPackageBatchEntity::getCreateTime));
+        return Result.success(batchViews(batches, order));
     }
 
     private OrderMainEntity checkAllowedOrder(Long orderId) {
@@ -93,23 +96,34 @@ public class DesignPackageBatchController {
         return entity;
     }
 
-    private DesignPackageBatchVO toVO(DesignPackageBatchEntity entity, OrderMainEntity order) {
-        List<DesignPackageEntity> packages = packageService.list(new LambdaQueryWrapper<DesignPackageEntity>()
-                .eq(DesignPackageEntity::getOrderId, entity.getOrderId())
-                .eq(DesignPackageEntity::getBatchId, entity.getId()));
-        long completed;
-        if (ProcessingOrderRules.applies(order) && !packages.isEmpty()) {
-            var ids = packages.stream().map(DesignPackageEntity::getId).toList();
+    private List<DesignPackageBatchVO> batchViews(List<DesignPackageBatchEntity> batches, OrderMainEntity order) {
+        if (batches.isEmpty()) return List.of();
+        var packages = packageService.list(new LambdaQueryWrapper<DesignPackageEntity>()
+                .eq(DesignPackageEntity::getOrderId, batches.getFirst().getOrderId())
+                .in(DesignPackageEntity::getBatchId, batches.stream().map(DesignPackageBatchEntity::getId).toList()));
+        var byBatch = packages.stream().collect(Collectors.groupingBy(DesignPackageEntity::getBatchId));
+        var types = qualifications.associatedTypes(packages);
+        var routes = packages.stream().filter(pkg -> !Integer.valueOf(3).equals(types.get(pkg.getId()))).collect(Collectors.partitioningBy(pkg -> Integer.valueOf(2).equals(types.get(pkg.getId()))));
+        Set<Long> completed = new HashSet<>();
+        var medicalIds = routes.get(false).stream().map(DesignPackageEntity::getId).toList();
+        if (!medicalIds.isEmpty()) {
+            productService.list(new LambdaQueryWrapper<DesignProductEntity>()
+                            .in(DesignProductEntity::getPackageId, medicalIds).select(DesignProductEntity::getPackageId))
+                    .forEach(product -> completed.add(product.getPackageId()));
+        }
+        if (!routes.get(true).isEmpty()) {
+            var ids = routes.get(true).stream().map(DesignPackageEntity::getId).toList();
             var byPackage = packageFiles.list(new LambdaQueryWrapper<DesignPackageFileEntity>()
                     .in(DesignPackageFileEntity::getPackageId, ids)).stream()
                     .collect(Collectors.groupingBy(DesignPackageFileEntity::getPackageId));
-            ids.forEach(id -> byPackage.putIfAbsent(id, List.of()));
-            completed = processingPackages.summaries(order, byPackage).values().stream()
-                    .filter(ProcessingPackageData.Summary::complete).count();
-        } else {
-            completed = packages.stream().filter(pkg -> productService.lambdaQuery()
-                    .eq(com.yigongbao.module.design.entity.DesignProductEntity::getPackageId, pkg.getId()).exists()).count();
+            processingPackages.summaries(order, routes.get(true), byPackage, false).forEach((id, summary) -> {
+                if (summary.complete()) completed.add(id);
+            });
         }
+        return batches.stream().map(batch -> toVO(batch, byBatch.getOrDefault(batch.getId(), List.of()), completed)).toList();
+    }
+
+    private DesignPackageBatchVO toVO(DesignPackageBatchEntity entity, List<DesignPackageEntity> packages, Set<Long> completed) {
         DesignPackageBatchVO vo = new DesignPackageBatchVO();
         vo.setBatchId(entity.getId());
         vo.setBatchNo(entity.getBatchNo());
@@ -117,7 +131,7 @@ public class DesignPackageBatchController {
         vo.setStatus(entity.getStatus());
         vo.setSourceOrderStatus(entity.getSourceOrderStatus());
         vo.setPackageCount(packages.size());
-        vo.setCompletedPackageCount((int) completed);
+        vo.setCompletedPackageCount((int) packages.stream().filter(pkg -> completed.contains(pkg.getId())).count());
         vo.setCanEdit(!DesignPackageBatchStatus.COMPLETED.name().equals(entity.getStatus())
                 && !DesignPackageBatchStatus.CANCELLED.name().equals(entity.getStatus()));
         vo.setCreateTime(entity.getCreateTime());

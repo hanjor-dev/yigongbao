@@ -86,6 +86,9 @@ public class DesignInstructionEntity extends BaseEntity {
      */
     private Integer isConfirmed;
 
+    /** 生成后源资料已修改，重新生成后可确认。 */
+    private Integer sourceStale;
+
     /**
      * 确认时间
      */

@@ -373,15 +373,12 @@ public class InstructionExcelBuilder {
     }
 
     /** 向指定行列写入字符串值，启用自动换行并调整行高（用于长文本如客户名称、医院名称） */
-    private void setCellWithWrap(Workbook wb, Sheet sheet, int rowIdx, int colIdx, String value) {
+    static void setCellWithWrap(Workbook wb, Sheet sheet, int rowIdx, int colIdx, String value) {
         Row row = sheet.getRow(rowIdx);
         if (row == null) {
             row = sheet.createRow(rowIdx);
         }
-        Cell cell = row.getCell(colIdx, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
-        if (cell == null) {
-            cell = row.createCell(colIdx);
-        }
+        Cell cell = row.getCell(colIdx, Row.MissingCellPolicy.CREATE_NULL_AS_BLANK);
 
         CellStyle existingStyle = cell.getCellStyle();
         CellStyle newStyle = wb.createCellStyle();
@@ -397,6 +394,7 @@ public class InstructionExcelBuilder {
             newStyle.setVerticalAlignment(VerticalAlignment.CENTER);
         }
         newStyle.setWrapText(true);
+        newStyle.setShrinkToFit(false);
         cell.setCellStyle(newStyle);
         cell.setCellValue(value != null ? value : "");
 

@@ -145,7 +145,11 @@ public class DefaultConfigProperties {
      * 数据包内部允许的文件扩展名（逗号分隔，用于解析压缩包内容）
      * 默认：.stl,.obj,.ply,.3mf,.gcode,.ctb,.cbddlp
      */
-    private String configDesignPackageAllowedExtensions = ".stl,.obj,.ply,.3mf,.gcode,.ctb,.cbddlp";
+    public static final String DEFAULT_PACKAGE_EXTENSIONS = ".stl,.obj,.ply,.3mf,.gcode,.ctb,.cbddlp";
+    public static final String DEFAULT_PACKAGE_AUXILIARY_EXTENSIONS =
+            ".pdf,.txt,.md,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png,.gif,.bmp,.tif,.tiff,.webp,.json,.xml,.mtl";
+    private String configDesignPackageAllowedExtensions = DEFAULT_PACKAGE_EXTENSIONS;
+    private String configDesignPackageAuxiliaryExtensions = DEFAULT_PACKAGE_AUXILIARY_EXTENSIONS;
 
     /**
      * 设计报告允许的文件扩展名（逗号分隔）

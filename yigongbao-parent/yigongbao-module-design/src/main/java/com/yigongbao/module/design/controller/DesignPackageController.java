@@ -44,9 +44,7 @@ public class DesignPackageController {
             @Parameter(description = "订单ID") @RequestParam Long orderId,
             @Parameter(description = "追加批次ID，追加模式必填") @RequestParam(required = false) Long batchId,
             @Parameter(description = "压缩包文件") @RequestParam("file") MultipartFile file) {
-        return Result.success(batchId == null
-                ? designFileService.uploadPackage(orderId, file)
-                : designFileService.uploadPackage(orderId, batchId, file));
+        return Result.success(designFileService.uploadPackage(orderId, batchId, file));
     }
 
     /**

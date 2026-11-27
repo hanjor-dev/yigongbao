@@ -1,11 +1,10 @@
 package com.yigongbao.module.design.service.impl;
 
-import com.yigongbao.module.design.helper.ProcessingOrderRules;
+import com.yigongbao.module.design.helper.PackageProductionQualifications;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import cn.hutool.core.collection.CollUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.yigongbao.common.constant.DictCodeConstants;
 import com.yigongbao.common.constant.StatusConstants;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.common.enums.ErrorCodeEnum;
@@ -16,9 +15,8 @@ import com.yigongbao.module.basic.product.service.ProductSpecService;
 import com.yigongbao.module.basic.product.vo.ProductVO;
 import com.yigongbao.module.design.dto.SavePrintInfoDTO;
 import com.yigongbao.module.design.dto.SavePrintInfoItemDTO;
-import com.yigongbao.module.design.entity.DesignDrawingEntity;
-import com.yigongbao.module.design.entity.DesignInstructionEntity;
 import com.yigongbao.module.design.entity.DesignPackageEntity;
+import com.yigongbao.module.design.entity.DesignPackageBatchEntity;
 import com.yigongbao.module.design.entity.DesignPackageFileEntity;
 import com.yigongbao.module.design.entity.DesignProductEntity;
 import com.yigongbao.module.design.entity.DesignProductFileEntity;
@@ -29,16 +27,11 @@ import com.yigongbao.module.design.service.DesignPackageService;
 import com.yigongbao.module.design.service.DesignPrintInfoService;
 import com.yigongbao.module.design.service.DesignProductFileService;
 import com.yigongbao.module.design.service.DesignProductService;
-import com.yigongbao.module.design.vo.ColorGroupVO;
 import com.yigongbao.module.design.vo.DesignProductVO;
-import com.yigongbao.module.design.vo.DictOptionVO;
 import com.yigongbao.module.design.vo.PrintInfoListVO;
 import com.yigongbao.module.design.vo.PrintInfoOptionsVO;
-import com.yigongbao.module.design.vo.PrintInfoProductVO;
-import com.yigongbao.module.design.vo.PrintInfoSpecVO;
 import com.yigongbao.module.order.service.OrderMainService;
 import com.yigongbao.module.system.dict.service.DictService;
-import com.yigongbao.module.system.dict.vo.DictVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -76,6 +69,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
     private final DesignDrawingMapper drawingMapper;
     private final com.yigongbao.module.design.helper.DesignQueryHelper designQueryHelper;
     private final com.yigongbao.module.design.service.DesignPackageBatchService packageBatchService;
+    private final PackageProductionQualifications qualifications;
 
     /**
      * 获取打印信息选项数据以及包级已保存回显字段
@@ -86,91 +80,36 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
      */
     @Override
     public PrintInfoOptionsVO getOptions(Long orderId, Long packageId) {
-        // 1. 查订单（含数据权限校验）
-        OrderMainEntity order = orderMainService.getById(orderId);
-        if (order == null) {
-            throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
-        }
-
-        PrintInfoOptionsVO vo = new PrintInfoOptionsVO();
-        vo.setDesignMode(null);
-
-        // 2. 查所有 status=1 的产品（含 status=1 的规格），产品无规格时 specs 为空列表
-        List<ProductVO> productVOs = productService.listAllWithSpecs();
-        List<PrintInfoProductVO> products = productVOs.stream().map(p -> {
-            PrintInfoProductVO productVO = new PrintInfoProductVO();
-            productVO.setId(p.getId());
-            productVO.setProductName(p.getProductName());
-            productVO.setCategory(p.getCategory());
-            productVO.setCategoryName(p.getCategoryName());
-            List<PrintInfoSpecVO> specVOs = p.getSpecs() == null ? Collections.emptyList() :
-                    p.getSpecs().stream().map(s -> {
-                        PrintInfoSpecVO specVO = new PrintInfoSpecVO();
-                        specVO.setId(s.getId());
-                        specVO.setSpecName(s.getSpecName());
-                        specVO.setCertId(s.getCertId());
-                        specVO.setCertNo(s.getCertNo());
-                        specVO.setRemark(s.getRemark());
-                        return specVO;
-                    }).toList();
-            productVO.setSpecs(specVOs);
-            return productVO;
-        }).toList();
-        vo.setProducts(products);
-
-        // 3. 查材质列表（dict typeCode=MATERIAL_TYPE），MATERIAL_TYPE_RESIN=树脂 标 isDefault=true
-        List<DictVO> materialDicts = dictService.listByTypeCode(DictCodeConstants.MATERIAL_TYPE);
-        List<DictOptionVO> materials = materialDicts.stream().map(d -> {
-            DictOptionVO opt = new DictOptionVO();
-            opt.setCode(d.getDictCode());
-            opt.setName(d.getDictName());
-            opt.setIsDefault(DictCodeConstants.MATERIAL_TYPE_RESIN.equals(d.getDictCode()));
-            return opt;
-        }).toList();
-        vo.setMaterials(materials);
-
-        // 4. 查颜色二级节点（dict typeCode=COLOR_TYPE）
-        // 二级节点 dictValue 存产品大类 dict_code（如 17.1），供前端按产品分类过滤颜色
-        List<DictVO> colorTree = dictService.listTreeByTypeCode(DictCodeConstants.COLOR_TYPE);
-        List<ColorGroupVO> colorGroups = new ArrayList<>();
-        if (CollUtil.isNotEmpty(colorTree)) {
-            DictVO root = colorTree.get(0);
-            if (root.getChildren() != null) {
-                for (DictVO level2 : root.getChildren()) {
-                    ColorGroupVO group = new ColorGroupVO();
-                    // 二级节点 dictValue 存对应产品大类 dict_code（如 17.1）；null 表示通用
-                    group.setCategoryCode(level2.getDictValue());
-                    group.setCategoryName(level2.getDictName());
-                    // 颜色本身直接使用二级节点（16.1=白色 等），无三级结构
-                    DictOptionVO colorOpt = new DictOptionVO();
-                    colorOpt.setCode(level2.getDictCode());
-                    colorOpt.setName(level2.getDictName());
-                    colorOpt.setIsDefault(true);
-                    group.setColors(List.of(colorOpt));
-                    colorGroups.add(group);
-                }
-            }
-        }
-        vo.setColorGroups(colorGroups);
-
-        // 5. 回填包级已保存字段（productMark、packQuantity、remark）
-        DesignPackageEntity pkg = packageService.getById(packageId);
-        if (pkg != null && pkg.getOrderId().equals(orderId)) {
-            vo.setProductMark(pkg.getProductMark());
-            vo.setPackQuantity(pkg.getPackQuantity());
-            vo.setRemark(pkg.getRemark());
-            applyCapabilities(vo, pkg, null, order);
-        }
-
-        return vo;
+        return getOptions(orderId, packageId, null);
     }
 
     @Override
     public PrintInfoOptionsVO getOptions(Long orderId, Long packageId, Long batchId) {
-        DesignPackageEntity pkg = checkPrintInfoAccess(orderId, packageId, batchId, false);
-        PrintInfoOptionsVO vo = getOptions(orderId, packageId);
-        if (batchId != null) {
-            applyCapabilities(vo, pkg, batchId);
+        var context = checkPrintInfoAccess(orderId, packageId, batchId, false);
+
+        PrintInfoOptionsVO vo = new PrintInfoOptionsVO();
+        vo.setDesignMode(null);
+
+        PrintProductCatalog.populate(vo, productService, dictService);
+
+        // 5. 回填包级已保存字段（productMark、packQuantity、remark）
+        var pkg = context.pkg();
+        vo.setProductMark(pkg.getProductMark());
+        vo.setPackQuantity(pkg.getPackQuantity());
+        vo.setRemark(pkg.getRemark());
+        vo.setPackageId(pkg.getId());
+        vo.setBatchId(pkg.getBatchId());
+        vo.setBatchStatus(context.batchStatus());
+        vo.setEditable(context.editable());
+        vo.setCanSave(context.editable());
+        vo.setCanDelete(context.editable());
+        if (context.editable()) {
+            var filled = productFileService.getFilledPackageFileIds(List.of(packageId));
+            vo.setAllowedPackageFileIds(packageFileService.list(new LambdaQueryWrapper<DesignPackageFileEntity>()
+                            .eq(DesignPackageFileEntity::getPackageId, packageId).select(DesignPackageFileEntity::getId))
+                    .stream().map(DesignPackageFileEntity::getId).filter(id -> !filled.contains(id)).toList());
+        } else {
+            vo.setAllowedPackageFileIds(List.of());
         }
         return vo;
     }
@@ -194,18 +133,19 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
 
     private PrintInfoListVO listPrintInfoInternal(Long orderId, Long packageId, Long batchId) {
         // 1. 校验 packageId 属于 orderId，并回填包级字段（checkDesignPhase 含数据权限校验）
-        DesignPackageEntity pkg = checkPrintInfoAccess(orderId, packageId, batchId, false);
-        OrderMainEntity order = orderMainService.getById(orderId);
+        var context = checkPrintInfoAccess(orderId, packageId, batchId, false);
+        var pkg = context.pkg();
 
         PrintInfoListVO result = new PrintInfoListVO();
         result.setProductMark(pkg.getProductMark());
         result.setPackQuantity(pkg.getPackQuantity());
         result.setRemark(pkg.getRemark());
-        if (batchId == null) {
-            applyCapabilities(result, pkg, null, order);
-        } else {
-            applyCapabilities(result, pkg, batchId);
-        }
+        result.setPackageId(pkg.getId());
+        result.setBatchId(pkg.getBatchId());
+        result.setBatchStatus(context.batchStatus());
+        result.setEditable(context.editable());
+        result.setCanSave(context.editable());
+        result.setCanDelete(context.editable());
 
         // 2. 查询产品列表
         List<DesignProductEntity> entities = designProductService.list(
@@ -213,6 +153,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
                         .eq(DesignProductEntity::getPackageId, packageId)
                         .orderByAsc(DesignProductEntity::getSortOrder));
 
+        result.setPrintInfoCompleted(!entities.isEmpty());
         if (entities.isEmpty()) {
             result.setItems(Collections.emptyList());
             return result;
@@ -276,7 +217,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
     @Transactional(rollbackFor = Exception.class)
     public void savePrintInfo(Long orderId, Long packageId, Long batchId, SavePrintInfoDTO dto) {
         // 1. 校验订单状态和操作人
-        checkPrintInfoAccess(orderId, packageId, batchId, true);
+        var context = checkPrintInfoAccess(orderId, packageId, batchId, true);
 
         // 2. 校验 packageId 属于 orderId
 
@@ -288,6 +229,8 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
                         .eq(DesignProductEntity::getPackageId, packageId)
                         .select(DesignProductEntity::getId))
                 .stream().map(DesignProductEntity::getId).toList();
+        boolean clearPhysical = context.physical() && CollUtil.isEmpty(items);
+        if (clearPhysical && oldProductIds.isEmpty()) throw new BusinessException("请先添加医疗打印产品明细");
         if (!oldProductIds.isEmpty()) {
             productFileService.removeByProductIds(oldProductIds);
         }
@@ -384,12 +327,16 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
         }
 
         // 9. 更新 design_package 包级字段（productMark、packQuantity、remark）
-        DesignPackageEntity pkgUpdate = new DesignPackageEntity();
-        pkgUpdate.setId(packageId);
-        pkgUpdate.setProductMark(dto.getProductMark());
-        pkgUpdate.setPackQuantity(dto.getPackQuantity());
-        pkgUpdate.setRemark(dto.getRemark());
-        packageService.updateById(pkgUpdate);
+        if (clearPhysical) {
+            clearPrintHeader(packageId);
+        } else {
+            DesignPackageEntity pkgUpdate = new DesignPackageEntity();
+            pkgUpdate.setId(packageId);
+            pkgUpdate.setProductMark(dto.getProductMark());
+            pkgUpdate.setPackQuantity(dto.getPackQuantity());
+            pkgUpdate.setRemark(dto.getRemark());
+            packageService.updateById(pkgUpdate);
+        }
 
         // 10. 打印信息变化，重置该数据包的指令单和图纸确认状态（is_confirmed=0）
         resetConfirmedStatus(packageId);
@@ -414,7 +361,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
     @Transactional(rollbackFor = Exception.class)
     public void deletePrintInfo(Long orderId, Long packageId, Long batchId, Long printInfoId) {
         // 1. 校验订单状态和操作人
-        checkPrintInfoAccess(orderId, packageId, batchId, true);
+        var context = checkPrintInfoAccess(orderId, packageId, batchId, true);
 
         // 2. 查询并验证 orderId 和 packageId 匹配
         DesignProductEntity entity = designProductService.getById(printInfoId);
@@ -428,6 +375,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
         // 3. 先删关联文件行，再删产品行
         productFileService.removeByProductId(printInfoId);
         designProductService.removeById(printInfoId);
+        if (context.physical() && designProductService.countByPackageId(packageId) == 0) clearPrintHeader(packageId);
 
         // 4. 打印信息变化，重置该数据包的指令单和图纸确认状态（is_confirmed=0）
         resetConfirmedStatus(packageId);
@@ -443,16 +391,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
      * @param packageId 数据包ID
      */
     private void resetConfirmedStatus(Long packageId) {
-        instructionMapper.update(null,
-                new LambdaUpdateWrapper<DesignInstructionEntity>()
-                        .eq(DesignInstructionEntity::getPackageId, packageId)
-                        .set(DesignInstructionEntity::getIsConfirmed, StatusConstants.NOT_CONFIRMED)
-                        .set(DesignInstructionEntity::getConfirmTime, null));
-        drawingMapper.update(null,
-                new LambdaUpdateWrapper<DesignDrawingEntity>()
-                        .eq(DesignDrawingEntity::getPackageId, packageId)
-                        .set(DesignDrawingEntity::getIsConfirmed, StatusConstants.NOT_CONFIRMED)
-                        .set(DesignDrawingEntity::getConfirmTime, null));
+        DesignDocumentFreshness.invalidate(packageId, instructionMapper, drawingMapper);
     }
 
     /**
@@ -466,124 +405,51 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
         return order;
     }
 
-    private DesignPackageEntity checkPrintInfoAccess(Long orderId, Long packageId, Long batchId, boolean mutation) {
-        if (mutation) ProcessingOrderRules.requireMedicalDocumentsAllowed(orderMainMapper.selectByIdForUpdate(orderId));
-        OrderMainEntity order = batchId == null && mutation ? checkDesignPhase(orderId)
-                : orderMainService.getById(orderId);
-        if (order == null) {
-            throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
-        }
-        if (mutation) {
-            // 先校验操作人，避免无权限用户通过不存在的数据包探测订单数据。
-            checkIsAssignedDesigner(order);
-        }
-        DesignPackageEntity pkg = packageService.getById(packageId);
-        if (pkg == null || !orderId.equals(pkg.getOrderId())) {
+    private void clearPrintHeader(Long packageId) {
+        packageService.update(new LambdaUpdateWrapper<DesignPackageEntity>().eq(DesignPackageEntity::getId, packageId)
+                .set(DesignPackageEntity::getProductMark, null).set(DesignPackageEntity::getPackQuantity, null)
+                .set(DesignPackageEntity::getRemark, null));
+    }
+
+    private record PrintInfoContext(DesignPackageEntity pkg, String batchStatus, boolean editable, boolean physical) {}
+
+    private PrintInfoContext checkPrintInfoAccess(Long orderId, Long packageId, Long batchId, boolean mutation) {
+        if (mutation) orderMainMapper.selectByIdForUpdate(orderId);
+        OrderMainEntity order = batchId == null && mutation ? checkDesignPhase(orderId) : orderMainService.getById(orderId);
+        if (order == null) throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
+        designQueryHelper.checkOrderReadable(orderId);
+        if (mutation) checkIsAssignedDesigner(order);
+        var pkg = packageService.getById(packageId);
+        if (pkg == null || !orderId.equals(pkg.getOrderId())
+                || ((batchId != null || mutation) && !java.util.Objects.equals(batchId, pkg.getBatchId()))) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
         }
-        if (batchId != null) {
-            if (!batchId.equals(pkg.getBatchId())) {
-                throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
-            }
-        }
-        if (batchId != null) {
-            var batchQuery = new LambdaQueryWrapper<com.yigongbao.module.design.entity.DesignPackageBatchEntity>()
-                    .eq(com.yigongbao.module.design.entity.DesignPackageBatchEntity::getId, batchId)
-                    .eq(com.yigongbao.module.design.entity.DesignPackageBatchEntity::getOrderId, orderId);
-            if (mutation) {
-                batchQuery.last("FOR UPDATE");
-            }
-            com.yigongbao.module.design.entity.DesignPackageBatchEntity batch = packageBatchService.getOne(batchQuery, false);
-            if (batch == null || "CANCELLED".equals(batch.getStatus())
-                    || (mutation && "COMPLETED".equals(batch.getStatus()))) {
-                throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
-            }
-            OrderMainEntity currentOrder = orderMainService.getById(orderId);
-            if (mutation && !Set.of(2020, 2030, 3010, 3020, 3030, 3040, 4010, 5010, 5020, 5030, 5040, 5050, 6010, 6020, 6030, 8010)
-                    .contains(currentOrder.getStatus())) {
-                throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
-            }
-        }
-        if (mutation && batchId == null && packageBatchService.findUnfinished(orderId) != null) {
-            // 追加设计进行中时，所有打印信息修改必须走带 batchId 的追加接口。
-            throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
-        }
-        return pkg;
-    }
+        if (mutation) qualifications.requireBranchAllowed(order, pkg, 1);
+        Integer branch = qualifications.associatedType(order, pkg);
+        boolean processing = branch != null && branch != 1;
 
-
-    private void applyCapabilities(PrintInfoOptionsVO vo, DesignPackageEntity pkg, Long batchId) {
-        vo.setPackageId(pkg.getId());
-        vo.setBatchId(batchId == null ? pkg.getBatchId() : batchId);
-        if (batchId != null) {
-            var batch = packageBatchService.getById(batchId);
-            vo.setBatchStatus(batch == null ? null : batch.getStatus());
-            boolean editable = batch != null && !"COMPLETED".equals(batch.getStatus())
-                    && !"CANCELLED".equals(batch.getStatus());
-            vo.setEditable(editable);
-            vo.setCanSave(editable);
-            vo.setCanDelete(editable);
+        String batchStatus = null;
+        boolean editable;
+        if (batchId == null) {
+            var activeBatch = packageBatchService.findUnfinished(orderId);
+            editable = pkg.getBatchId() == null && Set.of(1030, 2010, 2020).contains(order.getStatus())
+                    && (activeBatch == null || Integer.valueOf(2020).equals(activeBatch.getSourceOrderStatus()));
         } else {
-            vo.setEditable(true);
-            vo.setCanSave(true);
-            vo.setCanDelete(true);
+            var query = new LambdaQueryWrapper<DesignPackageBatchEntity>().eq(DesignPackageBatchEntity::getId, batchId)
+                    .eq(DesignPackageBatchEntity::getOrderId, orderId);
+            if (mutation) query.last("FOR UPDATE");
+            var batch = packageBatchService.getOne(query, false);
+            if (batch == null || "CANCELLED".equals(batch.getStatus())) {
+                throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
+            }
+            batchStatus = batch.getStatus();
+            editable = !"COMPLETED".equals(batchStatus)
+                    && Set.of(2020, 2030, 3010, 3020, 3030, 3040, 4010, 5010, 5020, 5030, 5040, 5050, 6010, 6020, 6030, 8010)
+                    .contains(order.getStatus());
         }
-        Set<Long> filledFileIds = productFileService.getFilledPackageFileIds(List.of(pkg.getId()));
-        vo.setAllowedPackageFileIds(packageFileService.list(new LambdaQueryWrapper<DesignPackageFileEntity>()
-                .eq(DesignPackageFileEntity::getPackageId, pkg.getId())
-                .select(DesignPackageFileEntity::getId)).stream()
-                .map(DesignPackageFileEntity::getId)
-                .filter(id -> !filledFileIds.contains(id)).toList());
-    }
-
-    private void applyCapabilities(PrintInfoOptionsVO vo, DesignPackageEntity pkg, Long batchId,
-                                   OrderMainEntity order) {
-        vo.setPackageId(pkg.getId());
-        vo.setBatchId(pkg.getBatchId());
-        boolean editable = pkg.getBatchId() == null && order != null
-                && Set.of(1030, 2010, 2020).contains(order.getStatus());
-        vo.setBatchStatus(null);
-        vo.setEditable(editable);
-        vo.setCanSave(editable);
-        vo.setCanDelete(editable);
-        Set<Long> filledFileIds = productFileService.getFilledPackageFileIds(List.of(pkg.getId()));
-        vo.setAllowedPackageFileIds(editable
-                ? packageFileService.list(new LambdaQueryWrapper<DesignPackageFileEntity>()
-                        .eq(DesignPackageFileEntity::getPackageId, pkg.getId())
-                        .select(DesignPackageFileEntity::getId)).stream()
-                        .map(DesignPackageFileEntity::getId)
-                        .filter(id -> !filledFileIds.contains(id)).toList()
-                : List.of());
-    }
-
-    private void applyCapabilities(PrintInfoListVO vo, DesignPackageEntity pkg, Long batchId) {
-        vo.setPackageId(pkg.getId());
-        vo.setBatchId(batchId == null ? pkg.getBatchId() : batchId);
-        var batch = batchId == null || pkg.getBatchId() == null ? null : packageBatchService.getById(batchId);
-        vo.setBatchStatus(batch == null ? null : batch.getStatus());
-        boolean editable = batch == null || (!"COMPLETED".equals(batch.getStatus())
-                && !"CANCELLED".equals(batch.getStatus()));
-        vo.setEditable(editable);
-        vo.setCanSave(editable);
-        vo.setCanDelete(editable);
-        vo.setPrintInfoCompleted(designProductService.count(
-                new LambdaQueryWrapper<DesignProductEntity>()
-                        .eq(DesignProductEntity::getPackageId, pkg.getId())) > 0);
-    }
-
-    private void applyCapabilities(PrintInfoListVO vo, DesignPackageEntity pkg, Long batchId,
-                                   OrderMainEntity order) {
-        vo.setPackageId(pkg.getId());
-        vo.setBatchId(pkg.getBatchId());
-        vo.setBatchStatus(null);
-        boolean editable = pkg.getBatchId() == null && order != null
-                && Set.of(1030, 2010, 2020).contains(order.getStatus());
-        vo.setEditable(editable);
-        vo.setCanSave(editable);
-        vo.setCanDelete(editable);
-        vo.setPrintInfoCompleted(designProductService.count(
-                new LambdaQueryWrapper<DesignProductEntity>()
-                        .eq(DesignProductEntity::getPackageId, pkg.getId())) > 0);
+        if (mutation && !editable) throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
+        return new PrintInfoContext(pkg, batchStatus, editable && !processing,
+                com.yigongbao.common.constant.PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery()));
     }
 
     /**

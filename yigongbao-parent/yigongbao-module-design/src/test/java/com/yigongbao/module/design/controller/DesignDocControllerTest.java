@@ -2,7 +2,6 @@ package com.yigongbao.module.design.controller;
 
 import com.yigongbao.module.design.service.DesignDocService;
 import com.yigongbao.module.design.service.DesignQrImageService;
-import com.yigongbao.module.design.service.DesignScreenshotService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -28,7 +27,6 @@ class DesignDocControllerTest {
     @Autowired private MockMvc mockMvc;
     @MockBean private DesignDocService docService;
     @MockBean private DesignQrImageService qrImageService;
-    @MockBean private DesignScreenshotService screenshotService;
 
     @Test
     void qrImageQuery_delegatesOrderId() throws Exception {
@@ -65,9 +63,9 @@ class DesignDocControllerTest {
 
     @Test
     void confirmDrawing_delegatesAllIds() throws Exception {
-        mockMvc.perform(post("/design/workorder/{orderId}/package/{packageId}/drawing/confirm/{id}", 1L, 2L, 3L))
+        mockMvc.perform(post("/design/workorder/{orderId}/package/{packageId}/drawing/confirm/{id}", 1L, 2L, 3L).param("expectedFileId", "v1"))
                 .andExpect(status().isOk());
-        verify(docService).confirmDrawing(1L, 2L, 3L);
+        verify(docService).confirmReviewedFile(1L, 2L, null, 3L, null, true, "v1");
     }
 
     @Test
@@ -82,7 +80,7 @@ class DesignDocControllerTest {
         mockMvc.perform(multipart("/design/workorder/{orderId}/package/{packageId}/files/{fileId}/screenshot", 1L, 2L, 3L)
                         .file(file))
                 .andExpect(status().isOk());
-        verify(screenshotService).saveScreenshot(eq(2L), eq(3L), any());
+        verify(docService).saveScreenshot(eq(1L), eq(2L), eq(null), eq(3L), any());
     }
 
     @Test
@@ -99,14 +97,14 @@ class DesignDocControllerTest {
         mockMvc.perform(multipart("/design/workorder/1/package/2/instruction/upload-revised/3")
                         .file(file))
                 .andExpect(status().isOk());
-        verify(docService).uploadRevisedInstruction(eq(1L), eq(2L), eq(3L), any());
+        verify(docService).uploadReviewedRevision(eq(1L), eq(2L), eq(null), eq(3L), eq(null), eq(false), eq(null), any());
     }
 
     @Test
     void confirmInstruction_delegatesAllIds() throws Exception {
-        mockMvc.perform(post("/design/workorder/1/package/2/instruction/confirm/3"))
+        mockMvc.perform(post("/design/workorder/1/package/2/instruction/confirm/3").param("expectedFileId", "v1"))
                 .andExpect(status().isOk());
-        verify(docService).confirmInstruction(1L, 2L, 3L);
+        verify(docService).confirmReviewedFile(1L, 2L, null, 3L, null, false, "v1");
     }
 
     @Test
@@ -167,7 +165,7 @@ class DesignDocControllerTest {
                         .param("productCategory", "17.2"))
                 .andExpect(status().isOk());
 
-        verify(docService).uploadRevisedDrawing(eq(1L), eq(2L), eq("17.2"), eq(3L), any());
+        verify(docService).uploadReviewedRevision(eq(1L), eq(2L), eq(null), eq(3L), eq("17.2"), eq(true), eq(null), any());
         verify(docService, never()).uploadRevisedDrawing(eq(1L), eq(2L), eq(3L), any());
     }
 
@@ -177,7 +175,7 @@ class DesignDocControllerTest {
                         .param("productCategory", "17.1"))
                 .andExpect(status().isOk());
 
-        verify(docService).confirmDrawing(1L, 2L, "17.1", 3L);
+        verify(docService).confirmReviewedFile(1L, 2L, null, 3L, "17.1", true, null);
         verify(docService, never()).confirmDrawing(1L, 2L, 3L);
     }
 
@@ -185,6 +183,6 @@ class DesignDocControllerTest {
     void screenshotQuery_delegatesPackageAndFileIds() throws Exception {
         mockMvc.perform(get("/design/workorder/1/package/2/files/3/screenshot"))
                 .andExpect(status().isOk());
-        verify(screenshotService).getScreenshot(2L, 3L);
+        verify(docService).getScreenshot(1L, 2L, null, 3L);
     }
 }

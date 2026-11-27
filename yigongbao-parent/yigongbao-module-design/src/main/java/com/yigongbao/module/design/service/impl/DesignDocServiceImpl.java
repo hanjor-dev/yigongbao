@@ -1,8 +1,9 @@
 package com.yigongbao.module.design.service.impl;
 
-import com.yigongbao.module.design.helper.ProcessingOrderRules;
+import com.yigongbao.module.design.helper.PackageProductionQualifications;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.google.zxing.BarcodeFormat;
+import com.yigongbao.common.constant.PhysicalDeliveryConstants;
 import com.google.zxing.EncodeHintType;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
@@ -36,7 +37,9 @@ import com.yigongbao.module.design.service.DesignProductService;
 import com.yigongbao.module.design.service.DesignScreenshotService;
 import com.yigongbao.module.design.vo.DesignDocVersionVO;
 import com.yigongbao.module.design.vo.DocItemVO;
+import com.yigongbao.module.design.vo.ScreenshotVO;
 import com.yigongbao.module.order.service.OrderMainService;
+import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.system.config.service.ConfigService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -93,6 +96,7 @@ public class DesignDocServiceImpl implements DesignDocService {
     }
 
     private final OrderMainService orderMainService;
+    private final OrderMainMapper orderMainMapper;
     private final DesignPackageService packageService;
     private final DesignPackageBatchService packageBatchService;
     private final DesignProductService productService;
@@ -109,9 +113,33 @@ public class DesignDocServiceImpl implements DesignDocService {
     private final com.yigongbao.module.design.helper.DesignQueryHelper designQueryHelper;
     private final ConfigService configService;
     private final TransactionTemplate transactionTemplate;
+    private final PackageProductionQualifications qualifications;
+
     /** 进程内按数据包串行生成，避免 preview/download 并发产生重复版本和文件。 */
     private static final ConcurrentHashMap<String, Object> DRAWING_LOCKS = new ConcurrentHashMap<>();
     private final ThreadLocal<Long> activeBatchId = new ThreadLocal<>();
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ScreenshotVO saveScreenshot(Long orderId, Long packageId, Long batchId, Long packageFileId, MultipartFile file) {
+        return callWithBatch(batchId, () -> {
+            var pkg = lockPackageForDrawingMutation(orderId, packageId);
+            orderMainService.checkNotClassicCase(orderId, "上传图纸截图");
+            var order = checkDesignMutationPhase(orderId, pkg);
+            if (PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())
+                    && productService.countByPackageId(packageId) == 0) throw new BusinessException(ErrorCodeEnum.PRINT_INFO_REQUIRED);
+            return screenshotService.saveScreenshot(packageId, packageFileId, file);
+        });
+    }
+
+    @Override
+    public ScreenshotVO getScreenshot(Long orderId, Long packageId, Long batchId, Long packageFileId) {
+        return callWithBatch(batchId, () -> {
+            checkDesignPhase(orderId);
+            validatePackage(orderId, packageId);
+            return screenshotService.getScreenshot(packageId, packageFileId);
+        });
+    }
 
     // ==================== 线下模式：下载接口 ====================
 
@@ -124,8 +152,8 @@ public class DesignDocServiceImpl implements DesignDocService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void downloadInstruction(Long orderId, Long packageId, HttpServletResponse response) {
+        orderMainMapper.selectByIdForUpdate(orderId);
         checkDesignPhase(orderId);
-        // 按需生成或复用已有版本
         DesignInstructionEntity entity = ensureInstruction(orderId, packageId);
         // 流式下载模板文件
         try {
@@ -153,9 +181,9 @@ public class DesignDocServiceImpl implements DesignDocService {
         // 图纸准备在短事务内完成；事务提交释放行锁后再开始文件流传输。
         DrawingDownload download = transactionTemplate.execute(status -> {
             // 必须在事务内其他数据库读取之前加锁，避免 MySQL RR 快照读取到等待前的旧版本。
-            lockPackageForDrawingMutation(orderId, packageId);
+            var pkg = lockPackageForDrawingMutation(orderId, packageId);
             OrderMainEntity order = checkDesignPhase(orderId);
-            DesignDrawingEntity entity = ensureDrawing(orderId, packageId, productCategory);
+            DesignDrawingEntity entity = ensureDrawing(order, pkg, productCategory);
             return new DrawingDownload(entity, order);
         });
         String filename = buildDrawingFilename(download.order(), download.entity().getProductCategory());
@@ -182,6 +210,7 @@ public class DesignDocServiceImpl implements DesignDocService {
     @Transactional(rollbackFor = Exception.class)
     public DocItemVO getInstructionPreviewUrl(Long orderId, Long packageId) {
         log.info("获取指令单预览URL，orderId={}, packageId={}", orderId, packageId);
+        orderMainMapper.selectByIdForUpdate(orderId);
         checkDesignPhase(orderId);
         // 按需生成或复用已有版本
         DesignInstructionEntity entity = ensureInstruction(orderId, packageId);
@@ -208,10 +237,10 @@ public class DesignDocServiceImpl implements DesignDocService {
     public DocItemVO getDrawingPreviewUrl(Long orderId, Long packageId, String productCategory) {
         log.info("获取图纸预览URL，orderId={}, packageId={}", orderId, packageId);
         // 必须在事务内其他数据库读取之前加锁，避免 MySQL RR 快照读取到等待前的旧版本。
-        lockPackageForDrawingMutation(orderId, packageId);
-        checkDesignPhase(orderId);
+        var pkg = lockPackageForDrawingMutation(orderId, packageId);
+        var order = checkDesignPhase(orderId);
         // 按需生成或复用已有版本
-        DesignDrawingEntity entity = ensureDrawing(orderId, packageId, productCategory);
+        DesignDrawingEntity entity = ensureDrawing(order, pkg, productCategory);
         // 构造返回 VO
         DocItemVO vo = toDrawingDocItemVO(entity);
         log.info("获取图纸预览URL完成，packageId={}, version={}, isConfirmed={}", packageId, entity.getVersion(), entity.getIsConfirmed());
@@ -264,10 +293,10 @@ public class DesignDocServiceImpl implements DesignDocService {
     @Transactional(rollbackFor = Exception.class)
     public void uploadRevisedInstruction(Long orderId, Long packageId, Long id, MultipartFile file) {
         log.info("上传修订版指令单，orderId={}, packageId={}, id={}", orderId, packageId, id);
+        orderMainMapper.selectByIdForUpdate(orderId);
         // 经典案例保护：经典案例订单不允许上传新的指令单文件
         orderMainService.checkNotClassicCase(orderId, "上传指令单");
-        checkDesignMutationPhase(orderId, packageId);
-        validatePackage(orderId, packageId);
+        checkDesignMutationPhase(orderId, validatePackage(orderId, packageId));
 
         // 查询当前最新版本
         DesignInstructionEntity latest = instructionService.getLatestVersion(packageId);
@@ -318,10 +347,10 @@ public class DesignDocServiceImpl implements DesignDocService {
     public void uploadRevisedDrawing(Long orderId, Long packageId, String productCategory, Long id, MultipartFile file) {
         log.info("上传修订版图纸，orderId={}, packageId={}, id={}", orderId, packageId, id);
         // 必须在事务内其他数据库读取之前加锁，等待后再建立一致性读快照。
-        lockPackageForDrawingMutation(orderId, packageId);
+        var pkg = lockPackageForDrawingMutation(orderId, packageId);
         // 经典案例保护：经典案例订单不允许上传新的图纸文件
         orderMainService.checkNotClassicCase(orderId, "上传图纸");
-        checkDesignMutationPhase(orderId, packageId);
+        checkDesignMutationPhase(orderId, pkg);
 
         // 查询当前最新版本
         String category = resolveCategory(packageId, productCategory);
@@ -378,8 +407,7 @@ public class DesignDocServiceImpl implements DesignDocService {
     public void confirmDrawing(Long orderId, Long packageId, String productCategory, Long id) {
         log.info("确认图纸，orderId={}, packageId={}, id={}", orderId, packageId, id);
         // 必须在事务内其他数据库读取之前加锁，等待后再建立一致性读快照。
-        lockPackageForDrawingMutation(orderId, packageId);
-        checkDesignMutationPhase(orderId, packageId);
+        checkDesignMutationPhase(orderId, lockPackageForDrawingMutation(orderId, packageId));
         String category = resolveCategory(packageId, productCategory);
         DesignDrawingEntity latest = category == null ? drawingService.getLatestVersion(packageId)
                 : drawingService.getLatestVersion(packageId, category);
@@ -405,8 +433,8 @@ public class DesignDocServiceImpl implements DesignDocService {
     @Transactional(rollbackFor = Exception.class)
     public void confirmInstruction(Long orderId, Long packageId, Long id) {
         log.info("确认指令单，orderId={}, packageId={}, id={}", orderId, packageId, id);
-        checkDesignMutationPhase(orderId, packageId);
-        validatePackage(orderId, packageId);
+        orderMainMapper.selectByIdForUpdate(orderId);
+        checkDesignMutationPhase(orderId, validatePackage(orderId, packageId));
         DesignInstructionEntity entity = instructionService.getById(id);
         if (entity == null || !entity.getPackageId().equals(packageId)) {
             throw new BusinessException(ErrorCodeEnum.DOC_VERSION_NOT_FOUND);
@@ -415,6 +443,51 @@ public class DesignDocServiceImpl implements DesignDocService {
         entity.setConfirmTime(LocalDateTime.now());
         instructionService.updateById(entity);
         log.info("确认指令单成功，id={}", id);
+    }
+
+    /** 在同一个订单锁内校验预览时的文件身份，再确认最新版本。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void confirmReviewedFile(Long orderId, Long packageId, Long batchId, Long id, String category,
+                                    boolean drawing, String expectedFileId) {
+        applyReviewedFile(orderId, packageId, batchId, id, category, drawing, expectedFileId, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void uploadReviewedRevision(Long orderId, Long packageId, Long batchId, Long id, String category,
+                                       boolean drawing, String expectedFileId, MultipartFile revision) {
+        applyReviewedFile(orderId, packageId, batchId, id, category, drawing, expectedFileId, revision);
+    }
+
+    private void applyReviewedFile(Long orderId, Long packageId, Long batchId, Long id, String category,
+                                   boolean drawing, String expectedFileId, MultipartFile revision) {
+        orderMainMapper.selectByIdForUpdate(orderId);
+        runWithBatch(batchId, () -> {
+            checkDesignMutationPhase(orderId, validatePackage(orderId, packageId));
+            if (expectedFileId == null || expectedFileId.isBlank()) throw changedDocument();
+            if (drawing) {
+                String resolved = resolveCategory(packageId, category);
+                var latest = resolved == null ? drawingService.getLatestVersion(packageId)
+                        : drawingService.getLatestVersion(packageId, resolved);
+                if (latest == null || !id.equals(latest.getId()) || !expectedFileId.equals(latest.getTemplateFileId())
+                        || Integer.valueOf(1).equals(latest.getSourceStale())
+                        || isPrintInfoChangedSince(packageId, resolved, latest.getGenerateTime())) throw changedDocument();
+                if (revision == null) confirmDrawing(orderId, packageId, resolved, id);
+                else uploadRevisedDrawing(orderId, packageId, resolved, id, revision);
+            } else {
+                var latest = instructionService.getLatestVersion(packageId);
+                if (latest == null || !id.equals(latest.getId()) || !expectedFileId.equals(latest.getTemplateFileId())
+                        || Integer.valueOf(1).equals(latest.getSourceStale())
+                        || isPrintInfoChangedSince(packageId, null, latest.getGenerateTime())) throw changedDocument();
+                if (revision == null) confirmInstruction(orderId, packageId, id);
+                else uploadRevisedInstruction(orderId, packageId, id, revision);
+            }
+        });
+    }
+
+    private BusinessException changedDocument() {
+        return new BusinessException("文件或生产资料已更新，请关闭后重新预览并确认");
     }
 
     // ==================== 批量查询（供工单详情页使用） ====================
@@ -608,10 +681,10 @@ public class DesignDocServiceImpl implements DesignDocService {
         OrderMainEntity order = orderMainService.getById(orderId);
         DesignPackageEntity pkg = validatePackage(orderId, packageId);
 
-        if (ProcessingOrderRules.applies(order)) {
+        if (medicalDocumentReadOnly(order, pkg)) {
             var historical = instructionService.getLatestVersion(packageId);
             if (historical != null) return historical;
-            ProcessingOrderRules.requireMedicalDocumentsAllowed(order);
+            throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED.getCode(), "当前数据包仅可查看已有指令单");
         }
 
         // 前置校验：打印信息已填写
@@ -626,7 +699,7 @@ public class DesignDocServiceImpl implements DesignDocService {
         DesignInstructionEntity latest = instructionService.getLatestVersion(packageId);
 
         // 判断打印信息是否在上次生成后发生变化
-        boolean dataChanged = isPrintInfoChangedSince(packageId, null,
+        boolean dataChanged = (latest != null && Integer.valueOf(1).equals(latest.getSourceStale())) || isPrintInfoChangedSince(packageId, null,
                 latest != null ? latest.getGenerateTime() : null);
 
         if (latest == null) {
@@ -663,26 +736,24 @@ public class DesignDocServiceImpl implements DesignDocService {
      * @param packageId 数据包ID
      * @return 有效的 DesignDrawingEntity（已持久化）
      */
-    private DesignDrawingEntity ensureDrawing(Long orderId, Long packageId, String productCategory) {
-        String category = resolveCategory(packageId, productCategory);
-        String lockKey = orderId + ":" + packageId + ":" + category;
+    private DesignDrawingEntity ensureDrawing(OrderMainEntity order, DesignPackageEntity pkg, String productCategory) {
+        String category = resolveCategory(pkg.getId(), productCategory);
+        String lockKey = order.getId() + ":" + pkg.getId() + ":" + category;
         synchronized (DRAWING_LOCKS.computeIfAbsent(lockKey, ignored -> new Object())) {
-            return ensureDrawingLocked(orderId, packageId, category);
+            return ensureDrawingLocked(order, pkg, category);
         }
     }
 
-    private DesignDrawingEntity ensureDrawingLocked(Long orderId, Long packageId, String productCategory) {
+    private DesignDrawingEntity ensureDrawingLocked(OrderMainEntity order, DesignPackageEntity pkg, String productCategory) {
+        Long orderId = order.getId();
+        Long packageId = pkg.getId();
         log.info("按需确保图纸有效，orderId={}, packageId={}", orderId, packageId);
 
-        // 加载基础数据
-        OrderMainEntity order = orderMainService.getById(orderId);
-        DesignPackageEntity pkg = lockPackageForDrawingMutation(orderId, packageId);
-
-        if (ProcessingOrderRules.applies(order)) {
+        if (medicalDocumentReadOnly(order, pkg)) {
             var historical = productCategory == null ? drawingService.getLatestVersion(packageId)
                     : drawingService.getLatestVersion(packageId, productCategory);
             if (historical != null) return historical;
-            ProcessingOrderRules.requireMedicalDocumentsAllowed(order);
+            throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED.getCode(), "当前数据包仅可查看已有图纸");
         }
 
         // 前置校验：打印信息已填写
@@ -702,7 +773,7 @@ public class DesignDocServiceImpl implements DesignDocService {
         FileVO currentQrFile = currentQrFile(orderId);
 
         // 判断打印信息是否在上次生成后发生变化
-        boolean dataChanged = isPrintInfoChangedSince(packageId, productCategory,
+        boolean dataChanged = (latest != null && Integer.valueOf(1).equals(latest.getSourceStale())) || isPrintInfoChangedSince(packageId, productCategory,
                 latest != null ? latest.getGenerateTime() : null);
 
         if (latest == null) {
@@ -879,6 +950,7 @@ public class DesignDocServiceImpl implements DesignDocService {
             String oldTemplateFileId = toOverride.getTemplateFileId();
             toOverride.setTemplateFileId(fileVO.getId());
             toOverride.setTemplateFileUrl(fileVO.getFileUrl());
+            toOverride.setSourceStale(0);
             toOverride.setGenerateTime(now);
             toOverride.setSourceType(StatusConstants.SOURCE_TYPE_AUTO);
             // 数据已变，重置确认状态，强制重新确认
@@ -973,6 +1045,7 @@ public class DesignDocServiceImpl implements DesignDocService {
                 toOverride.setTemplateFileUrl(fileVO.getFileUrl());
                 toOverride.setProductCategory(productCategory);
                 toOverride.setQrFileId(ctx.getQrFileId());
+                toOverride.setSourceStale(0);
                 toOverride.setGenerateTime(now);
                 toOverride.setSourceType(StatusConstants.SOURCE_TYPE_AUTO);
                 // 数据已变，重置确认状态，强制重新确认
@@ -1140,10 +1213,25 @@ public class DesignDocServiceImpl implements DesignDocService {
         return order;
     }
 
-    private OrderMainEntity checkDesignMutationPhase(Long orderId, Long packageId) {
-        ProcessingOrderRules.requireMedicalDocumentsAllowed(orderMainService.getById(orderId));
+
+    private boolean medicalDocumentReadOnly(OrderMainEntity order, DesignPackageEntity pkg) {
+        Integer branch = qualifications.associatedType(order, pkg);
+        if (Integer.valueOf(1).equals(order.getIsClassicCase()) || (branch != null && branch != 1)) return true;
+        if (pkg.getBatchId() != null) {
+            if (!pkg.getBatchId().equals(activeBatchId.get())) return true;
+            var batch = packageBatchService.getById(pkg.getBatchId());
+            return batch == null || !List.of("UPLOADING", "PRINT_INFO_EDITING").contains(batch.getStatus());
+        }
+        if (!List.of(1030, 2010, 2020).contains(order.getStatus())) return true;
+        var active = packageBatchService.findUnfinished(order.getId());
+        return active != null && !Integer.valueOf(2020).equals(active.getSourceOrderStatus());
+    }
+
+    private OrderMainEntity checkDesignMutationPhase(Long orderId, DesignPackageEntity pkg) {
         if (activeBatchId.get() != null) {
             var order = checkDesignPhase(orderId);
+            qualifications.requireBranchAllowed(order, pkg, 1);
+            checkIsAssignedDesigner(order);
             var batchQuery = new LambdaQueryWrapper<com.yigongbao.module.design.entity.DesignPackageBatchEntity>()
                     .eq(com.yigongbao.module.design.entity.DesignPackageBatchEntity::getId, activeBatchId.get())
                     .eq(com.yigongbao.module.design.entity.DesignPackageBatchEntity::getOrderId, orderId)
@@ -1152,19 +1240,20 @@ public class DesignDocServiceImpl implements DesignDocService {
             if (batch == null || "COMPLETED".equals(batch.getStatus()) || "CANCELLED".equals(batch.getStatus())) {
                 throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
             }
-            DesignPackageEntity pkg = packageService.getById(packageId);
-            if (pkg == null || !orderId.equals(pkg.getOrderId())
-                    || !activeBatchId.get().equals(pkg.getBatchId())) {
+            if (!activeBatchId.get().equals(pkg.getBatchId())) {
                 throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
             }
             return order;
         }
+        designQueryHelper.checkOrderReadable(orderId);
         OrderMainEntity order = designQueryHelper.checkDesignPhase(orderId);
         if (order == null || !Set.of(1030, 2010, 2020).contains(order.getStatus())) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
         }
-        if (packageBatchService.findUnfinished(orderId) != null) {
-            // 追加设计进行中时，文档修改必须携带追加批次上下文。
+        qualifications.requireBranchAllowed(order, pkg, 1);
+        checkIsAssignedDesigner(order);
+        var unfinished = packageBatchService.findUnfinished(orderId);
+        if (pkg.getBatchId() != null || (unfinished != null && !Integer.valueOf(2020).equals(unfinished.getSourceOrderStatus()))) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
         }
         return order;
@@ -1215,13 +1304,14 @@ public class DesignDocServiceImpl implements DesignDocService {
      * 锁定图纸所属数据包，保证同一数据包的生成、修订和确认按事务串行执行。
      */
     private DesignPackageEntity lockPackageForDrawingMutation(Long orderId, Long packageId) {
+        orderMainMapper.selectByIdForUpdate(orderId);
         DesignPackageEntity pkg = packageService.getOne(
                 new LambdaQueryWrapper<DesignPackageEntity>()
                         .eq(DesignPackageEntity::getId, packageId)
                         .eq(DesignPackageEntity::getOrderId, orderId)
                         .last("FOR UPDATE"),
                 false);
-        if (pkg == null) {
+        if (pkg == null || (activeBatchId.get() != null && !activeBatchId.get().equals(pkg.getBatchId()))) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
         }
         return pkg;

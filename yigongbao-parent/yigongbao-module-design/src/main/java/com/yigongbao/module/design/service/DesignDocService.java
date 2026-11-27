@@ -2,6 +2,7 @@ package com.yigongbao.module.design.service;
 
 import com.yigongbao.module.design.vo.DesignDocVersionVO;
 import com.yigongbao.module.design.vo.DocItemVO;
+import com.yigongbao.module.design.vo.ScreenshotVO;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -21,6 +22,9 @@ import java.util.Map;
  * @date 2026-04-16
  */
 public interface DesignDocService {
+
+    ScreenshotVO saveScreenshot(Long orderId, Long packageId, Long batchId, Long packageFileId, MultipartFile file);
+    ScreenshotVO getScreenshot(Long orderId, Long packageId, Long batchId, Long packageFileId);
 
     /**
      * 下载指令单模板（线下模式）
@@ -166,6 +170,12 @@ public interface DesignDocService {
      * @param packageId 数据包ID
      * @param id        指令单记录ID
      */
+    void uploadReviewedRevision(Long orderId, Long packageId, Long batchId, Long id, String category,
+                                boolean drawing, String expectedFileId, MultipartFile revision);
+
+    void confirmReviewedFile(Long orderId, Long packageId, Long batchId, Long id, String productCategory,
+                             boolean drawing, String expectedFileId);
+
     void confirmInstruction(Long orderId, Long packageId, Long id);
     void confirmInstruction(Long orderId, Long packageId, Long batchId, Long id);
 

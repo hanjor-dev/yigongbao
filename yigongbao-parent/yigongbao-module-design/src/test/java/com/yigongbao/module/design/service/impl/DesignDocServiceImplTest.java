@@ -95,6 +95,7 @@ class DesignDocServiceImplTest {
     }
 
     @Mock private OrderMainService orderMainService;
+    @Mock private com.yigongbao.module.order.mapper.OrderMainMapper orderMainMapper;
     @Mock private DesignPackageService packageService;
     @Mock private DesignPackageBatchService packageBatchService;
     @Mock private DesignProductService productService;
@@ -112,6 +113,8 @@ class DesignDocServiceImplTest {
     @Mock private ConfigService configService;
     @Mock private TransactionTemplate transactionTemplate;
 
+    @Mock private com.yigongbao.module.design.mapper.DesignPackageMapper associations;
+
     @InjectMocks
     private DesignDocServiceImpl docService;
 
@@ -125,6 +128,11 @@ class DesignDocServiceImplTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        var qualification = new com.yigongbao.module.design.helper.PackageProductionQualifications(
+                mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations);
+        org.springframework.test.util.ReflectionTestUtils.setField(docService, "qualifications", qualification);
+        when(associations.selectAssociatedType(any(), any())).thenReturn(1);
+
         doNothing().when(designQueryHelper).checkIsAssignedDesigner(any());
         when(transactionTemplate.execute(any(TransactionCallback.class))).thenAnswer(invocation -> {
             TransactionCallback<?> callback = invocation.getArgument(0);
@@ -157,6 +165,83 @@ class DesignDocServiceImplTest {
         mockFileVO = new FileVO();
         mockFileVO.setId("file-001");
         mockFileVO.setFileUrl("http://storage/test.xlsx");
+    }
+
+    @Test
+    void oldPreviewCannotConfirmOrUploadOverRegeneratedInstruction() {
+        when(packageService.getById(PACKAGE_ID)).thenReturn(pkg);
+        var instruction = new DesignInstructionEntity();
+        instruction.setId(9L);
+        instruction.setPackageId(PACKAGE_ID);
+        instruction.setTemplateFileId("new-file");
+        instruction.setGenerateTime(LocalDateTime.now());
+        when(instructionService.getLatestVersion(PACKAGE_ID)).thenReturn(instruction);
+        var error = assertThrows(BusinessException.class, () ->
+                docService.confirmReviewedFile(ORDER_ID, PACKAGE_ID, null, 9L, null, false, "old-file"));
+        assertTrue(error.getMessage().contains("重新预览"));
+        assertThrows(BusinessException.class, () -> docService.uploadReviewedRevision(ORDER_ID, PACKAGE_ID,
+                null, 9L, null, false, "old-file", mock(org.springframework.web.multipart.MultipartFile.class)));
+        instruction.setSourceStale(1);
+        assertThrows(BusinessException.class, () ->
+                docService.confirmReviewedFile(ORDER_ID, PACKAGE_ID, null, 9L, null, false, "new-file"));
+        verify(instructionService, never()).updateById(any(DesignInstructionEntity.class));
+    }
+
+    @Test
+    void medicalDocumentGenerationAndHistoricalReadsRespectThePackageRoute() {
+        order.setOrderType(1);
+        when(associations.selectAssociatedType(ORDER_ID, PACKAGE_ID)).thenReturn(2);
+        when(orderMainService.getById(ORDER_ID)).thenReturn(order);
+        when(packageService.getById(PACKAGE_ID)).thenReturn(pkg);
+        var instruction = new DesignInstructionEntity();
+        instruction.setId(9L);
+        instruction.setPackageId(PACKAGE_ID);
+        instruction.setTemplateFileId("old-doc");
+        when(instructionService.getLatestVersion(PACKAGE_ID)).thenReturn(instruction);
+        assertEquals(9L, docService.getInstructionPreviewUrl(ORDER_ID, PACKAGE_ID).getId());
+        assertThrows(BusinessException.class, () -> docService.confirmInstruction(ORDER_ID, PACKAGE_ID, 9L));
+        verify(instructionService, never()).updateById(any(DesignInstructionEntity.class));
+
+        order.setOrderType(2);
+        assertEquals(9L, docService.getInstructionPreviewUrl(ORDER_ID, PACKAGE_ID).getId());
+        verify(fileService, never()).uploadBytes(any(), any(), any());
+    }
+
+    @Test
+    void reopenedOrderKeepsOriginalMedicalDocumentsReadOnlyDuringPostProductionAppend() {
+        order.setOrderType(2);
+        when(associations.selectAssociatedType(ORDER_ID, PACKAGE_ID)).thenReturn(1);
+        when(orderMainService.getById(ORDER_ID)).thenReturn(order);
+        when(packageService.getById(PACKAGE_ID)).thenReturn(pkg);
+        var append = new DesignPackageBatchEntity();
+        append.setSourceOrderStatus(3010);
+        when(packageBatchService.findUnfinished(ORDER_ID)).thenReturn(append);
+        var existing = new DesignInstructionEntity();
+        existing.setId(11L);
+        when(instructionService.getLatestVersion(PACKAGE_ID)).thenReturn(existing);
+        assertEquals(11L, docService.getInstructionPreviewUrl(ORDER_ID, PACKAGE_ID).getId());
+        assertThrows(BusinessException.class, () -> docService.getDrawingPreviewUrl(ORDER_ID, PACKAGE_ID));
+        verify(fileService, never()).uploadBytes(any(), any(), any());
+    }
+
+    @Test
+    void designScreenshotRejectsAnotherOrderAndProcessingRoute() {
+        when(orderMainService.getById(ORDER_ID)).thenReturn(order);
+        when(packageService.getById(PACKAGE_ID)).thenReturn(pkg);
+        pkg.setOrderId(999L);
+        assertThrows(BusinessException.class, () -> docService.getScreenshot(ORDER_ID, PACKAGE_ID, null, 47L));
+        pkg.setOrderId(ORDER_ID);
+        when(associations.selectAssociatedType(ORDER_ID, PACKAGE_ID)).thenReturn(2);
+        assertThrows(BusinessException.class, () -> docService.saveScreenshot(ORDER_ID, PACKAGE_ID, null, 47L, null));
+        verifyNoInteractions(screenshotService);
+    }
+
+    @Test
+    void screenshotRequiresSavedMedicalPrintRows() {
+        when(orderMainService.getById(ORDER_ID)).thenReturn(order);
+        when(productService.countByPackageId(PACKAGE_ID)).thenReturn(0L);
+        assertThrows(BusinessException.class, () -> docService.saveScreenshot(ORDER_ID, PACKAGE_ID, null, 47L, null));
+        verifyNoInteractions(screenshotService);
     }
 
     @Test

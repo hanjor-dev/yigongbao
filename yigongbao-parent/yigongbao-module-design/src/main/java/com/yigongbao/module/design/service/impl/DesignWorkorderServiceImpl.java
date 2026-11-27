@@ -3,9 +3,8 @@ package com.yigongbao.module.design.service.impl;
 import com.yigongbao.module.design.service.ProcessingApplicationService;
 import com.yigongbao.module.design.mapper.ProcessingApplicationMapper;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
-import com.yigongbao.module.design.helper.ProcessingOrderRules;
+import com.yigongbao.module.design.helper.PackageProductionQualifications;
 import cn.dev33.satoken.stp.StpUtil;
-import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -101,6 +100,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
     private final OrderMainMapper orderMainMapper;
     private final ProcessingApplicationService processingApplications;
     private final ProcessingApplicationMapper processingApplicationMapper;
+    private final PackageProductionQualifications qualifications;
     private final FileService fileService;
     private final DesignPackageMapper designPackageMapper;
     private final DesignProductMapper designProductMapper;
@@ -214,11 +214,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 批量填充重建项目摘要（避免 N+1 问题）
         fillRebuildProjectSummary(voList);
 
-        // 批量填充数据包数量
-        fillPackageCount(voList);
-
-        // 批量填充打印信息状态
-        fillPrintInfoStatus(voList);
+        fillPackageProgress(voList, entities);
 
         // 批量填充驳回原因
         fillRejectReason(voList);
@@ -313,32 +309,13 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 提交校验状态（读取系统配置的设计模式）
         Integer designMode = getDesignMode();
         vo.setDesignMode(designMode);
-        if (ProcessingOrderRules.applies(order)) {
-            SubmitCheckVO check = new SubmitCheckVO();
-            // 待设计/设计中的进度按本次包计算；归档后实际资料随包展示。
-            boolean submitted = order.getStatus() != null && order.getStatus() >= 2030;
-            List<DesignPackageEntity> scope = submitted ? designPackageMapper.selectList(
-                    new LambdaQueryWrapper<DesignPackageEntity>().eq(DesignPackageEntity::getOrderId, orderId)) : handoffPackages(orderId);
-            String issue = scope.isEmpty() ? "请上传本次生产的打印文件数据包" : null;
-            for (DesignPackageEntity pkg : scope) {
-                issue = processingApplications.completionIssue(order, pkg);
-                if (issue != null) break;
-            }
-            check.setHasPackage(!scope.isEmpty());
-            check.setHasProcessingApplication(issue == null);
-            check.setCanSubmit(!submitted && issue == null && Integer.valueOf(2020).equals(order.getStatus()));
-            check.setBlockReason(submitted ? null : issue);
-            vo.setSubmitCheck(check);
-        } else {
-            vo.setSubmitCheck(buildSubmitCheck(order, designMode));
-        }
-
-        // 订单影像文件（订单阶段上传）
         fillOrderImageFiles(vo, orderId);
-
-        // 设计阶段文件（数据包、模型、报告）
         fillDesignFiles(vo, orderId);
-
+        vo.setMedicalPackageAllowed(qualifications.medicalOrderIds(List.of(order)).contains(orderId));
+        vo.setProductionTypes(vo.getPackageList().stream()
+                .filter(pkg -> pkg.getBatchId() == null || (pkg.getBatchStatus() != null && !"CANCELLED".equals(pkg.getBatchStatus())))
+                .map(DesignPackageVO::getProductionType).filter(Objects::nonNull).distinct().sorted().toList());
+        vo.setSubmitCheck(buildSubmitCheck(order, vo.getPackageList()));
         return vo;
     }
 
@@ -664,57 +641,38 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         }
     }
 
-    /**
-     * 批量填充工单列表的数据包数量（避免 N+1 查询）
-     */
-    private void fillPackageCount(List<DesignWorkorderListVO> voList) {
-        if (voList.isEmpty()) {
-            return;
+    /** 一页工单共享包清单，再按有效路线分别读取医疗打印信息和加工申请进度。 */
+    private void fillPackageProgress(List<DesignWorkorderListVO> voList, List<OrderMainEntity> orders) {
+        if (voList.isEmpty()) return;
+        var ordersById = orders.stream().collect(Collectors.toMap(OrderMainEntity::getId, order -> order));
+        var qualifiedIds = qualifications.medicalOrderIds(orders);
+        var packages = designPackageMapper.selectList(DesignPackageMapper.activePackages()
+                .select(DesignPackageEntity::getId, DesignPackageEntity::getOrderId)
+                .in(DesignPackageEntity::getOrderId, ordersById.keySet()));
+        var types = qualifications.associatedTypes(packages.stream().filter(pkg -> PhysicalDeliveryConstants.needsProduction(
+                ordersById.get(pkg.getOrderId()).getNeedsPhysicalDelivery())).toList());
+        var byOrder = packages.stream().collect(Collectors.groupingBy(DesignPackageEntity::getOrderId));
+        var routes = packages.stream().collect(Collectors.partitioningBy(
+                pkg -> Integer.valueOf(2).equals(types.get(pkg.getId()))));
+        var medicalIds = routes.get(false).stream().map(DesignPackageEntity::getId).toList();
+        var processingIds = routes.get(true).stream().map(DesignPackageEntity::getId).toList();
+        Set<Long> ordersWithPrintInfo = new HashSet<>();
+        if (!medicalIds.isEmpty()) {
+            designProductMapper.selectList(new LambdaQueryWrapper<DesignProductEntity>()
+                            .select(DesignProductEntity::getOrderId).in(DesignProductEntity::getPackageId, medicalIds))
+                    .forEach(product -> ordersWithPrintInfo.add(product.getOrderId()));
         }
-        List<Long> orderIds = voList.stream().map(DesignWorkorderListVO::getId).collect(Collectors.toList());
-        List<DesignPackageEntity> allPackages = designPackageMapper.selectList(
-                new LambdaQueryWrapper<DesignPackageEntity>()
-                        .in(DesignPackageEntity::getOrderId, orderIds)
-                        .eq(DesignPackageEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-        Map<Long, Long> countByOrderId = allPackages.stream()
-                .collect(Collectors.groupingBy(DesignPackageEntity::getOrderId, Collectors.counting()));
-
-        for (DesignWorkorderListVO vo : voList) {
-            Long count = countByOrderId.get(vo.getId());
-            vo.setPackageCount(count != null ? count.intValue() : 0);
-        }
-    }
-
-    /**
-     * 批量填充工单列表的打印信息状态（避免 N+1 查询）
-     * design_product 记录仅在用户主动保存打印信息时创建，因此只需判断记录是否存在
-     *
-     * @param voList 工单列表 VO
-     */
-    private void fillPrintInfoStatus(List<DesignWorkorderListVO> voList) {
-        if (CollUtil.isEmpty(voList)) {
-            return;
-        }
-        List<Long> orderIds = voList.stream().map(DesignWorkorderListVO::getId).collect(Collectors.toList());
-        List<DesignProductEntity> allProducts = designProductMapper.selectList(
-                new LambdaQueryWrapper<DesignProductEntity>()
-                        .select(DesignProductEntity::getOrderId)
-                        .in(DesignProductEntity::getOrderId, orderIds)
-                        .eq(DesignProductEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-
-        Set<Long> orderIdsWithPrintInfo = allProducts.stream()
-                .map(DesignProductEntity::getOrderId)
-                .collect(Collectors.toSet());
-
-        List<Long> processingIds = voList.stream()
-                .filter(vo -> ProcessingOrderRules.applies(vo.getOrderType(), vo.getNeedsPhysicalDelivery()))
-                .map(DesignWorkorderListVO::getId).toList();
-        if (!processingIds.isEmpty()) {
-            orderIdsWithPrintInfo.removeAll(processingIds);
-            orderIdsWithPrintInfo.addAll(processingApplicationMapper.ordersWithItems(processingIds));
-        }
-        for (DesignWorkorderListVO vo : voList) {
-            vo.setHasPrintInfo(orderIdsWithPrintInfo.contains(vo.getId()) ? StatusConstants.YES : StatusConstants.NO);
+        if (!processingIds.isEmpty()) ordersWithPrintInfo.addAll(processingApplicationMapper.ordersWithItemsForPackages(processingIds));
+        for (var vo : voList) {
+            var order = ordersById.get(vo.getId());
+            var orderPackages = byOrder.getOrDefault(vo.getId(), List.of());
+            vo.setPackageCount(orderPackages.size());
+            vo.setMedicalPackageAllowed(qualifiedIds.contains(vo.getId()));
+            boolean physical = PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
+            vo.setHasUnassignedPackage(physical && orderPackages.stream().anyMatch(pkg -> types.get(pkg.getId()) == null));
+            vo.setProductionTypes(orderPackages.stream().filter(pkg -> physical).map(pkg -> types.get(pkg.getId()))
+                    .filter(Objects::nonNull).distinct().sorted().toList());
+            vo.setHasPrintInfo(ordersWithPrintInfo.contains(vo.getId()) ? StatusConstants.YES : StatusConstants.NO);
         }
     }
 
@@ -778,153 +736,73 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                 .collect(Collectors.toList());
     }
 
-    /**
-     * 构建提交校验状态
-     * 依次检查：数据包 → 打印信息 → 指令单 → 图纸 → 可视化模型 → 设计报告 → 图纸确认 → 指令单确认
-     * <p>
-     * 确认可通过两种路径实现：手动调用 confirm 接口（在线），或上传修订版文件（自动确认）。
-     * 后端不区分模式，统一检查 is_confirmed 字段。
-     * </p>
-     *
-     * @param orderId    订单ID
-     * @param designMode 设计模式（前端展示用，后端校验不依赖此值）
-     */
-    private SubmitCheckVO buildSubmitCheck(OrderMainEntity order, Integer designMode) {
-        Long orderId = order.getId();
-        SubmitCheckVO check = new SubmitCheckVO();
+    /** 设计中只检查本次交接的包，交接后展示各包历史进度。 */
+    private static String associationIssue(Integer type) {
+        return type == null ? "请为每个数据包填写医疗打印信息或加工申请单" : "数据包业务关联冲突，请核对关联单据";
+    }
 
-        List<DesignPackageEntity> packages = Integer.valueOf(2020).equals(order.getStatus())
-                && PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())
-                ? handoffPackages(orderId) : designPackageMapper.selectList(
-                new LambdaQueryWrapper<DesignPackageEntity>()
-                        .eq(DesignPackageEntity::getOrderId, orderId)
-                        .eq(DesignPackageEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-        check.setHasPackage(!packages.isEmpty());
-
-        Set<Long> packageIds = packages.stream()
-                .map(DesignPackageEntity::getId)
-                .collect(Collectors.toSet());
-
-        List<DesignInstructionEntity> instructions = Collections.emptyList();
-        List<DesignDrawingEntity> drawings = Collections.emptyList();
-
-        if (!packages.isEmpty()) {
-            // 2. 打印信息：每个数据包都有至少一条 design_product 记录
-            List<DesignProductEntity> products = designProductMapper.selectList(
-                    new LambdaQueryWrapper<DesignProductEntity>()
-                            .in(DesignProductEntity::getPackageId, packageIds)
-                            .eq(DesignProductEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-            Set<Long> pkgsWithProduct = products.stream()
-                    .map(DesignProductEntity::getPackageId)
-                    .collect(Collectors.toSet());
-            check.setHasPrintInfo(pkgsWithProduct.containsAll(packageIds));
-
-            // 3. 指令单：每个数据包都有 design_instruction 记录
-            instructions = designInstructionMapper.selectList(
-                    new LambdaQueryWrapper<DesignInstructionEntity>()
-                            .in(DesignInstructionEntity::getPackageId, packageIds)
-                            .eq(DesignInstructionEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-            Set<Long> pkgsWithInstruction = instructions.stream()
-                    .map(DesignInstructionEntity::getPackageId)
-                    .collect(Collectors.toSet());
-            check.setHasInstruction(pkgsWithInstruction.containsAll(packageIds));
-
-            // 4. 图纸：每个数据包都有 design_drawing 记录
-            drawings = designDrawingMapper.selectList(
-                    new LambdaQueryWrapper<DesignDrawingEntity>()
-                            .in(DesignDrawingEntity::getPackageId, packageIds)
-                            .eq(DesignDrawingEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-            Map<Long, Set<String>> requiredCategories = products.stream()
-                    .collect(Collectors.groupingBy(DesignProductEntity::getPackageId,
-                            Collectors.mapping(DesignProductEntity::getProductCategory, Collectors.toSet())));
-            Map<Long, Set<String>> drawingCategories = drawings.stream()
-                    .collect(Collectors.groupingBy(DesignDrawingEntity::getPackageId,
-                            Collectors.mapping(DesignDrawingEntity::getProductCategory, Collectors.toSet())));
-            check.setHasDrawing(packageIds.stream().allMatch(pkgId -> {
-                Set<String> required = requiredCategories.getOrDefault(pkgId, Collections.emptySet());
-                Set<String> actual = drawingCategories.getOrDefault(pkgId, Collections.emptySet());
-                return !required.isEmpty() && actual.containsAll(required);
-            }));
+    private SubmitCheckVO buildSubmitCheck(OrderMainEntity order, List<DesignPackageVO> displayed) {
+        var check = new SubmitCheckVO();
+        boolean physical = PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
+        boolean designing = FlowStatusEnum.DESIGN_IN_PROGRESS.getValue().equals(order.getStatus());
+        if (!physical) {
+            check.setHasPackage(!displayed.isEmpty());
+            check.setCanSubmit(designing);
+            return check;
+        }
+        var byId = displayed.stream().collect(Collectors.toMap(DesignPackageVO::getId, pkg -> pkg));
+        boolean submitted = order.getStatus() != null && order.getStatus() >= FlowStatusEnum.DESIGN_COMPLETED.getValue();
+        Set<Long> medicalIds = new HashSet<>();
+        List<Long> processingIds = new ArrayList<>();
+        String associationIssue = null;
+        if (submitted) {
+            for (var pkg : displayed) {
+                var type = pkg.getProductionType();
+                if (type == null || type == 3) { associationIssue = associationIssue(type); continue; }
+                if (OrderTypeEnum.NON_MEDICAL_DEVICE.getValue().equals(type)) processingIds.add(pkg.getId());
+                else medicalIds.add(pkg.getId());
+            }
         } else {
-            // 无数据包时，后续所有检查均为 false
-            check.setHasPrintInfo(false);
-            check.setHasInstruction(false);
-            check.setHasDrawing(false);
+            var scope = designing ? handoffPackages(order.getId())
+                    : designPackageMapper.selectList(new LambdaQueryWrapper<DesignPackageEntity>()
+                            .eq(DesignPackageEntity::getOrderId, order.getId()).orderByAsc(DesignPackageEntity::getId));
+            var types = qualifications.associatedTypes(scope);
+            for (var pkg : scope) {
+                var type = types.get(pkg.getId());
+                if (type == null || type == 3) { associationIssue = associationIssue(type); continue; }
+                if (type == 2) processingIds.add(pkg.getId());
+                else medicalIds.add(pkg.getId());
+            }
         }
 
-        // 5. 可视化模型
-        long modelCount = designModelMapper.selectCount(
-                new LambdaQueryWrapper<DesignModelEntity>()
-                        .eq(DesignModelEntity::getOrderId, orderId)
-                        .eq(DesignModelEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-        check.setHasModel(modelCount > 0);
-
-        // 6. 设计报告（objectType = '10.5'）
-        long reportCount = fileService.listByBiz(FileBizTypeEnum.DESIGN_REPORT.getDictCode(), orderId).size();
-        check.setHasReport(reportCount > 0);
-
-        // 7. 修订版文件校验已废弃——提交校验直接检查 isConfirmed（见下方步骤8/9）
-
-        // 8. 图纸确认状态：复用步骤4已查询的 drawings，按 versionSeq 倒序取各包最新版
-        if (!packages.isEmpty()) {
-            Map<String, DesignDrawingEntity> latestDrawingByPkgCategory = new java.util.LinkedHashMap<>();
-            drawings.stream()
-                    .sorted((a, b) -> Integer.compare(b.getVersionSeq(), a.getVersionSeq()))
-                    .forEach(d -> latestDrawingByPkgCategory.putIfAbsent(d.getPackageId() + ":" + d.getProductCategory(), d));
-            List<DesignProductEntity> confirmationProducts = designProductMapper.selectList(
-                    new LambdaQueryWrapper<DesignProductEntity>().in(DesignProductEntity::getPackageId, packageIds)
-                            .eq(DesignProductEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-            boolean allDrawingConfirmed = confirmationProducts.stream().collect(Collectors.groupingBy(DesignProductEntity::getPackageId,
-                    Collectors.mapping(DesignProductEntity::getProductCategory, Collectors.toSet()))).entrySet().stream().allMatch(entry -> {
-                return entry.getValue().stream().allMatch(category -> {
-                    DesignDrawingEntity drawing = latestDrawingByPkgCategory.get(entry.getKey() + ":" + category);
-                    return drawing != null && Objects.equals(StatusConstants.CONFIRMED, drawing.getIsConfirmed());
-                });
-            });
-            check.setHasDrawingConfirmed(allDrawingConfirmed);
-        } else {
-            check.setHasDrawingConfirmed(true);
+        boolean hasPackages = associationIssue != null || !medicalIds.isEmpty() || !processingIds.isEmpty();
+        check.setHasPackage(hasPackages);
+        String issue = hasPackages ? associationIssue : "请先上传打印文件数据包";
+        if (!medicalIds.isEmpty()) {
+            String medicalIssue = checkMedicalDocuments(medicalIds, check);
+            if (issue == null) issue = medicalIssue;
+            check.setHasModel(designModelMapper.selectCount(new LambdaQueryWrapper<DesignModelEntity>()
+                    .eq(DesignModelEntity::getOrderId, order.getId())) > 0);
+            check.setHasReport(!fileService.listByBiz(FileBizTypeEnum.DESIGN_REPORT.getDictCode(), order.getId()).isEmpty());
         }
-
-        // 9. 指令单确认状态：复用步骤3已查询的 instructions，按 versionSeq 倒序取各包最新版
-        if (!packages.isEmpty()) {
-            Map<Long, DesignInstructionEntity> latestInstructionByPkg = new java.util.LinkedHashMap<>();
-            instructions.stream()
-                    .sorted((a, b) -> Integer.compare(b.getVersionSeq(), a.getVersionSeq()))
-                    .forEach(i -> latestInstructionByPkg.putIfAbsent(i.getPackageId(), i));
-            boolean allInstructionConfirmed = packageIds.stream().allMatch(pkgId -> {
-                DesignInstructionEntity inst = latestInstructionByPkg.get(pkgId);
-                return inst != null && Objects.equals(StatusConstants.CONFIRMED, inst.getIsConfirmed());
-            });
-            check.setHasInstructionConfirmed(allInstructionConfirmed);
-        } else {
-            check.setHasInstructionConfirmed(true);
+        if (!processingIds.isEmpty()) {
+            String processingIssue = null;
+            for (var id : processingIds) {
+                var progress = byId.get(id);
+                if (progress == null) {
+                    processingIssue = "打印包已发生变化，请刷新后重试";
+                    break;
+                }
+                if (progress.getProcessingIssue() != null || !Boolean.TRUE.equals(progress.getPrintInfoCompleted())) {
+                    processingIssue = Objects.requireNonNullElse(progress.getProcessingIssue(), "请检查本包的加工申请单");
+                    break;
+                }
+            }
+            check.setHasProcessingApplication(!processingIds.isEmpty() && processingIssue == null);
+            if (issue == null) issue = processingIssue;
         }
-
-        // 计算 canSubmit 和 blockReason（按优先级顺序）
-        if (!check.getHasPackage()) {
-            check.setCanSubmit(false);
-            check.setBlockReason("请先上传打印文件数据包");
-        } else if (!check.getHasPrintInfo()) {
-            check.setCanSubmit(false);
-            check.setBlockReason("请完善数据包的打印信息");
-        } else if (!check.getHasInstruction()) {
-            check.setCanSubmit(false);
-            check.setBlockReason("请生成指令单");
-        } else if (!check.getHasDrawing()) {
-            check.setCanSubmit(false);
-            check.setBlockReason("请生成图纸");
-        } else if (!Boolean.TRUE.equals(check.getHasDrawingConfirmed())) {
-            check.setCanSubmit(false);
-            check.setBlockReason("请确认图纸");
-        } else if (!Boolean.TRUE.equals(check.getHasInstructionConfirmed())) {
-            check.setCanSubmit(false);
-            check.setBlockReason("请确认指令单");
-        } else {
-            check.setCanSubmit(true);
-            check.setBlockReason(null);
-        }
-
+        check.setCanSubmit(issue == null && designing);
+        check.setBlockReason(issue);
         return check;
     }
 
@@ -1019,10 +897,20 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
             if (packages.isEmpty()) {
                 throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请上传本次生产的打印文件数据包");
             }
-            if (ProcessingOrderRules.applies(order)) {
-                for (var pkg : packages) processingApplications.archiveForCompletion(order, pkg);
-            } else {
-                validateMedicalPackages(packages);
+            var types = qualifications.associatedTypes(packages);
+            for (var pkg : packages) {
+                Integer type = types.get(pkg.getId());
+                if (type == null || type == 3) throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, associationIssue(type));
+            }
+            var routes = packages.stream().collect(Collectors.partitioningBy(pkg -> Integer.valueOf(2).equals(types.get(pkg.getId()))));
+            var medicalIds = routes.get(false).stream().map(DesignPackageEntity::getId).collect(Collectors.toSet());
+            if (!medicalIds.isEmpty()) {
+                var medicalCheck = new SubmitCheckVO();
+                String issue = checkMedicalDocuments(medicalIds, medicalCheck);
+                if (issue != null) throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, issue);
+            }
+            for (var pkg : routes.get(true)) {
+                processingApplications.archiveForCompletion(order, pkg);
             }
             issuedScope = packages.stream().map(DesignPackageEntity::getId).toList();
         }
@@ -1087,71 +975,65 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         return packages;
     }
 
-    private void validateMedicalPackages(List<DesignPackageEntity> packages) {
-        Set<Long> packageIds = packages.stream().map(DesignPackageEntity::getId).collect(Collectors.toSet());
+    /** 预检与正式交接校验同一组医疗包、每个产品分类及其最新确认版本。 */
+    private boolean confirmedCurrent(Integer confirmed, Integer stale, LocalDateTime generated, LocalDateTime sourceTime) {
+        return Objects.equals(confirmed, StatusConstants.CONFIRMED) && !Integer.valueOf(1).equals(stale)
+                && (sourceTime == null || generated != null && !sourceTime.isAfter(generated));
+    }
 
-        // 打印信息：每个数据包都有至少一条 design_product 记录
-        List<DesignProductEntity> products = designProductMapper.selectList(
-                new LambdaQueryWrapper<DesignProductEntity>()
-                        .in(DesignProductEntity::getPackageId, packageIds)
-                        .eq(DesignProductEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-        Set<Long> pkgsWithProduct = products.stream().map(DesignProductEntity::getPackageId).collect(Collectors.toSet());
-        if (!pkgsWithProduct.containsAll(packageIds)) {
-            throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请完善数据包的打印信息");
+    private String checkMedicalDocuments(Set<Long> packageIds, SubmitCheckVO check) {
+        Map<Long, LocalDateTime> sourceTimes = new java.util.HashMap<>();
+        List<DesignProductEntity> products = List.of();
+        List<DesignInstructionEntity> instructions = List.of();
+        List<DesignDrawingEntity> drawings = List.of();
+        if (!packageIds.isEmpty()) {
+            designPackageMapper.selectSourceModifications(packageIds).forEach(row -> sourceTimes.put(row.packageId(), row.changedAt()));
+            products = designProductMapper.selectList(new LambdaQueryWrapper<DesignProductEntity>()
+                    .in(DesignProductEntity::getPackageId, packageIds));
+            instructions = designInstructionMapper.selectList(new LambdaQueryWrapper<DesignInstructionEntity>()
+                    .in(DesignInstructionEntity::getPackageId, packageIds)
+                    .orderByDesc(DesignInstructionEntity::getVersionSeq));
+            drawings = designDrawingMapper.selectList(new LambdaQueryWrapper<DesignDrawingEntity>()
+                    .in(DesignDrawingEntity::getPackageId, packageIds)
+                    .orderByDesc(DesignDrawingEntity::getVersionSeq));
         }
-
-        // 指令单：每个数据包都有 design_instruction 记录
-        List<DesignInstructionEntity> instructions = designInstructionMapper.selectList(
-                new LambdaQueryWrapper<DesignInstructionEntity>()
-                        .in(DesignInstructionEntity::getPackageId, packageIds)
-                        .eq(DesignInstructionEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-        Set<Long> pkgsWithInstruction = instructions.stream().map(DesignInstructionEntity::getPackageId).collect(Collectors.toSet());
-        if (!pkgsWithInstruction.containsAll(packageIds)) {
-            throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请生成指令单");
+        var categories = products.stream().collect(Collectors.groupingBy(DesignProductEntity::getPackageId,
+                Collectors.mapping(DesignProductEntity::getProductCategory, Collectors.toSet())));
+        Map<Long, DesignInstructionEntity> latestInstructions = new java.util.HashMap<>();
+        for (var instruction : instructions) {
+            latestInstructions.merge(instruction.getPackageId(), instruction,
+                    (a, b) -> a.getVersionSeq() >= b.getVersionSeq() ? a : b);
         }
-
-        // 图纸：每个数据包都有 design_drawing 记录
-        List<DesignDrawingEntity> drawings = designDrawingMapper.selectList(
-                new LambdaQueryWrapper<DesignDrawingEntity>()
-                        .in(DesignDrawingEntity::getPackageId, packageIds)
-                        .eq(DesignDrawingEntity::getIsDeleted, StatusConstants.NOT_DELETED));
-        Map<Long, Set<String>> requiredCategories = products.stream().collect(Collectors.groupingBy(
-                DesignProductEntity::getPackageId, Collectors.mapping(DesignProductEntity::getProductCategory, Collectors.toSet())));
-        Map<Long, Set<String>> drawingCategories = drawings.stream().collect(Collectors.groupingBy(
-                DesignDrawingEntity::getPackageId, Collectors.mapping(DesignDrawingEntity::getProductCategory, Collectors.toSet())));
-        boolean hasAllDrawings = packageIds.stream().allMatch(pkgId -> {
-            Set<String> required = requiredCategories.getOrDefault(pkgId, Collections.emptySet());
-            return !required.isEmpty() && drawingCategories.getOrDefault(pkgId, Collections.emptySet()).containsAll(required);
-        });
-        if (!hasAllDrawings) {
-            throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请生成图纸");
+        Map<Long, Map<String, DesignDrawingEntity>> latestDrawings = new java.util.HashMap<>();
+        for (var drawing : drawings) {
+            latestDrawings.computeIfAbsent(drawing.getPackageId(), key -> new java.util.HashMap<>())
+                    .merge(drawing.getProductCategory(), drawing, (a, b) -> a.getVersionSeq() >= b.getVersionSeq() ? a : b);
         }
-
-        // 图纸确认状态：按 versionSeq 倒序取各包最新版
-        Map<String, DesignDrawingEntity> latestDrawingByPkg = new java.util.LinkedHashMap<>();
-        drawings.stream()
-                .sorted((a, b) -> Integer.compare(b.getVersionSeq(), a.getVersionSeq()))
-                .forEach(d -> latestDrawingByPkg.putIfAbsent(d.getPackageId() + ":" + d.getProductCategory(), d));
-        boolean allDrawingConfirmed = requiredCategories.entrySet().stream().allMatch(entry -> entry.getValue().stream()
-                .allMatch(category -> {
-                    DesignDrawingEntity drawing = latestDrawingByPkg.get(entry.getKey() + ":" + category);
-                    return drawing != null && Objects.equals(StatusConstants.CONFIRMED, drawing.getIsConfirmed());
-                }));
-        if (!allDrawingConfirmed) {
-            throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请确认图纸");
+        check.setHasPrintInfo(!packageIds.isEmpty() && categories.keySet().containsAll(packageIds));
+        check.setHasInstruction(!packageIds.isEmpty() && latestInstructions.keySet().containsAll(packageIds));
+        check.setHasInstructionConfirmed(packageIds.stream().allMatch(id -> {
+            var latest = latestInstructions.get(id);
+            return latest != null && confirmedCurrent(latest.getIsConfirmed(), latest.getSourceStale(),
+                    latest.getGenerateTime(), sourceTimes.get(id));
+        }));
+        boolean hasDrawings = Boolean.TRUE.equals(check.getHasPrintInfo());
+        boolean drawingsConfirmed = true;
+        for (var entry : categories.entrySet()) {
+            var byCategory = latestDrawings.getOrDefault(entry.getKey(), Collections.emptyMap());
+            for (var category : entry.getValue()) {
+                var latest = byCategory.get(category);
+                if (latest == null) hasDrawings = false;
+                if (latest == null || !confirmedCurrent(latest.getIsConfirmed(), latest.getSourceStale(),
+                        latest.getGenerateTime(), sourceTimes.get(entry.getKey()))) drawingsConfirmed = false;
+            }
         }
-
-        // 指令单确认状态：按 versionSeq 倒序取各包最新版
-        Map<Long, DesignInstructionEntity> latestInstructionByPkg = new java.util.LinkedHashMap<>();
-        instructions.stream()
-                .sorted((a, b) -> Integer.compare(b.getVersionSeq(), a.getVersionSeq()))
-                .forEach(i -> latestInstructionByPkg.putIfAbsent(i.getPackageId(), i));
-        boolean allInstructionConfirmed = packageIds.stream().allMatch(pkgId -> {
-            DesignInstructionEntity inst = latestInstructionByPkg.get(pkgId);
-            return inst != null && Objects.equals(StatusConstants.CONFIRMED, inst.getIsConfirmed());
-        });
-        if (!allInstructionConfirmed) {
-            throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请确认指令单");
-        }
+        check.setHasDrawing(hasDrawings);
+        check.setHasDrawingConfirmed(drawingsConfirmed);
+        if (!check.getHasPrintInfo()) return "请完善数据包的打印信息";
+        if (!check.getHasInstruction()) return "请生成指令单";
+        if (!check.getHasDrawing()) return "请生成图纸";
+        if (!check.getHasDrawingConfirmed()) return "请确认图纸";
+        if (!check.getHasInstructionConfirmed()) return "请确认指令单";
+        return null;
     }
 }

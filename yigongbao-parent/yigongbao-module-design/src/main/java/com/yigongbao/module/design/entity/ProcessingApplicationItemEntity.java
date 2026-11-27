@@ -10,6 +10,15 @@ import lombok.EqualsAndHashCode;
 @TableName("design_processing_application_item")
 @EqualsAndHashCode(callSuper = false)
 public class ProcessingApplicationItemEntity extends BaseEntity {
+    private String groupKey;
+    private String productCategory;
+    private String productCategoryName;
+    private Long productId;
+    private String productName;
+    private Long specId;
+    private String specName;
+    private String colorCode;
+    private String colorName;
     private Long applicationId;
     private Integer sortOrder;
     private Long packageFileId;

@@ -41,11 +41,15 @@ public class DesignWorkorderDetailVO {
     private String rejectReason;
 
     // ==================== 订单类型 ====================
-    /** 订单类型：1=直提，2=草稿提交 */
+    /** 主单订单类型（1 医疗器械，2 非医疗器械）。 */
     private Integer orderType;
+    /** 有效数据包的生产类型集合。 */
+    private List<Integer> productionTypes;
+    /** 提单机构当前是否具备首次办理本地医疗器械业务的资质。 */
+    private Boolean medicalPackageAllowed;
     /** 订单类型名称 */
     private String orderTypeName;
-    /** 是否需要实物交付：0=否，1=是 */
+    /** 交付方式（0 无需实体交付，1 本地实体生产，2 异地打印）。 */
     private Integer needsPhysicalDelivery;
     /** 是否需要实物交付名称 */
     private String needsPhysicalDeliveryName;

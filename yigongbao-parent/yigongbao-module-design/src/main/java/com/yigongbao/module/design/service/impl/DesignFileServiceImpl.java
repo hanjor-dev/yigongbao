@@ -1,7 +1,7 @@
 package com.yigongbao.module.design.service.impl;
 
 import java.util.Objects;
-import com.yigongbao.module.design.helper.ProcessingOrderRules;
+import com.yigongbao.module.design.helper.PackageProductionQualifications;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
@@ -18,6 +18,7 @@ import com.yigongbao.module.basic.file.service.FileDownloadUrlByUrlRequest;
 import com.yigongbao.module.basic.file.vo.FileVO;
 import com.yigongbao.module.design.dto.ArchiveFileInfo;
 import com.yigongbao.module.design.entity.DesignModelEntity;
+import com.yigongbao.module.design.entity.DesignProductEntity;
 import com.yigongbao.module.design.entity.DesignPackageEntity;
 import com.yigongbao.module.design.entity.DesignPackageFileEntity;
 import com.yigongbao.module.design.service.DesignFileService;
@@ -86,22 +87,19 @@ public class DesignFileServiceImpl implements DesignFileService {
     private final FlowFacade flowFacade;
     private final OrderMainMapper orderMainMapper;
     private final ProcessingPackageData processingPackages;
+    private final PackageProductionQualifications qualifications;
 
     // ==================== 数据包 ====================
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public DesignPackageVO uploadPackage(Long orderId, MultipartFile file) {
-        return uploadPackageInternal(orderId, null, file);
+        return uploadPackage(orderId, null, file);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public DesignPackageVO uploadPackage(Long orderId, Long batchId, MultipartFile file) {
-        return uploadPackageInternal(orderId, batchId, file);
-    }
-
-    private DesignPackageVO uploadPackageInternal(Long orderId, Long batchId, MultipartFile file) {
         // 0. 校验文件非空
         if (file.isEmpty()) {
             throw new BusinessException(ErrorCodeEnum.MISSING_PARAMETER, "上传文件不能为空");
@@ -113,6 +111,10 @@ public class DesignFileServiceImpl implements DesignFileService {
         orderMainService.checkNotClassicCase(orderId, "上传设计数据包");
         OrderMainEntity order = batchId == null ? checkDesignPhase(orderId) : checkAdditionalBatch(orderId, batchId);
         checkIsAssignedDesigner(order);
+
+        if (batchId == null && batchService.findUnfinished(orderId) != null) {
+            throw new BusinessException("当前订单有进行中的追加设计批次，请刷新后从追加批次上传");
+        }
 
         // 2. 校验压缩包容器格式（由配置决定允许的格式）
         String fileName = file.getOriginalFilename();
@@ -274,25 +276,27 @@ public class DesignFileServiceImpl implements DesignFileService {
         OrderMainEntity order = batchId == null ? checkDesignPhase(orderId) : checkAdditionalBatch(orderId, batchId);
         checkIsAssignedDesigner(order);
 
+        designQueryHelper.checkOrderReadable(orderId);
+
         // 2. 查询数据包
         DesignPackageEntity packageEntity = packageService.getById(packageId);
         if (packageEntity == null || !packageEntity.getOrderId().equals(orderId)
-                || (batchId != null && !batchId.equals(packageEntity.getBatchId()))) {
+                || !Objects.equals(batchId, packageEntity.getBatchId())) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
         }
 
-        boolean processing = ProcessingOrderRules.applies(order);
-        List<String> storageFiles = new ArrayList<>();
-        if (processing) {
-            if (!Objects.equals(batchId, packageEntity.getBatchId())) {
-                throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
-            }
-            processingPackages.removeDraft(packageId);
+        var activeBatch = batchId == null ? batchService.findUnfinished(orderId) : null;
+        if (activeBatch != null && !Integer.valueOf(2020).equals(activeBatch.getSourceOrderStatus())) {
+            throw new BusinessException("本轮追加设计只能删除当前批次的数据包");
         }
-
-        // 3. 检查是否有关联的打印产品
-        long productCount = productService.countByPackageId(packageId);
-        if (productCount > 0) {
+        List<String> storageFiles = new ArrayList<>();
+        Integer branch = qualifications.associatedType(order, packageEntity);
+        if (Integer.valueOf(3).equals(branch)) throw new BusinessException("数据包业务关联冲突，无法删除");
+        boolean processing = Integer.valueOf(2).equals(branch);
+        if (processing) {
+            processingPackages.removeDraft(orderId, packageId);
+            removeLegacyProducts(orderId, packageId);
+        } else if (productService.countByPackageId(packageId) > 0) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_HAS_PRODUCTS);
         }
 
@@ -324,8 +328,7 @@ public class DesignFileServiceImpl implements DesignFileService {
         // 4. 删除包内文件的独立 OSS 存储（先查出文件ID，再批量删除）
         List<DesignPackageFileEntity> innerFiles = packageFileService.list(
                 new LambdaQueryWrapper<DesignPackageFileEntity>()
-                        .eq(DesignPackageFileEntity::getPackageId, packageId)
-                        .isNotNull(DesignPackageFileEntity::getFileId));
+                        .eq(DesignPackageFileEntity::getPackageId, packageId));
 
         // 4.1 删除包内文件关联的截图（OSS文件 + DB记录）
         if (!innerFiles.isEmpty()) {
@@ -341,7 +344,7 @@ public class DesignFileServiceImpl implements DesignFileService {
 
         // 4.2 删除包内文件本身的 OSS 存储
         for (DesignPackageFileEntity innerFile : innerFiles) {
-            storageFiles.add(innerFile.getFileId());
+            if (innerFile.getFileId() != null) storageFiles.add(innerFile.getFileId());
         }
 
         // 5. 删除包内文件记录
@@ -364,31 +367,41 @@ public class DesignFileServiceImpl implements DesignFileService {
         log.info("删除数据包: packageId={}, orderId={}", packageId, orderId);
     }
 
+    private void removeLegacyProducts(Long orderId, Long packageId) {
+        List<DesignProductEntity> products = productService.list(new LambdaQueryWrapper<DesignProductEntity>()
+                .eq(DesignProductEntity::getPackageId, packageId).last("FOR UPDATE"));
+        if (products.isEmpty()) return;
+        if (products.stream().anyMatch(p -> !orderId.equals(p.getOrderId()) || !packageId.equals(p.getPackageId()))) {
+            throw new BusinessException("历史打印产品归属不符，无法删除数据包");
+        }
+        var ids = products.stream().map(DesignProductEntity::getId).toList();
+        productFileService.removeByProductIds(ids);
+        if (!productService.removeByIds(ids)) throw new BusinessException("历史打印产品已发生变化，请刷新后重试");
+        log.info("随未投产打印包清理历史打印产品: orderId={}, packageId={}, productIds={}", orderId, packageId, ids);
+    }
+
     @Override
     public List<DesignPackageVO> listPackages(Long orderId) {
         designQueryHelper.checkOrderReadable(orderId);
-        return listPackagesInternal(orderId);
+        return listPackagesInternal(orderId, null, false);
     }
 
     @Override
     public List<DesignPackageVO> listPackages(Long orderId, Long batchId) {
         designQueryHelper.checkOrderReadable(orderId);
         if (batchId != null) {
-            checkAdditionalBatch(orderId, batchId);
+            var batch = batchService.getById(batchId);
+            if (batch == null || !orderId.equals(batch.getOrderId())) throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
         }
-        return listPackagesInternal(orderId, batchId);
+        return listPackagesInternal(orderId, batchId, false);
     }
 
     @Override
     public List<DesignPackageVO> listPackagesForOrderDetail(Long orderId) {
-        return listPackagesInternal(orderId);
+        return listPackagesInternal(orderId, null, true);
     }
 
-    private List<DesignPackageVO> listPackagesInternal(Long orderId) {
-        return listPackagesInternal(orderId, null);
-    }
-
-    private List<DesignPackageVO> listPackagesInternal(Long orderId, Long currentBatchId) {
+    private List<DesignPackageVO> listPackagesInternal(Long orderId, Long currentBatchId, boolean orderDetail) {
         // 1. 查询数据包列表
         List<DesignPackageEntity> packages = packageService.list(
                 new LambdaQueryWrapper<DesignPackageEntity>()
@@ -415,45 +428,70 @@ public class DesignFileServiceImpl implements DesignFileService {
                 .collect(Collectors.groupingBy(DesignPackageFileEntity::getPackageId));
 
         // 4. 查询已填写打印信息的文件ID集合
-        boolean processing = ProcessingOrderRules.applies(order);
-        packageIds.forEach(id -> fileMap.putIfAbsent(id, List.of()));
-        var summaries = processing ? processingPackages.summaries(order, fileMap) : Map.<Long, ProcessingPackageData.Summary>of();
-        Set<Long> filledFileIds = processing ? summaries.values().stream().flatMap(s -> s.filledFiles().stream())
-                .collect(Collectors.toSet()) : getFilledFileIds(packageIds);
+        boolean physical = order != null && com.yigongbao.common.constant.PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
+        Map<Long, Integer> types = physical ? qualifications.associatedTypes(packages) : Map.of();
+        var routes = packages.stream().collect(Collectors.partitioningBy(pkg -> Integer.valueOf(2).equals(types.get(pkg.getId()))));
+        var processingPackagesForOrder = packages.stream().filter(pkg -> types.getOrDefault(pkg.getId(), 0) >= 2).toList();
+        boolean includeDocuments = !processingPackagesForOrder.isEmpty() && (orderDetail
+                || ProcessingApplicationServiceImpl.permitted(ProcessingApplicationServiceImpl.VIEW));
+        var summaries = processingPackagesForOrder.isEmpty() ? Map.<Long, ProcessingPackageData.Summary>of()
+                : processingPackages.summaries(order, processingPackagesForOrder, fileMap, includeDocuments);
+        boolean showDraftDocuments = includeDocuments && (!orderDetail || (summaries.values().stream()
+                .anyMatch(summary -> !summary.locked() && summary.document() != null)
+                && ProcessingApplicationServiceImpl.permitted(ProcessingApplicationServiceImpl.VIEW)));
+        var medicalIds = routes.get(false).stream().map(DesignPackageEntity::getId).toList();
+        Map<Long, Long> productCounts = medicalIds.isEmpty() ? Map.of()
+                : productService.list(new LambdaQueryWrapper<DesignProductEntity>()
+                                .select(DesignProductEntity::getPackageId).in(DesignProductEntity::getPackageId, medicalIds))
+                        .stream().collect(Collectors.groupingBy(DesignProductEntity::getPackageId, Collectors.counting()));
+        var batchIds = packages.stream().map(DesignPackageEntity::getBatchId).filter(Objects::nonNull).distinct().toList();
+        Map<Long, DesignPackageBatchEntity> batches = batchIds.isEmpty() ? Map.of() : batchService.listByIds(batchIds)
+                .stream().collect(Collectors.toMap(DesignPackageBatchEntity::getId, batch -> batch));
+        var activeBatch = currentBatchId == null && order != null && Integer.valueOf(2020).equals(order.getStatus())
+                ? batchService.findUnfinished(orderId) : null;
+        boolean pastOriginals = activeBatch != null && !Integer.valueOf(2020).equals(activeBatch.getSourceOrderStatus());
+        Set<Long> filledFileIds = new HashSet<>(productFileService.getFilledPackageFileIds(medicalIds));
+        summaries.values().forEach(summary -> filledFileIds.addAll(summary.filledFiles()));
 
+        var downloadUrls = packageDownloadUrls(packages, allFiles);
         // 5. 构建返回结果
         List<DesignPackageVO> result = packages.stream()
                 .map(pkg -> {
                     DesignPackageVO vo = buildPackageVO(pkg, fileMap.getOrDefault(pkg.getId(), Collections.emptyList()), filledFileIds,
-                            order == null ? null : order.getPublicOrderCode(), processing);
+                            order, pkg.getBatchId() == null ? null : batches.get(pkg.getBatchId()),
+                            productCounts.getOrDefault(pkg.getId(), 0L).intValue(), downloadUrls);
+                    vo.setProductionType(types.get(pkg.getId()));
+                    if (Integer.valueOf(3).equals(vo.getProductionType())) {
+                        setPackageEditable(vo, false);
+                        vo.setPrintInfoCompleted(false);
+                        vo.setProcessingIssue("数据包业务关联冲突");
+                        var summary = summaries.get(pkg.getId());
+                        if (summary != null && summary.locked()) {
+                            vo.setProcessingStatus(summary.status());
+                            vo.setProcessingRevision(summary.revision());
+                            if (includeDocuments) vo.setProcessingApplication(summary.document());
+                        }
+                    }
                     if (currentBatchId != null) {
                         boolean current = currentBatchId.equals(pkg.getBatchId());
                         vo.setIsCurrentBatch(current);
-                        if (current) {
-                            boolean editable = !DesignPackageBatchStatus.COMPLETED.name().equals(vo.getBatchStatus())
-                                    && !DesignPackageBatchStatus.CANCELLED.name().equals(vo.getBatchStatus());
-                            vo.setEditable(editable);
-                            vo.setCanDelete(editable);
-                            vo.setCanEditPrintInfo(editable);
-                            vo.setCanEditDocuments(editable);
-                        } else {
-                            vo.setEditable(false);
-                            vo.setCanDelete(false);
-                            vo.setCanEditPrintInfo(false);
-                            vo.setCanEditDocuments(false);
-                        }
+                        if (!current) setPackageEditable(vo, false);
+                    } else if (pastOriginals && pkg.getBatchId() == null) {
+                        setPackageEditable(vo, false);
                     }
-                    if (processing) {
+                    if (Integer.valueOf(2).equals(types.get(pkg.getId()))) {
                         var summary = summaries.get(pkg.getId());
                         vo.setPrintInfoCount(summary == null ? 0 : summary.count());
-                        vo.setPrintInfoCompleted(summary != null && summary.complete());
+                        vo.setPrintInfoCompleted(summary != null && summary.filled());
                         if (summary != null) {
-                            vo.setProcessingApplication(summary.document());
-                            if (summary.archived()) {
-                                vo.setEditable(false);
-                                vo.setCanEditDocuments(false);
-                                vo.setCanEditPrintInfo(false);
-                                vo.setCanDelete(false);
+                            vo.setProcessingStatus(summary.status());
+                            vo.setProcessingRevision(summary.revision());
+                            vo.setProcessingIssue(summary.issue());
+                            if (includeDocuments && (summary.locked() || showDraftDocuments)) {
+                                vo.setProcessingApplication(summary.document());
+                            }
+                            if (summary.locked()) {
+                                setPackageEditable(vo, false);
                             }
                         }
                     }
@@ -838,15 +876,7 @@ public class DesignFileServiceImpl implements DesignFileService {
      * 获取允许的文件扩展名集合
      */
     private Set<String> getAllowedExtensions() {
-        String config = configService.getConfigValue(SystemConfigKeyEnum.DESIGN_PACKAGE_ALLOWED_EXTENSIONS.getKey());
-        if (StrUtil.isBlank(config)) {
-            config = ".stl,.obj,.ply,.3mf,.gcode,.ctb,.cbddlp";
-        }
-        return Arrays.stream(config.split(","))
-                .map(String::trim)
-                .map(String::toLowerCase)
-                .filter(StrUtil::isNotBlank)
-                .collect(Collectors.toSet());
+        return ProcessingModelFormats.allowedExtensions(configService);
     }
 
     /**
@@ -857,84 +887,74 @@ public class DesignFileServiceImpl implements DesignFileService {
     }
 
     /**
-     * 获取已填写打印信息的文件ID集合
-     */
-    private Set<Long> getFilledFileIds(List<Long> packageIds) {
-        return productFileService.getFilledPackageFileIds(packageIds);
-    }
-
-    /**
      * 构建数据包 VO
      */
     private DesignPackageVO buildPackageVO(DesignPackageEntity entity, List<DesignPackageFileEntity> files) {
         OrderMainEntity order = orderMainService.getById(entity.getOrderId());
-        return buildPackageVO(entity, files, Collections.emptySet(), order == null ? null : order.getPublicOrderCode(), ProcessingOrderRules.applies(order));
+        var batch = entity.getBatchId() == null ? null : batchService.getById(entity.getBatchId());
+        return buildPackageVO(entity, files, Collections.emptySet(), order, batch, 0,
+                packageDownloadUrls(List.of(entity), files));
+    }
+
+    private Map<FileDownloadUrlByUrlRequest, String> packageDownloadUrls(List<DesignPackageEntity> packages,
+                                                                          List<DesignPackageFileEntity> files) {
+        List<FileDownloadUrlByUrlRequest> requests = new ArrayList<>(packages.size() + files.size());
+        packages.forEach(pkg -> requests.add(new FileDownloadUrlByUrlRequest(pkg.getFileUrl(), pkg.getFileName())));
+        files.forEach(file -> requests.add(new FileDownloadUrlByUrlRequest(file.getFileUrl(), file.getFileName())));
+        List<String> urls = fileService.generateDownloadUrls(requests);
+        Map<FileDownloadUrlByUrlRequest, String> result = new HashMap<>();
+        for (int i = 0; i < urls.size(); i++) {
+            result.put(requests.get(i), urls.get(i));
+        }
+        return result;
     }
 
     private DesignPackageVO buildPackageVO(DesignPackageEntity entity, List<DesignPackageFileEntity> files,
-                                           Set<Long> filledFileIds, String publicOrderCode, boolean processing) {
+                                           Set<Long> filledFileIds, OrderMainEntity order,
+                                           DesignPackageBatchEntity batch, int printInfoCount,
+                                           Map<FileDownloadUrlByUrlRequest, String> downloadUrls) {
         DesignPackageVO vo = new DesignPackageVO();
         vo.setId(entity.getId());
         vo.setOrderId(entity.getOrderId());
         vo.setBatchId(entity.getBatchId());
-        if (entity.getBatchId() != null) {
-            DesignPackageBatchEntity batch = batchService.getById(entity.getBatchId());
-            if (batch != null) {
-                vo.setBatchNo(batch.getBatchNo());
-                vo.setBatchStatus(batch.getStatus());
-                boolean editable = DesignPackageBatchStatus.COMPLETED.name().equals(batch.getStatus())
-                        || DesignPackageBatchStatus.CANCELLED.name().equals(batch.getStatus());
-                vo.setEditable(!editable);
-                vo.setCanDelete(!editable);
-                vo.setCanEditPrintInfo(!editable);
-                vo.setCanEditDocuments(!editable);
-            }
+        if (batch != null) {
+            vo.setBatchNo(batch.getBatchNo());
+            vo.setBatchStatus(batch.getStatus());
         }
-        if (vo.getEditable() == null) {
-            OrderMainEntity order = orderMainService.getById(entity.getOrderId());
-            boolean designPhase = order != null && Set.of(1030, 2010, 2020).contains(order.getStatus());
-            vo.setEditable(designPhase);
-            vo.setCanDelete(designPhase);
-            vo.setCanEditPrintInfo(designPhase);
-            vo.setCanEditDocuments(designPhase);
-        }
+        boolean editable = entity.getBatchId() == null
+                ? order != null && order.getStatus() != null && Set.of(1030, 2010, 2020).contains(order.getStatus())
+                : batch != null && (DesignPackageBatchStatus.UPLOADING.name().equals(batch.getStatus())
+                        || DesignPackageBatchStatus.PRINT_INFO_EDITING.name().equals(batch.getStatus()));
+        setPackageEditable(vo, editable);
         vo.setOrderCode(entity.getOrderCode());
-        vo.setPublicOrderCode(publicOrderCode);
+        vo.setPublicOrderCode(order == null ? null : order.getPublicOrderCode());
         vo.setPackageCode(entity.getPackageCode());
         vo.setPackageSeq(entity.getPackageSeq());
         vo.setFileId(entity.getFileId());
         vo.setFileName(entity.getFileName());
         vo.setFileUrl(entity.getFileUrl());
-        vo.setDownloadUrl(fileService.generateDownloadUrl(entity.getFileUrl(), entity.getFileName()));
+        vo.setDownloadUrl(downloadUrls.get(new FileDownloadUrlByUrlRequest(entity.getFileUrl(), entity.getFileName())));
         vo.setFileSize(entity.getFileSize());
         vo.setFileCount(entity.getFileCount());
         vo.setUploadTime(entity.getUploadTime());
-        long printInfoCount = processing ? 0 : productService.countByPackageId(entity.getId());
-        vo.setPrintInfoCount((int) printInfoCount);
+        vo.setPrintInfoCount(printInfoCount);
         vo.setPrintInfoCompleted(printInfoCount > 0);
 
         // 包内文件列表
-        List<FileDownloadUrlByUrlRequest> requests = files.stream()
-                .map(f -> new FileDownloadUrlByUrlRequest(f.getFileUrl(), f.getFileName()))
-                .toList();
-        List<String> packageDownloadUrls = fileService.generateDownloadUrls(requests);
         List<DesignPackageFileVO> fileVOs = new ArrayList<>();
-        for (int i = 0; i < files.size(); i++) {
-            DesignPackageFileEntity f = files.get(i);
-                    DesignPackageFileVO fileVO = new DesignPackageFileVO();
-                    fileVO.setId(f.getId());
-                    fileVO.setPackageId(f.getPackageId());
-                    fileVO.setFileName(f.getFileName());
-                    fileVO.setFileExt(f.getFileExt());
-                    fileVO.setFilePath(f.getFilePath());
-                    fileVO.setFileSize(f.getFileSize());
-                    fileVO.setSortOrder(f.getSortOrder());
-                    fileVO.setHasPrintInfo(filledFileIds.contains(f.getId()));
-                    // 历史数据包的文件仍可查看，但不能被追加打印信息操作选中。
-                    fileVO.setSelectableForPrint(Boolean.TRUE.equals(vo.getCanEditPrintInfo())
-                            && !filledFileIds.contains(f.getId()));
-                    fileVO.setFileUrl(f.getFileUrl());
-            fileVO.setDownloadUrl(i < packageDownloadUrls.size() ? packageDownloadUrls.get(i) : null);
+        for (var file : files) {
+            DesignPackageFileVO fileVO = new DesignPackageFileVO();
+            fileVO.setId(file.getId());
+            fileVO.setPackageId(file.getPackageId());
+            fileVO.setFileName(file.getFileName());
+            fileVO.setFileExt(file.getFileExt());
+            fileVO.setFilePath(file.getFilePath());
+            fileVO.setFileSize(file.getFileSize());
+            fileVO.setSortOrder(file.getSortOrder());
+            fileVO.setHasPrintInfo(filledFileIds.contains(file.getId()));
+            fileVO.setSelectableForPrint(Boolean.TRUE.equals(vo.getCanEditPrintInfo()) && !fileVO.getHasPrintInfo());
+            fileVO.setFileUrl(file.getFileUrl());
+            fileVO.setDownloadUrl(downloadUrls.get(new FileDownloadUrlByUrlRequest(file.getFileUrl(), file.getFileName())));
             fileVOs.add(fileVO);
         }
         vo.setFiles(fileVOs);
@@ -965,6 +985,14 @@ public class DesignFileServiceImpl implements DesignFileService {
             throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED, "追加设计批次已锁定");
         }
         return order;
+    }
+
+    private static void setPackageEditable(DesignPackageVO vo, boolean editable) {
+        vo.setEditable(editable);
+        vo.setCanDelete(editable);
+        vo.setCanEditPrintInfo(editable);
+        vo.setCanEditDocuments(editable);
+        if (!editable && vo.getFiles() != null) vo.getFiles().forEach(file -> file.setSelectableForPrint(false));
     }
 
     /**
