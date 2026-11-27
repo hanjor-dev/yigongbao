@@ -63,6 +63,7 @@ services:
     container_name: yigongbao-app
     environment:
       SPRING_PROFILES_ACTIVE: dev
+      APP_VERSION: ${APP_VERSION:-}
       DB_HOST: mysql
       DB_PORT: 3306
       DB_NAME: ${DB_NAME}
