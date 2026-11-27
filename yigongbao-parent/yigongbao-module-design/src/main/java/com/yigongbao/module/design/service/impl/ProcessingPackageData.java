@@ -109,7 +109,7 @@ public class ProcessingPackageData {
                 try {
                     ProcessingApplicationServiceImpl.requireCurrentHeader(order, app, json, code, province);
                     ProcessingApplicationServiceImpl.validateComplete(code, Objects.equals(order.getIsPostal(), 1),
-                            order.getExpectedDeliveryDate(), order.getPostalAddress(), models, rows);
+                            order.getPostalAddress(), models, rows);
                 } catch (BusinessException ex) {
                     issue = ex.getMessage();
                 }

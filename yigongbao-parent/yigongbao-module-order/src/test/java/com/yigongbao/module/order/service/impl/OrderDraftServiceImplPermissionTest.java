@@ -152,6 +152,26 @@ class OrderDraftServiceImplPermissionTest {
     }
 
     @Test
+    void saveDraft_rejectsDraftAlreadySubmittedWhenEditAcquiresLock() {
+        CreateOrderDraftDTO dto = new CreateOrderDraftDTO();
+        dto.setId(14L);
+        dto.setBusinessType("11.1");
+        OrderDraftEntity draft = new OrderDraftEntity();
+        draft.setOperatorId(1L);
+        draft.setStatus(2);
+        doReturn(draftMapper).when(service).getBaseMapper();
+        when(draftMapper.selectByIdForUpdate(14L)).thenReturn(draft);
+
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            var exception = assertThrows(com.yigongbao.common.exception.BusinessException.class,
+                    () -> service.saveDraft(dto));
+            assertThat(exception.getCode()).isEqualTo(ErrorCodeEnum.ORDER_DRAFT_ALREADY_SUBMITTED.getCode());
+            verify(service, never()).saveOrUpdate(any());
+        }
+    }
+
+    @Test
     void saveDraft_newDraftUsesCurrentUserAndPersistsEditableFields() {
         CreateOrderDraftDTO dto = new CreateOrderDraftDTO();
         dto.setOrderType(1);
@@ -174,10 +194,33 @@ class OrderDraftServiceImplPermissionTest {
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            dto.setProvideUdi(1);
             assertThat(service.saveDraft(dto)).isEqualTo(14L);
+            var saved = org.mockito.ArgumentCaptor.forClass(OrderDraftEntity.class);
+            verify(service).saveOrUpdate(saved.capture());
+            OrderDraftEntity draft = saved.getValue();
+            doReturn(draft).when(service).getById(14L);
+            doReturn(draftMapper).when(service).getBaseMapper();
+            when(draftMapper.selectByIdForUpdate(14L)).thenReturn(draft);
+            assertThat(service.getDraftDetail(14L).getProvideUdi()).isEqualTo(1);
+            dto.setId(14L);
+            dto.setProvideUdi(null);
+            service.saveDraft(dto);
+            assertThat(service.getDraftDetail(14L).getProvideUdi()).isEqualTo(1);
+            dto.setProvideUdi(0);
+            service.saveDraft(dto);
+            assertThat(service.getDraftDetail(14L).getProvideUdi()).isZero();
+            dto.setProvideUdi(1);
+            dto.setOrderType(2);
+            service.saveDraft(dto);
+            assertThat(service.getDraftDetail(14L).getProvideUdi()).isZero();
+            dto.setProvideUdi(null);
+            dto.setOrderType(1);
+            service.saveDraft(dto);
+            assertThat(service.getDraftDetail(14L).getProvideUdi()).isZero();
         }
 
-        verify(validator).validateAndFillMaster(any(), eq(2L), eq(3L),
+        verify(validator, org.mockito.Mockito.times(5)).validateAndFillMaster(any(), eq(2L), eq(3L),
                 isNull(), isNull(), isNull(), isNull(), eq(1L),
                 eq(com.yigongbao.module.order.validator.OrderDataValidator.ValidateMode.DRAFT));
     }

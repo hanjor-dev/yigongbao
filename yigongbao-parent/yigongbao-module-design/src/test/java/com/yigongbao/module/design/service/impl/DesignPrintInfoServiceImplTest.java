@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
 import com.yigongbao.common.constant.DictCodeConstants;
 import com.yigongbao.common.constant.StatusConstants;
 import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.common.enums.OrderTypeEnum;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.flow.enums.FlowStatusEnum;
@@ -127,6 +128,7 @@ class DesignPrintInfoServiceImplTest {
         // 设计中订单
         designInProgressOrder = new OrderMainEntity();
         designInProgressOrder.setId(ORDER_ID);
+        designInProgressOrder.setOrderType(OrderTypeEnum.MEDICAL_DEVICE.getValue());
         designInProgressOrder.setStatus(FlowStatusEnum.DESIGN_IN_PROGRESS.getValue());
         designInProgressOrder.setDesignerId(DESIGNER_ID);
         doAnswer(invocation -> {
@@ -338,8 +340,9 @@ class DesignPrintInfoServiceImplTest {
         }
 
         @Test
-        @DisplayName("保存打印信息成功（整包替换：旧记录删除、新记录插入）")
+        @DisplayName("医疗器械订单未填交付时间也可保存打印信息并整包替换明细")
         void savePrintInfo_shouldDeleteOldAndInsertNew() {
+            assertNull(designInProgressOrder.getExpectedDeliveryDate());
             try (MockedStatic<StpUtil> stpMock = mockStatic(StpUtil.class)) {
                 stpMock.when(StpUtil::getLoginIdAsLong).thenReturn(DESIGNER_ID);
                 when(orderMainService.getById(ORDER_ID)).thenReturn(designInProgressOrder);

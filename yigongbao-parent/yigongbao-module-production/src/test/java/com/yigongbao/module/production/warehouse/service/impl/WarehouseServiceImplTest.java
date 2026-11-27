@@ -1,5 +1,8 @@
 package com.yigongbao.module.production.warehouse.service.impl;
 
+import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.module.order.mapper.OrderMainMapper;
+import com.yigongbao.flow.service.FlowStatusColorResolver;
 import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.enums.ErrorCodeEnum;
@@ -38,12 +41,30 @@ import static org.mockito.Mockito.*;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class WarehouseServiceImplTest {
 
+    @Mock private OrderMainMapper orderMainMapper;
+    @Mock private FlowStatusColorResolver flowStatusColorResolver;
     @Mock private ProductionProductMapper productMapper;
     @Mock private ProductionRecordMapper recordMapper;
     @Mock private IProductionRecordService recordService;
 
     @InjectMocks
     private WarehouseServiceImpl warehouseService;
+
+    @Test
+    void detailResolvesUdiPerCardOnTheSameOrder() {
+        OrderMainEntity order = new OrderMainEntity();
+        order.setProvideUdi(1);
+        var medical = record(10L, FlowStatusEnum.WAREHOUSED, 100L);
+        medical.setOrderType(1);
+        var processing = record(20L, FlowStatusEnum.WAREHOUSED, 100L);
+        processing.setOrderType(2);
+        when(recordMapper.selectById(10L)).thenReturn(medical);
+        when(recordMapper.selectById(20L)).thenReturn(processing);
+        when(orderMainMapper.selectById(100L)).thenReturn(order);
+
+        assertEquals(1, warehouseService.getWarehouseDetail(10L).getProvideUdi());
+        assertEquals(0, warehouseService.getWarehouseDetail(20L).getProvideUdi());
+    }
 
     @Test
     void listWarehouse_normalizesDateEndToNextDayExclusiveBoundary() {

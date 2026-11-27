@@ -22,6 +22,9 @@ public class ProductionRecordVO {
     private Long orderId;
     private String orderCode;
     private String publicOrderCode;
+
+    /** 是否提供 UDI */
+    private Integer provideUdi;
     /** 设计师备注（来自订单） */
     private String designerRemark;
     /** 当前流转卡的生产类型（1=医疗器械，2=非医疗器械）。 */

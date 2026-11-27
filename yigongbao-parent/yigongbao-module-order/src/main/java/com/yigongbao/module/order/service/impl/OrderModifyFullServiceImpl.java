@@ -249,6 +249,12 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             oldParts.add("业务类型=" + getBusinessTypeDisplay(order.getBusinessType()));
             newParts.add("业务类型=" + getBusinessTypeDisplay(dto.getBusinessType()));
         }
+        boolean previouslyProvided = Integer.valueOf(1).equals(order.getProvideUdi());
+        boolean nowProvided = Integer.valueOf(1).equals(dto.getProvideUdi());
+        if (previouslyProvided != nowProvided) {
+            oldParts.add("提供UDI码=" + (previouslyProvided ? "是" : "否"));
+            newParts.add("提供UDI码=" + (nowProvided ? "是" : "否"));
+        }
         if (!Objects.equals(order.getIsPostal(), dto.getIsPostal())) {
             oldParts.add("邮寄=" + (order.getIsPostal() != null && order.getIsPostal() == 1 ? "是" : "否"));
             newParts.add("邮寄=" + (dto.getIsPostal() != null && dto.getIsPostal() == 1 ? "是" : "否"));
@@ -669,6 +675,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             case OrderModifyObjectType.ORDER_INFO:
                 log.info("修改订单基本信息: orderId={}, {} -> {}", order.getId(), change.getOldValue(), change.getNewValue());
                 order.setOrderType(dto.getOrderType());
+                order.setProvideUdi(dto.getProvideUdi());
                 order.setBusinessType(dto.getBusinessType());
                 order.setIsPostal(dto.getIsPostal());
                 order.setEstimatedCost(dto.getEstimatedCost());
@@ -871,6 +878,8 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
 
     private void mergeMissingScalarFields(OrderMainEntity order, OrderModifyFullDTO dto) {
         if (dto.getOrderType() == null) dto.setOrderType(order.getOrderType());
+        dto.setProvideUdi(OrderDataValidator.resolveProvideUdi(
+                dto.getOrderType(), dto.getProvideUdi(), order.getProvideUdi()));
         if (dto.getBusinessType() == null) dto.setBusinessType(order.getBusinessType());
         if (dto.getIsPostal() == null) dto.setIsPostal(order.getIsPostal());
         if (dto.getEstimatedCost() == null) dto.setEstimatedCost(order.getEstimatedCost());

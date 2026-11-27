@@ -319,6 +319,7 @@ public class OrderQueryHelper {
         vo.setDesignerRemark(entity.getDesignerRemark());
         // 订单类型翻译：1=医疗器械，2=非医疗器械
         vo.setOrderType(entity.getOrderType());
+        vo.setProvideUdi(entity.getProvideUdi());
         vo.setOrderTypeName(getOrderTypeName(entity.getOrderType()));
         // 是否需要实体交付翻译
         vo.setNeedsPhysicalDelivery(entity.getNeedsPhysicalDelivery());

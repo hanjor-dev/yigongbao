@@ -21,6 +21,9 @@ public class WarehouseProductVO {
     private String recordNo;
     private String orderNo;
     private String publicOrderCode;
+
+    /** 是否提供 UDI */
+    private Integer provideUdi;
     private String hospitalName;
     private String patientName;
     private LocalDateTime warehouseInTime;

@@ -203,6 +203,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (record.getProcessingApplicationId() != null && detailOrder == null) {
             throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
         }
+        vo.setProvideUdi(record.resolveProvideUdi(detailOrder));
         if (detailOrder != null) {
             vo.setPublicOrderCode(detailOrder.getPublicOrderCode());
             vo.setDesignerRemark(detailOrder.getDesignerRemark());
@@ -394,6 +395,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             fillCurrentProcessName(vo);
             vo.setProducts(productMap.getOrDefault(e.getId(), java.util.Collections.emptyList()));
             OrderMainEntity order = orderMap.get(e.getOrderId());
+            vo.setProvideUdi(e.resolveProvideUdi(order));
             if (order != null) {
                 vo.setPublicOrderCode(order.getPublicOrderCode());
                 vo.setOrderStatus(order.getStatus());

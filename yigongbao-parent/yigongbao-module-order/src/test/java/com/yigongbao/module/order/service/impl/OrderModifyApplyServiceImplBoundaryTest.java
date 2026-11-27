@@ -59,6 +59,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.never;
 import java.util.List;
@@ -274,7 +275,9 @@ class OrderModifyApplyServiceImplBoundaryTest {
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
-            Long applyId = service.submitApply(9L, new OrderModifyFullDTO());
+            OrderModifyFullDTO request = new OrderModifyFullDTO();
+            request.setProvideUdi(0);
+            Long applyId = service.submitApply(9L, request);
             assertThat(applyId).isEqualTo(88L);
         }
 
@@ -284,6 +287,9 @@ class OrderModifyApplyServiceImplBoundaryTest {
         verify(applyMapper).insert(applyCaptor.capture());
         assertThat(applyCaptor.getValue().getApplyPhase())
                 .isEqualTo(com.yigongbao.flow.enums.FlowPhaseEnum.ORDER.getValue());
+        assertThat(JSONUtil.parseObj(applyCaptor.getValue().getModificationContent())
+                .getInt("provideUdi")).isZero();
+        verify(orderMainMapper, never()).updateById(order);
         verify(diffCalculator).calculateDiff(any(OrderDraftEntity.class), any(), any(), any());
         verify(eventPublisher).publishEvent(any());
     }
@@ -545,6 +551,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         }
 
         assertThat(apply.getStatus()).isEqualTo(ApplyStatusEnum.REJECTED.getCode());
+        verifyNoInteractions(modifyFullService);
         assertThat(apply.getAuditRemark()).isEqualTo("资料不完整");
         assertThat(apply.getAuditUserId()).isEqualTo(2L);
         verify(applyMapper).updateById(apply);
@@ -587,6 +594,10 @@ class OrderModifyApplyServiceImplBoundaryTest {
             service.auditApply(10L, dto);
         }
 
+        var approved = ArgumentCaptor.forClass(OrderModifyFullDTO.class);
+        verify(modifyFullService).modifyOrderFull(eq(20L), approved.capture(), eq(true),
+                eq(1L), eq("业务员"), eq(RoleCodeEnum.SALESMAN.getCode()), eq(10L));
+        assertThat(approved.getValue().getProvideUdi()).isNull();
         ArgumentCaptor<LambdaUpdateWrapper<OrderMainEntity>> captor = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
         verify(orderMainMapper).update(any(), captor.capture());
         assertThat(captor.getValue().getSqlSet()).doesNotContain("regionalAuditStatus");

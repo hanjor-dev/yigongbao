@@ -55,6 +55,8 @@ import com.yigongbao.module.system.user.service.UserService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.InOrder;
@@ -163,8 +165,9 @@ class ProductionRecordServiceImplTest {
                 assertThrows(BusinessException.class, () -> recordService.getRecordDetail(99L)).getCode());
     }
 
-    @Test
-    void getRecordDetail_found_returnsVoWithProducts() {
+    @ParameterizedTest
+    @CsvSource({"1,0,0", "1,1,1", "2,1,0", "2,0,0", ",1,0"})
+    void getRecordDetail_found_returnsVoWithProducts(Integer cardType, int orderUdi, int expectedUdi) {
         ProductionRecordEntity record = new ProductionRecordEntity();
         record.setId(1L);
         record.setRecordNo("REC-001");
@@ -174,6 +177,12 @@ class ProductionRecordServiceImplTest {
         ProductionProductEntity product = new ProductionProductEntity();
         product.setId(10L);
         product.setWeight(new BigDecimal("12.35"));
+        product.setUdiCode("PRODUCT-UDI");
+        record.setOrderId(10L);
+        record.setOrderType(cardType);
+        OrderMainEntity order = order(10L, ProductionConstants.ORDER_TYPE_MEDICAL);
+        order.setProvideUdi(orderUdi);
+        when(orderMainMapper.selectById(10L)).thenReturn(order);
         when(recordMapper.selectById(1L)).thenReturn(record);
         when(productMapper.selectList(any())).thenReturn(List.of(product));
 
@@ -186,6 +195,8 @@ class ProductionRecordServiceImplTest {
 
         assertNotNull(vo);
         assertEquals("REC-001", vo.getRecordNo());
+        assertEquals(expectedUdi, vo.getProvideUdi());
+        assertEquals("PRODUCT-UDI", vo.getProducts().get(0).getUdiCode());
         assertEquals(1, vo.getProducts().size());
         assertEquals(new BigDecimal("12.35"), vo.getProducts().get(0).getWeight());
     }
@@ -312,13 +323,18 @@ class ProductionRecordServiceImplTest {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.PRINT_COMPLETED.getValue());
         record.setPrintFinishTime(printFinishTime);
         record.setPostProcessingEndTime(postProcessingEndTime);
+        record.setOrderType(ProductionConstants.ORDER_TYPE_MEDICAL);
+        var processingCard = record(2L, 10L, FlowStatusEnum.PRINT_COMPLETED.getValue());
+        processingCard.setOrderType(ProductionConstants.ORDER_TYPE_NON_MEDICAL);
 
         Page<ProductionRecordEntity> entityPage = new Page<>(1, 10);
-        entityPage.setRecords(List.of(record));
-        entityPage.setTotal(1);
+        entityPage.setRecords(List.of(record, processingCard));
+        entityPage.setTotal(2);
         when(recordMapper.selectPage(any(Page.class), any())).thenReturn(entityPage);
         when(productMapper.selectList(any())).thenReturn(Collections.emptyList());
-        when(orderMainMapper.selectList(any())).thenReturn(List.of(order(10L, ProductionConstants.ORDER_TYPE_MEDICAL)));
+        OrderMainEntity listOrder = order(10L, ProductionConstants.ORDER_TYPE_MEDICAL);
+        listOrder.setProvideUdi(1);
+        when(orderMainMapper.selectList(any())).thenReturn(List.of(listOrder));
 
         ProductionRecordPageDTO dto = new ProductionRecordPageDTO();
         dto.setProcessingCenterId(20L);
@@ -328,6 +344,8 @@ class ProductionRecordServiceImplTest {
 
             IPage<ProductionRecordVO> result = recordService.pageRecords(dto);
 
+            assertEquals(1, result.getRecords().get(0).getProvideUdi());
+            assertEquals(0, result.getRecords().get(1).getProvideUdi());
             assertEquals(printFinishTime, result.getRecords().get(0).getPrintFinishTime());
             assertEquals(printFinishTime, result.getRecords().get(0).getPostProcessingEndTime());
         }

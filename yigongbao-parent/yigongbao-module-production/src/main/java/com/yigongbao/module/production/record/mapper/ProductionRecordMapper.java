@@ -27,6 +27,7 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntity> {
+    String CARD_PROVIDE_UDI = "CASE WHEN r.order_type = 1 AND om.provide_udi = 1 THEN 1 ELSE 0 END AS provideUdi";
 
     @Select("""
             SELECT EXISTS(SELECT 1 FROM design_package p
@@ -119,6 +120,7 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
 
     @Select("<script>" +
             "SELECT r.id AS recordId, r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
+            CARD_PROVIDE_UDI + ", " +
             "r.hospital_name AS hospitalName, r.hospital_dept_name AS hospitalDeptName, " +
             "r.doctor_name AS doctorName, r.patient_name AS patientName, " +
             "r.is_urgent AS isUrgent, r.is_postal AS isPostal, r.expected_delivery_date AS expectedDeliveryDate, " +
@@ -145,7 +147,7 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
             "<if test='dto.warehouseInTimeEnd != null'>AND p.warehouse_in_time &lt; #{dto.warehouseInTimeEnd}</if>" +
             "<if test='dto.warehouseOutTimeStart != null'>AND p.warehouse_out_time &gt;= #{dto.warehouseOutTimeStart}</if>" +
             "<if test='dto.warehouseOutTimeEnd != null'>AND p.warehouse_out_time &lt; #{dto.warehouseOutTimeEnd}</if>" +
-            "GROUP BY r.id, r.record_no, r.order_code, om.public_order_code, r.hospital_name, r.hospital_dept_name, " +
+            "GROUP BY r.id, r.record_no, r.order_code, r.order_type, om.public_order_code, om.provide_udi, r.hospital_name, r.hospital_dept_name, " +
             "r.doctor_name, r.patient_name, r.is_urgent, r.is_postal, r.expected_delivery_date, " +
             "r.processing_center_name, r.design_package_code, r.production_batch_no, r.material_batch_no, r.status " +
             "ORDER BY r.create_time DESC" +
@@ -155,7 +157,8 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
     @Select("<script>" +
             "SELECT p.id AS productId, p.product_no AS productNo, p.product_name AS productName, " +
             "p.spec_name AS specName, p.material_name AS materialName, p.color_name AS colorName, p.status, " +
-            "r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, r.hospital_name AS hospitalName, r.patient_name AS patientName, " +
+            "r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
+            CARD_PROVIDE_UDI + ", r.hospital_name AS hospitalName, r.patient_name AS patientName, " +
             "p.warehouse_in_time AS warehouseInTime, p.warehouse_in_remark AS warehouseInRemark, " +
             "p.warehouse_out_time AS warehouseOutTime, p.warehouse_out_remark AS warehouseOutRemark " +
             "FROM production_product p " +

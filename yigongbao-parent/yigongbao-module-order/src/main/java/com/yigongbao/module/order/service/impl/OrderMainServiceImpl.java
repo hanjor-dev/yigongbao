@@ -211,9 +211,10 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
      */
     @Override
     public void checkNotClassicCase(Long orderId, String operation) {
-        // 查询订单实体
-        OrderMainEntity order = getById(orderId);
+        checkNotClassicCase(getById(orderId), operation);
+    }
 
+    private void checkNotClassicCase(OrderMainEntity order, String operation) {
         // 订单不存在时不做校验（后续业务逻辑会抛出 ORDER_NOT_FOUND）
         if (order == null) {
             return;
@@ -222,13 +223,13 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 检查是否为经典案例（is_classic_case = 1）
         if (StatusConstants.YES == order.getIsClassicCase()) {
             log.warn("经典案例保护拦截: operation={}, orderId={}, orderCode={}",
-                operation, orderId, order.getOrderCode());
+                operation, order.getId(), order.getOrderCode());
             throw new BusinessException(ErrorCodeEnum.CLASSIC_CASE_PROTECTED);
         }
 
         // 校验通过，记录 DEBUG 日志
         log.debug("经典案例校验通过: operation={}, orderId={}, isClassicCase={}",
-            operation, orderId, order.getIsClassicCase());
+            operation, order.getId(), order.getIsClassicCase());
     }
 
     // ==================== 查询操作 ====================
@@ -524,13 +525,18 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
     public void updateOrder(Long id, UpdateOrderDTO dto) {
         // 数据权限校验（含存在性校验）：无权访问时抛 ORDER_NOT_FOUND
         validateDataScope(id);
-        OrderMainEntity entity = getById(id);
+        OrderMainEntity entity = getBaseMapper().selectByIdForUpdate(id);
+        if (entity == null) {
+            throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
+        }
         // 经典案例保护校验
-        checkNotClassicCase(id, "修改");
+        checkNotClassicCase(entity, "修改");
         // 校验 needsPhysicalDelivery 变更规则（不在订单阶段不允许修改，不允许从需要改为不需要）
         validateNeedsPhysicalDeliveryChange(entity, dto);
         // 排除不可变更字段后复制属性
-        BeanUtils.copyProperties(dto, entity, "id", "orderCode", "phase", "status", "createTime", "updateTime", "createBy", "updateBy", "version");
+        entity.setProvideUdi(OrderDataValidator.resolveProvideUdi(
+                entity.getOrderType(), dto.getProvideUdi(), entity.getProvideUdi()));
+        BeanUtils.copyProperties(dto, entity, "provideUdi", "id", "orderCode", "phase", "status", "createTime", "updateTime", "createBy", "updateBy", "version");
         // hospitalId 变更时同步更新地区冗余字段
         if (dto.getHospitalId() != null) {
             Long currentUserId = getCurrentUserId();
@@ -1031,7 +1037,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
 
             // Step 2：构建订单主表，从草稿复制字段，排除不可复用字段
             OrderMainEntity order = new OrderMainEntity();
-            BeanUtils.copyProperties(draft, order, "id", "expiresAt", "status", "createTime", "updateTime");
+            order.setProvideUdi(OrderDataValidator.resolveProvideUdi(draft.getOrderType(), null, draft.getProvideUdi()));
+            BeanUtils.copyProperties(draft, order, "provideUdi", "id", "expiresAt", "status", "createTime", "updateTime");
             order.setOrderCode(orderCode);
             order.setPublicOrderCode(publicOrderCode);
             order.setPhase(FlowPhaseEnum.ORDER.getValue());
@@ -1149,8 +1156,12 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
     public Long createOrder(CreateOrderDTO dto) {
         Long currentUserId = getCurrentUserId();
         // Step 0：如果传入了草稿ID，原子性更新草稿状态（防止并发重复提交）
+        Integer draftProvideUdi = null;
         if (dto.getId() != null) {
             lockDraftForSubmission(dto.getId(), currentUserId);
+            if (dto.getProvideUdi() == null) {
+                draftProvideUdi = orderDraftMapper.selectById(dto.getId()).getProvideUdi();
+            }
         }
 
         // Step 1：生成订单编号
@@ -1163,6 +1174,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // Step 3：构建订单主表
         OrderMainEntity order = new OrderMainEntity();
         BeanUtils.copyProperties(dto, order, "id");
+        order.setProvideUdi(OrderDataValidator.resolveProvideUdi(dto.getOrderType(), dto.getProvideUdi(), draftProvideUdi));
         order.setOrderCode(orderCode);
         order.setPublicOrderCode(publicOrderCode);
         order.setPhase(FlowPhaseEnum.ORDER.getValue());

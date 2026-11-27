@@ -2,6 +2,8 @@ package com.yigongbao.module.production.record.entity;
 
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.yigongbao.common.entity.BaseEntity;
+import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.module.production.constants.ProductionConstants;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import java.math.BigDecimal;
@@ -122,4 +124,10 @@ public class ProductionRecordEntity extends BaseEntity {
     private LocalDateTime flowCardGenerateTime;
     /** 流转卡内容最后更新时间 */
     private LocalDateTime contentUpdateTime;
+
+    /** 订单勾选提供 UDI 时，只有医疗器械流转卡展示该要求。 */
+    public int resolveProvideUdi(OrderMainEntity order) {
+        return ProductionConstants.ORDER_TYPE_MEDICAL.equals(orderType)
+                && order != null && Integer.valueOf(1).equals(order.getProvideUdi()) ? 1 : 0;
+    }
 }

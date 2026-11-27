@@ -152,6 +152,7 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
                 vo.setOrderCode(record.getOrderCode());
                 OrderMainEntity order = orderMap.get(record.getOrderId());
                 vo.setPublicOrderCode(order == null ? null : order.getPublicOrderCode());
+                vo.setProvideUdi(record.resolveProvideUdi(order));
                 vo.setOrderType(record.getOrderType());
                 vo.setDesignPackageCode(record.getDesignPackageCode());
                 vo.setHospitalName(record.getHospitalName());

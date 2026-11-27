@@ -3,6 +3,8 @@ package com.yigongbao.module.order.dto.order;
 import com.yigongbao.module.order.dto.draft.OrderItemDraftItemDTO;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.yigongbao.module.order.dto.ProvideUdiDeserializer;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -34,6 +36,12 @@ public class CreateOrderDTO implements Serializable {
      */
     @NotNull(message = "订单类型不能为空")
     private Integer orderType;
+
+    /** 提供UDI码：0否，1是。非医疗器械固定为0。省略时沿用已有选择，新建默认0。 */
+    @Min(value = 0, message = "提供UDI码只能为0或1")
+    @Max(value = 1, message = "提供UDI码只能为0或1")
+    @JsonDeserialize(using = ProvideUdiDeserializer.class)
+    private Integer provideUdi;
 
     /**
      * 是否需要实体交付：0-不需要，1-需要，2-异地打印（按不需要实体交付流程处理）

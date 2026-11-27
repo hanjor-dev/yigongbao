@@ -51,6 +51,9 @@ public class ProductionProductDetailVO {
     private Long orderId;
     private String orderCode;
     private String publicOrderCode;
+
+    /** 是否提供 UDI */
+    private Integer provideUdi;
     /** 订单类型（1=医疗器械，2=非医疗器械） */
     private Integer orderType;
     private String designPackageCode;

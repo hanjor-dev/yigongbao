@@ -23,8 +23,10 @@ import com.yigongbao.module.order.service.OrderCancelApplyService;
 import com.yigongbao.module.system.config.service.ConfigService;
 import com.yigongbao.module.system.dict.service.DictService;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -71,11 +73,13 @@ class ProcessingApplicationSaveMySqlTest {
     @MockBean DictService dictionaries;
     @MockBean ConfigService config;
 
-    @Test
-    void fileFailureRollsBackFirstSaveAndEachRevisionUsesCurrentOrderDelivery() throws Exception {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "2026-12-05 10:00")
+    void fileFailureRollsBackFirstSaveAndEachRevisionUsesCurrentOrderDelivery(String initialDelivery) throws Exception {
         long id = ThreadLocalRandom.current().nextLong(100000000000L, 999999999999L);
         jdbc.update("INSERT INTO order_main(id,order_code,public_order_code,order_type,business_type,org_id,designer_id,status,needs_physical_delivery,is_postal,expected_delivery_date,postal_address) "
-                + "VALUES (?,?,?,2,'11.2',1,8,2020,1,1,'2026-12-05 10:00:00','订单原地址')", id, "QA-" + id, String.valueOf(id));
+                + "VALUES (?,?,?,2,'11.2',1,8,2020,1,1,?,'订单原地址')", id, "QA-" + id, String.valueOf(id), initialDelivery);
         jdbc.update("INSERT INTO design_package(id,order_id,order_code,package_code,package_seq,file_id) VALUES (?,?,?,?,1,'qa-package')",
                 id, id, "QA-" + id, "PK-" + id);
         jdbc.update("INSERT INTO design_package_file(id,package_id,file_name,file_ext) VALUES (?,?,'part.stl','stl')", id, id);
@@ -131,7 +135,7 @@ class ProcessingApplicationSaveMySqlTest {
 
             var bytes = ArgumentCaptor.forClass(byte[].class);
             verify(files, times(3)).uploadTransactionalBytes(bytes.capture(), anyString(), anyString());
-            assertDelivery(bytes.getAllValues().get(1), "2026-12-05 10:00", "订单原地址");
+            assertDelivery(bytes.getAllValues().get(1), initialDelivery == null ? "" : initialDelivery, "订单原地址");
             assertDelivery(bytes.getAllValues().get(2), "2026-12-06 11:30", "订单新地址");
         }
     }

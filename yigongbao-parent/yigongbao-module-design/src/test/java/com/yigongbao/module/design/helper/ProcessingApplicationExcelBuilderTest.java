@@ -17,13 +17,14 @@ class ProcessingApplicationExcelBuilderTest {
         var header = new Header("P1", "机构", "地区", "提单人", LocalDate.now(), "医院", "010", "产品", "制表", LocalDate.now(), 0);
         String requirements = String.join("\n", IntStream.rangeClosed(1, 20).mapToObj(i -> "加工要求" + i).toList());
         String address = "收货地址".repeat(120);
-        var snapshot = new ProcessingApplicationSnapshot(header, LocalDateTime.now(), requirements, address,
+        var snapshot = new ProcessingApplicationSnapshot(header, null, requirements, address,
                 java.util.List.of(new Item(null, 1L, "a.stl", "WHITE_PLA", "白色PLA", 1, null)));
         var builder = new ProcessingApplicationExcelBuilder(new org.springframework.core.io.FileSystemResource(
                 "../yigongbao-boot/src/main/resources/template/加工申请单.xlsx"));
         try (var wb = new XSSFWorkbook(new ByteArrayInputStream(builder.build(snapshot)))) {
             assertEquals(2, wb.getNumberOfSheets());
             var form = wb.getSheetAt(0);
+            assertEquals("", form.getRow(2).getCell(4).getStringCellValue());
             assertTrue(form.getRow(19).getHeightInPoints() > 32);
             assertTrue(form.getRow(20).getHeightInPoints() > 28);
             var rest = wb.getSheetAt(1);

@@ -179,7 +179,7 @@ public class OrderDraftServiceImpl extends ServiceImpl<OrderDraftMapper, OrderDr
         OrderDraftEntity entity;
         if (dto.getId() != null) {
             // 更新：校验草稿存在且属于当前用户
-            entity = getById(dto.getId());
+            entity = getBaseMapper().selectByIdForUpdate(dto.getId());
             if (entity == null) {
                 log.warn("草稿不存在: draftId={}", dto.getId());
                 throw new BusinessException(ErrorCodeEnum.ORDER_DRAFT_NOT_FOUND);
@@ -221,7 +221,11 @@ public class OrderDraftServiceImpl extends ServiceImpl<OrderDraftMapper, OrderDr
             //   id/items/imageDataFileIds/imageReportFileIds — 独立处理
             //   orgName/hospitalName/doctorName/doctorPhone — 由 OrderDataValidator 从数据库覆盖
             //   operatorName/operatorPhone — 新建时已从当前登录用户填充，更新时不允许前端修改
-            entity.setOrderType(dto.getOrderType());
+            if (dto.getOrderType() != null) {
+                entity.setOrderType(dto.getOrderType());
+            }
+            entity.setProvideUdi(OrderDataValidator.resolveProvideUdi(
+                    entity.getOrderType(), dto.getProvideUdi(), entity.getProvideUdi()));
             entity.setNeedsPhysicalDelivery(dto.getNeedsPhysicalDelivery());
             entity.setBusinessType(dto.getBusinessType());
             entity.setOrgId(dto.getOrgId());
@@ -503,6 +507,7 @@ public class OrderDraftServiceImpl extends ServiceImpl<OrderDraftMapper, OrderDr
      */
     private OrderDraftDetailVO toOrderDraftDetailVO(OrderDraftEntity entity) {
         OrderDraftDetailVO vo = new OrderDraftDetailVO();
+        vo.setProvideUdi(entity.getProvideUdi());
         vo.setId(entity.getId());
         vo.setOperatorId(entity.getOperatorId());
         vo.setOperatorName(entity.getOperatorName());

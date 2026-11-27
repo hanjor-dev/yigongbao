@@ -59,6 +59,40 @@ class OrderModifyFullServiceImplBoundaryTest {
     private OrderModifyFullServiceImpl service;
 
     @Test
+    void changingOnlyProvideUdiPersistsAndLogsTheChange() {
+        var order = new OrderMainEntity();
+        order.setId(7L);
+        order.setPhase(20);
+        order.setVersion(0);
+        order.setOrderType(1);
+        order.setProvideUdi(0);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
+        when(orderMainMapper.updateById(order)).thenReturn(1);
+
+        var request = new OrderModifyFullDTO();
+        request.setProvideUdi(1);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            service.modifyOrderFull(7L, request, true, 1L, "审核人", "ADMIN");
+            assertThat(order.getProvideUdi()).isEqualTo(1);
+            var log = ArgumentCaptor.forClass(OrderModificationLogEntity.class);
+            verify(logMapper).insert(log.capture());
+            assertThat(log.getValue().getNewValue()).contains("提供UDI码=是");
+
+            // 旧申请没有此字段，审批修改其他信息后仍应保留勾选。
+            var oldRequest = new OrderModifyFullDTO();
+            oldRequest.setPatientName("张三");
+            service.modifyOrderFull(7L, oldRequest, true, 1L, "审核人", "ADMIN");
+            assertThat(order.getProvideUdi()).isEqualTo(1);
+
+            var changeType = new OrderModifyFullDTO();
+            changeType.setOrderType(2);
+            service.modifyOrderFull(7L, changeType, true, 1L, "审核人", "ADMIN");
+            assertThat(order.getProvideUdi()).isZero();
+        }
+    }
+
+    @Test
     void routeChangesAreRecheckedAgainstProductionEvidenceWhileOrderIsLocked() {
         var order = new OrderMainEntity();
         order.setId(7L);

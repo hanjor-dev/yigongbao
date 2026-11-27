@@ -34,6 +34,9 @@ public class OrderDraftEntity extends BaseEntity implements Serializable {
      */
     private Integer orderType;
 
+    /** 提供UDI码：0否，1是。非医疗器械固定为0。 */
+    private Integer provideUdi;
+
     /**
      * 是否需要实体交付：0-不需要，1-需要，2-异地打印（按不需要实体交付流程处理）
      * 【业务说明】

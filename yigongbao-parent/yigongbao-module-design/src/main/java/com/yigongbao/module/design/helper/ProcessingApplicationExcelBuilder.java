@@ -104,7 +104,7 @@ public class ProcessingApplicationExcelBuilder {
         cell(first, 10).setCellValue(header.operatorName());
         Row second = sheet.getRow(2);
         cell(second, 1).setCellValue(header.orderDate().toString());
-        cell(second, 4).setCellValue(snapshot.deliveryTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+        cell(second, 4).setCellValue(snapshot.deliveryTime() == null ? "" : snapshot.deliveryTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
         InstructionExcelBuilder.setCellWithWrap(sheet.getWorkbook(), sheet, 2, 7, header.hospitalName());
         var hospitalStyle = cell(second, 7).getCellStyle();
         hospitalStyle.setFont(sheet.getWorkbook().getFontAt(cell(second, 10).getCellStyle().getFontIndex()));

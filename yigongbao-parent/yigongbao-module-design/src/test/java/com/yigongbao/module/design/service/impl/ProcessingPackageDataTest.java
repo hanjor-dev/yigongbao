@@ -82,7 +82,7 @@ class ProcessingPackageDataTest {
         var summaries = data.summaries(order, List.of(pkg(4L), pkg(5L)), Map.of(), false);
 
         assertTrue(summaries.get(4L).issue().contains("表头已变化"));
-        assertEquals("包 ORD-5：请先在订单中填写交付时间", summaries.get(5L).issue());
+        assertEquals("包 ORD-5：请填写加工明细", summaries.get(5L).issue());
         verify(formats).auxiliaryExtensions();
         verify(apps).selectList(any());
         verify(items).selectList(any());

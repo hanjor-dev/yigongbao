@@ -26,6 +26,9 @@ public class DesignWorkorderListVO {
     /** 对外展示的虚拟单号 */
     private String publicOrderCode;
 
+    /** 是否提供 UDI */
+    private Integer provideUdi;
+
     /** 当前状态值 */
     private Integer status;
 

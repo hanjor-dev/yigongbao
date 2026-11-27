@@ -100,6 +100,7 @@ class DesignWorkorderServiceImplTest {
         Configuration configuration = new Configuration();
         MapperBuilderAssistant assistant = new MapperBuilderAssistant(configuration, "");
         TableInfoHelper.initTableInfo(assistant, OrderMainEntity.class);
+        TableInfoHelper.initTableInfo(assistant, DesignPackageEntity.class);
         TableInfoHelper.initTableInfo(assistant, DesignProductEntity.class);
         TableInfoHelper.initTableInfo(assistant, OrderModificationApplyEntity.class);
     }
@@ -232,6 +233,7 @@ class DesignWorkorderServiceImplTest {
 
             // Mock：分页查询返回一条订单
             OrderMainEntity order = buildOrder(10L);
+            order.setProvideUdi(1);
             Page<OrderMainEntity> page = new Page<>(1, 10, 1);
             page.setRecords(List.of(order));
             when(orderMainService.page(any(), any())).thenReturn(page);
@@ -249,6 +251,7 @@ class DesignWorkorderServiceImplTest {
             assertEquals(1, result.getTotal());
             assertEquals(1, result.getRecords().size());
             assertEquals(10L, result.getRecords().get(0).getId());
+            assertEquals(1, result.getRecords().get(0).getProvideUdi());
             assertEquals("设计师备注内容", result.getRecords().get(0).getDesignerRemark());
         }
 
@@ -465,6 +468,7 @@ class DesignWorkorderServiceImplTest {
         @DisplayName("订单存在——返回详情 VO")
         void getWorkorderDetail_success() {
             OrderMainEntity order = buildOrder(10L);
+            order.setProvideUdi(0);
             when(orderMainService.getById(10L)).thenReturn(order);
 
             DesignWorkorderDetailVO vo = service.getWorkorderDetail(10L);
@@ -472,6 +476,7 @@ class DesignWorkorderServiceImplTest {
             assertNotNull(vo);
             assertEquals(10L, vo.getId());
             assertEquals("ORD-10", vo.getOrderCode());
+            assertEquals(0, vo.getProvideUdi());
             assertEquals("设计师备注内容", vo.getDesignerRemark());
         }
 

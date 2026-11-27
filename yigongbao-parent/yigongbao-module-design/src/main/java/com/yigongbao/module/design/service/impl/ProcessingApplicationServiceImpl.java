@@ -104,7 +104,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         var delivery = context.order().getExpectedDeliveryDate();
         var address = context.order().getPostalAddress();
         validateComplete(context.pkg().getPackageCode(), Objects.equals(context.order().getIsPostal(), 1),
-                delivery, address, models, incoming);
+                address, models, incoming);
         var snapshot = new ProcessingApplicationSnapshot(header, delivery, trim(dto.processingRequirements()), address, incoming);
         int revision = app == null ? 0 : app.getRevision();
         boolean unchanged = app != null && header.equals(previous)
@@ -593,7 +593,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         var delivery = archived ? app.getDeliveryTime() : order.getExpectedDeliveryDate();
         var address = archived ? app.getPostalAddress() : order.getPostalAddress();
         if (!archived) validateComplete(pkg.getPackageCode(), Objects.equals(order.getIsPostal(), 1),
-                delivery, address, files(pkg.getId()), items);
+                address, files(pkg.getId()), items);
         return new ProcessingApplicationSnapshot(current, delivery, app.getProcessingRequirements(), address, items);
     }
 
@@ -623,9 +623,8 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         app.setPostalAddress(order.getPostalAddress());
     }
 
-    static void validateComplete(String code, boolean postal, LocalDateTime delivery, String address, List<PackageFile> files, List<Item> items) {
+    static void validateComplete(String code, boolean postal, String address, List<PackageFile> files, List<Item> items) {
         String prefix = "包 " + code + "：";
-        if (delivery == null) throw new BusinessException(prefix + "请先在订单中填写交付时间");
         if (postal && trim(address) == null) throw new BusinessException(prefix + "请先在订单中填写邮寄地址");
         if (items.isEmpty()) throw new BusinessException(prefix + "请填写加工明细");
         Set<Long> modelIds = files.stream().filter(PackageFile::productionModel)

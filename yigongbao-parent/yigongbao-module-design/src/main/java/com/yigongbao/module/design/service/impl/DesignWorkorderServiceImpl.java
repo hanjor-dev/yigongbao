@@ -250,6 +250,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         vo.setId(order.getId());
         vo.setOrderCode(order.getOrderCode());
         vo.setPublicOrderCode(order.getPublicOrderCode());
+        vo.setProvideUdi(order.getProvideUdi());
         vo.setStatus(order.getStatus());
         vo.setStatusName(designQueryHelper.getStatusName(order.getStatus()));
         vo.setStatusColor(flowStatusColorResolver.getColor(order.getStatus()));
@@ -587,6 +588,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         vo.setIsUrgent(entity.getIsUrgent());
         vo.setOrderCode(entity.getOrderCode());
         vo.setPublicOrderCode(entity.getPublicOrderCode());
+        vo.setProvideUdi(entity.getProvideUdi());
         vo.setStatus(entity.getStatus());
         vo.setStatusName(designQueryHelper.getStatusName(entity.getStatus()));
         vo.setStatusColor(flowStatusColorResolver.getColor(entity.getStatus()));

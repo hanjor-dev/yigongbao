@@ -42,6 +42,9 @@ public class OrderDetailVO implements Serializable {
      */
     private Integer orderType;
 
+    /** 提供UDI码：0否，1是。非医疗器械固定为0。 */
+    private Integer provideUdi;
+
     /**
      * 订单类型名称（补充显示）
      */

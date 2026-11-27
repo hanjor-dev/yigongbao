@@ -2,6 +2,7 @@ package com.yigongbao.module.production.listener;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.yigongbao.module.design.helper.PackageProductionQualifications;
 import com.yigongbao.module.system.org.mapper.OrgMapper;
@@ -16,6 +17,8 @@ import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
+import com.yigongbao.module.production.warehouse.dto.ListWarehouseDTO;
+import com.yigongbao.module.production.warehouse.dto.ListWarehouseProductDTO;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -53,6 +56,7 @@ class ProcessingApplicationCardMySqlTest {
     @Autowired private OrderMainMapper orders;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private DesignPackageMapper packages;
+    @Autowired private ProductionRecordMapper records;
     @Autowired private OrgMapper organizations;
     @Autowired private PlatformTransactionManager transactions;
     private long id;
@@ -123,6 +127,33 @@ class ProcessingApplicationCardMySqlTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void warehousePagesResolveUdiForEachPackageOfAMedicalOrder(int orderUdi) {
+        jdbc.update("UPDATE order_main SET order_type=1, provide_udi=? WHERE id=?", orderUdi, id);
+        insertMedical(id);
+        insertApplication(id + 1, 2);
+        listener.onDesignCompleted(new DesignCompletedEvent(this, id, List.of(id, id + 1)));
+
+        String medicalCard = jdbc.queryForObject("SELECT record_no FROM production_record WHERE order_id=? AND design_package_id=?",
+                String.class, id, id);
+        var cardQuery = new ListWarehouseDTO();
+        cardQuery.setKeyword("IT-" + id);
+        var cards = records.listWarehouse(new Page<>(1, 10), cardQuery).getRecords();
+        assertEquals(2, cards.size());
+        for (var card : cards) {
+            assertEquals(medicalCard.equals(card.getRecordNo()) ? orderUdi : 0, card.getProvideUdi());
+        }
+
+        var productQuery = new ListWarehouseProductDTO();
+        productQuery.setKeyword("IT-" + id);
+        var products = records.listWarehouseProducts(new Page<>(1, 10), productQuery).getRecords();
+        assertEquals(3, products.size());
+        for (var product : products) {
+            assertEquals(medicalCard.equals(product.getRecordNo()) ? orderUdi : 0, product.getProvideUdi());
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(ints = {1, 2})
     void mixedHandoffReplayKeepsTheSameCardsPiecesAndPerCardProcesses(int parentType) {
         jdbc.update("UPDATE order_main SET order_type=? WHERE id=?", parentType, id);
@@ -144,6 +175,7 @@ class ProcessingApplicationCardMySqlTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void concurrentFirstDocumentsRespectCommitAndRollback(boolean rollBackMedical) throws Exception {
+        jdbc.update("UPDATE order_main SET order_type=1 WHERE id=?", id);
         jdbc.update("INSERT INTO design_package(id,order_id,order_code,package_code,package_seq,file_id) VALUES (?,?,?,?,1,'archive')",
                 id, id, "IT-" + id, "PK-" + id);
         var pkg = packages.selectById(id);

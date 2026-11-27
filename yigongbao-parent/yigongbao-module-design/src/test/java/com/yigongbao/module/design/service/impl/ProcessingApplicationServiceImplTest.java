@@ -4,7 +4,6 @@ import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.module.design.entity.DesignPackageFileEntity;
 import com.yigongbao.module.design.vo.ProcessingApplicationVO.*;
 import com.yigongbao.module.system.config.service.ConfigService;
-import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,7 +43,7 @@ class ProcessingApplicationServiceImplTest {
     @Test void checksWholeCardQuantityAndPostalAddress() {
         assertThrows(BusinessException.class, () -> validate(List.of(line(10L, 99), line(11L, 1))));
         assertThrows(BusinessException.class, () -> ProcessingApplicationServiceImpl.validateComplete(
-                "P01", true, LocalDateTime.now(), " ", files, List.of(line(10L, 2), line(11L, 1))));
+                "P01", true, " ", files, List.of(line(10L, 2), line(11L, 1))));
     }
     @Test void catalogRowsUseServerNamesAndValidateProductSpecAndMaterial() {
         var products = mock(com.yigongbao.module.basic.product.service.ProductService.class);
@@ -66,7 +65,7 @@ class ProcessingApplicationServiceImplTest {
         assertEquals("导板模型", item.productName());
         assertEquals("标准型", item.specName());
         assertEquals("白色PLA", item.combinedMaterialName());
-        assertDoesNotThrow(() -> ProcessingApplicationServiceImpl.validateComplete("P01", false, LocalDateTime.now(),
+        assertDoesNotThrow(() -> ProcessingApplicationServiceImpl.validateComplete("P01", false,
                 null, List.of(files.getFirst()), List.of(item, item)));
         assertThrows(BusinessException.class, () -> ProcessingApplicationServiceImpl.catalogItem(
                 selection(99L, "PROCESS_WHITE"), files.getFirst(), "PROCESS_PLA", null, catalog));
@@ -97,6 +96,6 @@ class ProcessingApplicationServiceImplTest {
     }
 
     private void validate(List<Item> items) {
-        ProcessingApplicationServiceImpl.validateComplete("P01", false, LocalDateTime.now(), null, files, items);
+        ProcessingApplicationServiceImpl.validateComplete("P01", false, null, files, items);
     }
 }

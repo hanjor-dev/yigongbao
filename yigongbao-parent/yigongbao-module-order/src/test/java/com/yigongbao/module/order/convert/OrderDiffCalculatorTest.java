@@ -77,6 +77,24 @@ class OrderDiffCalculatorTest {
      * 场景：从"不需要"改为"需要"
      */
     @Test
+    void partialUdiRequestPreviewsOnlyTheEffectiveChange() {
+        OrderDraftEntity current = createBaseOrderDraft();
+        current.setProvideUdi(1);
+        OrderModifyFullDTO request = new OrderModifyFullDTO();
+        request.setProvideUdi(0);
+        var diff = diffCalculator.calculateDiff(current, List.of(), List.of(), request);
+        assertEquals(1, diff.getInfoFields().size());
+        assertFieldDiff(diff.getInfoFields(), "provideUdi", "提供UDI码", "是", "否");
+        request.setProvideUdi(null);
+        assertTrue(diffCalculator.calculateDiff(current, List.of(), List.of(), request)
+                .getInfoFields().isEmpty());
+        request.setOrderType(2);
+        assertFieldDiff(diffCalculator.calculateDiff(current, List.of(), List.of(), request)
+                .getInfoFields(), "provideUdi", "提供UDI码", "是", "否");
+        assertNull(request.getProvideUdi());
+    }
+
+    @Test
     void testNeedsPhysicalDeliveryDiff_FromNoToYes() {
         // Arrange
         OrderDraftEntity current = createBaseOrderDraft();

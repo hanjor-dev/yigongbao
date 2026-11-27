@@ -905,6 +905,7 @@ CREATE TABLE order_draft (
 
     -- ==================== 订单类型（固定不变） ====================
     order_type      TINYINT         NOT NULL COMMENT '订单类型：1-医疗器械，2-非医疗器械',
+    provide_udi TINYINT NOT NULL DEFAULT 0 COMMENT '提供UDI码（0否，1是）',
 
     -- ==================== 是否需要实体交付 ====================
     -- needsPhysicalDelivery = 1：走完整生产流程（打印→后处理→质检→仓储）
@@ -1049,6 +1050,7 @@ CREATE TABLE order_main (
 
     -- ==================== 订单类型 ====================
     order_type      TINYINT         NOT NULL COMMENT '订单类型：1-医疗器械，2-非医疗器械',
+    provide_udi TINYINT NOT NULL DEFAULT 0 COMMENT '提供UDI码（0否，1是）',
 
     -- ==================== 是否需要实体交付 ====================
     -- needsPhysicalDelivery = 1：走完整生产流程（打印→后处理→质检→仓储）
