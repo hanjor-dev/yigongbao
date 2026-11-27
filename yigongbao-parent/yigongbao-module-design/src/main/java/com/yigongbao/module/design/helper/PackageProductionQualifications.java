@@ -27,7 +27,7 @@ public class PackageProductionQualifications {
     private final DesignPackageMapper packages;
 
     public Set<Long> medicalOrderIds(Collection<OrderMainEntity> orders) {
-        var local = orders.stream().filter(order -> order.getOrgId() != null
+        var local = orders.stream().filter(order -> MEDICAL.equals(order.getOrderType()) && order.getOrgId() != null
                 && PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())).toList();
         var orgIds = local.stream().map(OrderMainEntity::getOrgId).collect(Collectors.toSet());
         if (orgIds.isEmpty()) return Set.of();
@@ -54,16 +54,18 @@ public class PackageProductionQualifications {
             if (branch == 2) throw new BusinessException("仅本地实体交付可填写加工申请单");
             return;
         }
+        boolean medicalOrder = MEDICAL.equals(order.getOrderType());
+        if (branch == 1 && !medicalOrder) throw new BusinessException("仅医疗器械订单可办理医疗器械生产资料");
         Integer existing = associatedType(order, pkg);
         if (existing != null) {
             if (existing != branch) throw new BusinessException(existing == 3 ? "数据包业务关联冲突" : "数据包已办理另一类生产资料");
             return;
         }
-        if (order.getOrgId() != null && !medicalOrganizations(List.of(order.getOrgId()), true).isEmpty()) return;
+        if (medicalOrder && order.getOrgId() != null && !medicalOrganizations(List.of(order.getOrgId()), true).isEmpty()) return;
         if (branch == 1) throw new BusinessException(ErrorCodeEnum.ORG_QUALIFICATION_LIMIT.getCode(), "提单机构不具备医疗器械资质");
         var scope = packages.selectList(DesignPackageMapper.activePackages().select(DesignPackageEntity::getId).eq(DesignPackageEntity::getOrderId, order.getId()));
         if (associatedTypes(scope).values().stream().anyMatch(type -> type == 1 || type == 3)) {
-            throw new BusinessException(ErrorCodeEnum.ORG_QUALIFICATION_LIMIT.getCode(), "提单机构不具备混合办理资质");
+            throw new BusinessException(ErrorCodeEnum.ORG_QUALIFICATION_LIMIT.getCode(), "混合办理须为医疗器械订单且提单机构具备医疗器械资质");
         }
     }
 

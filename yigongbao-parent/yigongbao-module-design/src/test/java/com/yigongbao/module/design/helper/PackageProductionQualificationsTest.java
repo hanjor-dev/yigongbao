@@ -32,10 +32,14 @@ class PackageProductionQualificationsTest {
             var medicalOrg = order(100L, 41L);
             var nonMedicalOrg = order(101L, 42L);
             var unknownOrg = order(102L, null);
+            var nonMedicalOrder = order(107L, 41L);
+            medicalOrg.setOrderType(1);
+            nonMedicalOrg.setOrderType(1);
             var remote = order(106L, 41L);
+            remote.setOrderType(1);
             remote.setNeedsPhysicalDelivery(2);
             assertEquals(Set.of(100L), rules.medicalOrderIds(List.of(medicalOrg, nonMedicalOrg, unknownOrg,
-                    order(103L, 43L), order(104L, 44L), order(105L, 45L), remote)));
+                    order(103L, 43L), order(104L, 44L), order(105L, 45L), remote, nonMedicalOrder)));
             var pkg = new com.yigongbao.module.design.entity.DesignPackageEntity();
             pkg.setId(4L);
             pkg.setOrderId(102L);
@@ -46,6 +50,15 @@ class PackageProductionQualificationsTest {
             sql.execute("INSERT INTO design_package_batch VALUES(7,102,'CANCELLED',0),(8,102,'COMPLETED',1)");
             sql.execute("INSERT INTO design_package VALUES(1,102,7,0),(2,102,8,0),(3,102,NULL,1),(4,102,NULL,0),(5,199,NULL,0)");
             sql.execute("INSERT INTO design_product VALUES(1,102,0),(2,102,0),(3,102,0),(5,199,0)");
+            sql.execute("INSERT INTO design_package VALUES(7,107,NULL,0)");
+            var nonMedicalPkg = new com.yigongbao.module.design.entity.DesignPackageEntity();
+            nonMedicalPkg.setId(7L);
+            nonMedicalPkg.setOrderId(107L);
+            assertThrows(BusinessException.class, () -> rules.requireBranchAllowed(nonMedicalOrder, nonMedicalPkg, 1));
+            assertDoesNotThrow(() -> rules.requireBranchAllowed(nonMedicalOrder, nonMedicalPkg, 2));
+            sql.execute("INSERT INTO design_product VALUES(7,107,0)");
+            session.clearCache();
+            assertThrows(BusinessException.class, () -> rules.requireBranchAllowed(nonMedicalOrder, nonMedicalPkg, 1));
             assertThrows(BusinessException.class, () -> rules.requireBranchAllowed(unknownOrg, pkg, 1));
             assertDoesNotThrow(() -> rules.requireBranchAllowed(unknownOrg, pkg, 2));
             unknownOrg.setOrderType(1);

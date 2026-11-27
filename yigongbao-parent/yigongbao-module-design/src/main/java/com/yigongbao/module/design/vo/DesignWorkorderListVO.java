@@ -49,7 +49,7 @@ public class DesignWorkorderListVO {
 
     private Boolean hasUnassignedPackage;
 
-    /** 提单机构当前是否具备首次办理本地医疗器械业务的资质。 */
+    /** 当前订单类型与提单机构资质是否允许首次办理本地医疗器械资料。 */
     private Boolean medicalPackageAllowed;
 
     /** 订单类型名称 */
