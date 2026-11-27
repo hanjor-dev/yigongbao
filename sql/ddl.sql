@@ -1341,6 +1341,28 @@ CREATE TABLE order_designer_assignment_log (
     KEY idx_assign_time (assign_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设计师分配记录表';
 
+-- 追加设计批次。历史库的对应增量见 2026-10-10-design-append-batch.sql。
+DROP TABLE IF EXISTS design_package_batch;
+CREATE TABLE design_package_batch (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    order_id BIGINT NOT NULL COMMENT '订单ID',
+    batch_no VARCHAR(64) NOT NULL COMMENT '追加设计批次编号',
+    batch_type VARCHAR(32) NOT NULL DEFAULT 'ADDITIONAL' COMMENT '批次类型：NORMAL=正常设计，ADDITIONAL=追加设计',
+    status VARCHAR(32) NOT NULL DEFAULT 'UPLOADING' COMMENT '批次状态：UPLOADING/PRINT_INFO_EDITING/COMPLETED/CANCELLED',
+    source_order_status INT NULL COMMENT '创建批次时订单状态',
+    created_by BIGINT NULL COMMENT '创建人ID',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    completed_time DATETIME NULL COMMENT '完成时间',
+    version INT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+    create_by BIGINT NULL COMMENT '创建人ID（通用审计字段）',
+    update_by BIGINT NULL COMMENT '更新人ID（通用审计字段）',
+    is_deleted TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除（0=否，1=是）',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_design_package_batch_no (batch_no),
+    KEY idx_design_package_batch_order_status (order_id, status, is_deleted),
+    KEY idx_design_package_batch_create_time (create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设计数据包追加批次';
 
 -- ============================================================
 -- 打印文件数据包表（design_package）
@@ -1350,6 +1372,7 @@ DROP TABLE IF EXISTS design_package;
 CREATE TABLE design_package (
     id              BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键ID',
     order_id        BIGINT          NOT NULL COMMENT '订单ID',
+    batch_id        BIGINT          NULL COMMENT '追加设计批次ID',
     order_code      VARCHAR(50)     NOT NULL COMMENT '订单编号（冗余）',
     package_code    VARCHAR(50)     NOT NULL COMMENT '数据包编号（规则：订单编号-序号）',
     package_seq     INT             NOT NULL COMMENT '序号（订单内递增）',
@@ -1371,7 +1394,8 @@ CREATE TABLE design_package (
     is_deleted      TINYINT         DEFAULT 0 COMMENT '是否删除（0=否，1=是）',
 
     PRIMARY KEY (id),
-    KEY idx_design_package_order_id (order_id)
+    KEY idx_design_package_order_id (order_id),
+    KEY idx_design_package_batch_id (batch_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='打印文件数据包表';
 CREATE UNIQUE INDEX uk_design_package_code ON design_package ((CASE WHEN is_deleted = 0 THEN package_code ELSE NULL END));
 -- 防止并发上传时 package_seq 重复（order_id + package_seq 在未删除记录中唯一）
@@ -1511,6 +1535,7 @@ CREATE TABLE design_instruction (
     generate_time       DATETIME        DEFAULT NULL COMMENT '生成时间',
     revised_upload_time DATETIME        DEFAULT NULL COMMENT '修订版上传时间',
     is_confirmed        TINYINT         DEFAULT 0 COMMENT '指令单是否已确认（0=未确认，1=已确认；在线模式下生成/重新生成时重置为0，手动确认后置1；离线模式下上传修订版时自动置1）',
+    source_stale        TINYINT         NOT NULL DEFAULT 0 COMMENT '生成文件后源资料是否已变化',
     confirm_time        DATETIME        DEFAULT NULL COMMENT '确认时间',
     issuer_id           BIGINT          DEFAULT NULL COMMENT '指令人ID',
     issuer_name         VARCHAR(64)     DEFAULT NULL COMMENT '指令人姓名（冗余）',
@@ -1563,6 +1588,7 @@ CREATE TABLE design_drawing (
     auditor_name        VARCHAR(64)     DEFAULT NULL COMMENT '审核人姓名（冗余）',
     audit_date          DATE            DEFAULT NULL COMMENT '审核日期',
     is_confirmed        TINYINT         DEFAULT 0 COMMENT '图纸是否已确认（0=未确认，1=已确认；在线模式下生成/重新生成时重置为0，手动确认后置1；离线模式下上传修订版时自动置1）',
+    source_stale        TINYINT         NOT NULL DEFAULT 0 COMMENT '生成文件后源资料是否已变化',
     confirm_time        DATETIME        DEFAULT NULL COMMENT '确认时间',
 
     -- 公共字段
@@ -1786,6 +1812,15 @@ CREATE TABLE design_processing_application_item (
     material_name VARCHAR(64),
     quantity INT NULL,
     remark VARCHAR(500),
+    group_key VARCHAR(64) NULL,
+    product_category VARCHAR(32) NULL,
+    product_category_name VARCHAR(64) NULL,
+    product_id BIGINT NULL,
+    product_name VARCHAR(128) NULL,
+    spec_id BIGINT NULL,
+    spec_name VARCHAR(128) NULL,
+    color_code VARCHAR(20) NULL,
+    color_name VARCHAR(64) NULL,
     create_by BIGINT NULL,
     update_by BIGINT NULL,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1803,6 +1838,9 @@ CREATE TABLE design_processing_application_document (
     file_id VARCHAR(32) NOT NULL,
     template_version VARCHAR(32) NOT NULL,
     generated_at DATETIME NOT NULL,
+    confirmed_at DATETIME NULL COMMENT '设计师确认此文件版本的时间',
+    source VARCHAR(16) NOT NULL DEFAULT 'GENERATED',
+    operator_name VARCHAR(100) NULL,
     create_by BIGINT NULL,
     update_by BIGINT NULL,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1816,6 +1854,7 @@ CREATE TABLE production_record (
     id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
     record_no VARCHAR(50) NOT NULL COMMENT '流转卡编号',
     order_id BIGINT NOT NULL COMMENT '订单ID',
+    batch_id BIGINT NULL COMMENT '追加设计批次ID',
     order_code VARCHAR(50) COMMENT '订单编号（冗余）',
     order_type TINYINT NOT NULL COMMENT '订单类型（1=医疗器械，2=非医疗器械）',
     design_package_id BIGINT NOT NULL COMMENT '设计数据包ID',
@@ -1875,6 +1914,7 @@ CREATE TABLE production_record (
     processing_application_id BIGINT NULL,
     UNIQUE KEY uk_production_processing_application (processing_application_id),
     KEY idx_order_id (order_id),
+    KEY idx_production_record_batch_id (batch_id),
     KEY idx_design_package_id (design_package_id),
     KEY idx_status (status),
     KEY idx_print_device_status (print_device_id, status, is_deleted),

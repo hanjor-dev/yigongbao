@@ -32,7 +32,7 @@ class DegradedOrderBackupContractTest {
 
     @Test
     void productionMigrationIncludesRepeatableDegradedBackupSchemaWithoutInventingHistoricalHashes() throws Exception {
-        String sql = Files.readString(Path.of("../sql/migration/2026-10-27-backup-production-migration.sql"));
+        String sql = Files.readString(Path.of("../../update_deploy_sql/01_2026-10-27-backup-production-migration.sql"));
 
         assertThat(sql).contains(
                 "来源脚本：2026-11-10-10-degraded-order-backup.sql",

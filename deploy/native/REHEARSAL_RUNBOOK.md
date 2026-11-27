@@ -107,13 +107,13 @@ MYSQL_PWD="$db_pass" mysql --protocol=TCP -h 127.0.0.1 -u yigongbao_native \
 本次初始化按以下顺序完成。69 张表和 3,435 条主订单是**快照刚导入时**的核验基线。
 
 1. 导入 `backup-20261116.sql` 到 `yigongbao_restore_20261116`。
-2. 执行 [备份模块一体化迁移](../../yigongbao-parent/sql/migration/2026-10-27-backup-production-migration.sql)，创建备份与恢复相关结构，并执行历史数据回填和权限配置。该文件已合并相关子脚本，不再逐个执行这些子脚本。
-3. 执行 [设计模型备注迁移](../../yigongbao-parent/sql/migration/migration-20261117-add-design-model-remark.sql)，为 `order_main` 加上 `visual_model_remark`。
+2. 执行 [备份模块一体化迁移](../../update_deploy_sql/01_2026-10-27-backup-production-migration.sql)，创建备份与恢复相关结构，并执行历史数据回填和权限配置。该文件已合并相关子脚本，不再逐个执行这些子脚本。
+3. 执行 [设计模型备注迁移](../../update_deploy_sql/02_migration-20261117-add-design-model-remark.sql)，为 `order_main` 加上 `visual_model_remark`。
 
 先从后端仓库根目录上传两份迁移：
 
 ```powershell
-scp yigongbao-parent/sql/migration/2026-10-27-backup-production-migration.sql yigongbao-parent/sql/migration/migration-20261117-add-design-model-remark.sql ubuntu@150.158.82.46:~/yigongbao-restore/
+scp update_deploy_sql/01_2026-10-27-backup-production-migration.sql update_deploy_sql/02_migration-20261117-add-design-model-remark.sql ubuntu@150.158.82.46:~/yigongbao-restore/
 ```
 
 ```bash
