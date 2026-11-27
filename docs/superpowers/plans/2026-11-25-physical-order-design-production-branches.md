@@ -1,6 +1,6 @@
 # 医疗器械与非医疗器械实体订单分流实施计划
 
-**目标**　设计师打开工单即可填写与订单类型相符的内容。点击现有「完成设计」后，医疗器械按打印产品、指令单和图纸交接，非医疗器械按加工申请单交接。生产员能领到模型和正确件数，并将两类订单分别推进至出库。
+**目标**　同一张本地实体订单可以交付多个打印数据包，每包只走一种生产路线。设计师为医疗包填写打印信息、确认指令单和图纸，为非医疗包填写加工申请单。点击「完成设计」后，生产员按包领取模型、单据和对应件数。
 
 **实施范围**　Java 后端、MySQL 迁移与初始化脚本、PC 设计/订单/生产页面。交付边界为生产出库。H5 此次不安排界面开发，共用接口的既有字段保持兼容。
 
@@ -10,16 +10,18 @@
 
 ## 1. 实施后的流程和约束
 
-| 环节 | 医疗器械 `orderType=1` | 非医疗器械 `orderType=2` |
+| 环节 | 医疗器械操作 | 非医疗器械操作 |
 |---|---|---|
-| 路由 | 建单 → 数据审核 → 分配 → 开始设计；后端以生效订单类型确定分支 | 同左。实体生产用 `PhysicalDeliveryConstants.needsProduction` 判别，含历史空值。交付方式 0/2 继续走原非本地生产路径 |
+| 路由 | 建单 → 数据审核 → 分配 → 开始设计 → 上传打印包并保存打印信息 | 同样进入设计，上传打印包后保存加工申请单。本地实体生产按 `PhysicalDeliveryConstants.needsProduction` 判断，兼容历史空值 |
 | 设计 | 上传真实打印包，按包填写打印产品、规格、关联模型和数量；生成每包指令单及每个所需产品分类的图纸 | 上传真实打印包，每包填写一份加工申请，逐行选择包内文件、材质、数量；按客户模板预览、下载 |
 | 完成设计 | 保留每包打印信息、最新版指令单、每个所需分类最新版图纸的确认校验 | 逐包校验申请及模型，冻结本次数据与 Excel；无包或资料不全时留在 2020，并提示具体缺项 |
 | 建卡 | 一包按有效产品 ID 分组，一种产品一张卡；沿用已有逐件展开 | 一个包、一份申请、一张卡；一行对应一个文件及其件数；按行展开生产件 |
 | 生产 | 卡初始 2030，认领 → 3010 → 打印 → 3030 → 后处理 → 5010 质检 | 认领和打印相同；打印完成后直接将卡送到 5010，保存打印完成时间与工序记录 |
 | 后续 | 质检 → 包装 → 入库 → 出库；沿用医疗 UDI 规则 | 同样逐件质检、包装和仓储；沿用非医疗禁录 UDI 的规则 |
 
-**关键约束**　同一订单有单一生效类型。正式完成只接受获派设计师、允许的订单状态、有效订单版本，并保留待审取消申请拦截。归档文件、卡和生产件必须指向同一份申请内容。继续支持原始包与追加批次；重新预览、并发保存、重复事件和失败重试均须保持件数一致。
+**类型和资质**　上传、打开表单和查看资料均不占用包。首次保存业务资料即关联本包及包内模型，另一路线无法再办理。只有提单机构（`order_main.org_id`）的 `sys_org.qualification_type=1` 才可首次办理医疗资料或混合交付。资质降级后，已有医疗包可以继续填单和交接，新增业务关联按机构现有资质校验。
+
+**设计交接**　获派设计师提交时仍校验订单状态、版本和待审取消申请。本次交接范围内的包全部通过对应校验后，统一归档并建卡。追加批次沿用相同规则，重试时复用已建卡和已归档文件。
 
 ## 2. 数据库基线与迁移设计
 
@@ -28,7 +30,7 @@
 | 现有表 | 影响实现的实际约束 |
 |---|---|
 | `order_main` | `order_type` 非空、`needs_physical_delivery` 可空；`order_code` 为内部编号，`public_order_code` 为对外虚拟单号；已有订单版本、医院、机构和邮寄地址等取数来源。 |
-| `design_package`、`design_package_file`、`design_package_batch` | 包和包内文件各有 BIGINT 主键；包内文件另有对象存储文件 ID。包持有可空 `batch_id`，原始包为 NULL。追加表及相关列见 `yigongbao-parent/sql/migration/2026-10-10-design-append-batch.sql`。 |
+| `design_package`、`design_package_file`、`design_package_batch` | 包和包内文件各有 BIGINT 主键，包内文件另有对象存储文件 ID。`batch_id` 为空表示原始包。两类批次均按包关联业务记录。 |
 | `design_product`、`design_product_file` | 产品和规格均为必填 BIGINT。旧明细可关联多个模型，并按每个模型乘以份数，不能直接表达只有「文件、材质、数量」的加工申请。 |
 | `design_instruction`、`design_drawing` | 已有文档文件引用、版本及确认状态。图纸唯一版本范围含包和产品分类。医疗路径继续使用这两张表。 |
 | `production_record`、`production_product`、`production_process` | 卡的包 ID/编号、订单类型必填，产品 ID 可空；现有唯一键 `uk_package_product(design_package_id, product_id)`。MySQL 允许组合唯一键含 NULL 的多行，无法用它防止重复建非医疗卡。生产件的 `print_file_id` 为非空 BIGINT，指向包内文件行。 |
@@ -36,7 +38,7 @@
 
 ### 拟新增结构
 
-新增一份可重复执行的增量脚本 `yigongbao-parent/sql/migration/2026-11-25-processing-application.sql`；同步 `sql/ddl.sql`、`sql/ddl-prod.sql` 及需要的 `sql/init.sql` 字典/权限种子。字段名为本次拟定的契约。新表沿用项目 BIGINT 自增主键、InnoDB、utf8mb4、通用审计列和逻辑删除约定。
+新增一份可重复执行的增量脚本 `update_deploy_sql/05_2026-11-25-processing-application.sql`；同步 `sql/ddl.sql`、`sql/ddl-prod.sql` 及需要的 `sql/init.sql` 字典/权限种子。字段名为本次拟定的契约。新表沿用项目 BIGINT 自增主键、InnoDB、utf8mb4、通用审计列和逻辑删除约定。
 
 | 表或列 | 关键字段和约束 | 用途 |
 |---|---|---|
@@ -129,7 +131,7 @@
 ### T5　非医疗打印完成后进入质检
 
 - [ ] 在 `ProductionPrintLifecycleServiceImpl.completePrint` 汇合设备回调和主管强制完成路径。锁卡后仅处理打印中记录；两类都落打印结束时间和 PRINT 工序完成。医疗继续 3030 和现有后处理排程；非医疗记录打印完成事实后把卡写到 5010，清理当前打印工序，保留生产件既有 IN_PROCESS 状态供逐件质检。主管重复提交流程兼容非医疗已达质检的情况，原角色和加工中心校验仍生效。
-- [ ] 在 `ProductionRecordServiceImpl.triggerFlowIfAllReach/reconcileOrderProductionStatus` 配合 `FlowPhaseTransitionRules` 为非医疗主单采用可达序列 3010 → 3020 → 3030 → 5010 → 5050。主单先用 COMPLETE_PRINT 到 3030，再使用现有非医疗 START_POST_PROCESSING 的跨阶段规则到 5010。按实际返回状态继续补偿，避免按医疗固定下标虚构 4010 或再发 COMPLETE_POST_PROCESSING。保留批次隔离、异常卡排除以及未达标的其他卡对主单的约束。
+- [ ] 主单按本次交接的有效生产卡汇总进度。全部为非医疗卡时，主单由 3030 直接转到 5010 质检。含医疗卡时，主单经过 4010 后处理，非医疗卡仍可在打印完成后独立进入质检。追加批次按本轮卡判断。
 - **验证**　扩展 `ProductionPrintLifecycleServiceImplTest`、`ProductionRecordServiceImplTest`、`FlowPhaseTransitionRulesTest`：正常设备完成与强制完成、重复/乱序回调、两张卡先后完成、追加批次、主管跨中心拒绝。断言医疗仍可进三道后处理，非医疗已可质检，合格后能包装入出库，非医疗 UDI 录入被拒。
 
 ### T6　PC 设计、订单和生产界面
@@ -137,7 +139,7 @@
 | 文件（PC 根目录下） | 实施内容 |
 |---|---|
 | `src/api/design.ts`、`src/api/order.ts`、`src/api/production.ts` | 增加强类型申请、明细、文档摘要和详情返回类型；封装第 3 节接口。明确初始 revision=0、可空来源、批次参数。 |
-| `src/views/business/design.vue`、`designComponents/fileDialog.vue` | 统一列表、详情入口及上传完成回调的路由判断。医疗显示原操作，非医疗显示填写/查看加工申请；追加自动打开本次 batchId 的对应表单。旧单、只读及无权限场景按服务端能力渲染。 |
+| `src/views/business/design.vue`、`designComponents/fileDialog.vue` | 上传打印包后从工单生产信息菜单选择业务。列表与详情均按资质、已有业务资料、批次和权限展示操作。 |
 | 拟新增 `designComponents/processingApplicationDialog.vue` | 复用已有包选择和文件清单。分只读表头、可编辑交付项、逐行模型/材质/数量/备注、加工要求与地址。提供保存草稿、预览、下载；切包或批次时防止旧请求覆盖新包。点击预览/完成前处理尚未保存的修改，保存失败保留输入，版本冲突展示刷新选择。 |
 | `designComponents/designWorkorderDetailDialog.vue`、`designComponents/xlsxPreviewDialog.vue`、`orderComponents/orderDetailDialog.vue` | 保留设计完成按钮及版本提交；展示后端定位到包/行的缺项、资料状态和归档文件。预览复用已有 xlsx 查看器，支持多工作表。在订单详情按原权限展示已归档文件，历史旧文件可追溯。 |
 | `src/views/business/manufacture.vue`、`manufactureComponents/productionFlowCardDialog.vue`、`manufactureComponents/productionDetailDrawer.vue`、`quality.vue` | 列表、扫码、深链统一从当前记录详情获取类型。清理深链硬编码医疗和扫码复用上一条类型；显示真实包、加工申请下载、生产地址/交付时间和件数。非医疗只显示打印、包装工序；打印后质检队列能进入，包装按钮在 5050 可用。保留医疗文书入口和三道后处理。 |
