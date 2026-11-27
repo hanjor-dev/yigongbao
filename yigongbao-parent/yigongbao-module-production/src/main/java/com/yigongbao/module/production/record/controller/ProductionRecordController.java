@@ -77,6 +77,7 @@ public class ProductionRecordController {
         return Result.success(recordService.getByRecordNo(number));
     }
 
+    @RequirePermission("manufacture:Download")
     @Operation(summary = "下载设计数据包")
     @OperationLog(module = "生产管理", businessType = OperationTypeEnum.DOWNLOAD, operation = "下载设计数据包")
     @PostMapping("/{id}/download-package")

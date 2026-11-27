@@ -66,6 +66,7 @@ class FlowStateMachineServiceImplTest {
         testOrder.setPhase(FlowPhaseEnum.PRINT.getValue());
         testOrder.setStatus(FlowStatusEnum.PRINT_COMPLETED.getValue());
         when(flowOrderService.getById(1L)).thenReturn(testOrder);
+        when(flowOrderService.getCurrentProductionType(1L)).thenReturn(null);
 
         var action = FlowActionEnum.START_POST_PROCESSING;
         var result = flowStateMachineService.executeTransition(1L, action, testOperator);

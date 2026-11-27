@@ -5,6 +5,7 @@ import com.yigongbao.common.enums.RoleCodeEnum;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.flow.enums.FlowStatusEnum;
+import com.yigongbao.flow.enums.FlowActionEnum;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.process.entity.ProductionProcessEntity;
 import com.yigongbao.module.production.process.service.IProductionProcessService;
@@ -156,7 +157,7 @@ class ProductionPrintLifecycleServiceImplTest {
             return update.getParamNameValuePairs().containsValue(FlowStatusEnum.QC_IN_PROGRESS.getValue());
         }));
         verifyNoInteractions(processService);
-        verify(events).publishEvent(new com.yigongbao.module.production.listener.NonMedicalPrintReconciler.PrintFinished(20L, 42L));
+        verify(recordService).triggerFlowIfAllReach(20L, 42L, FlowStatusEnum.PRINT_COMPLETED.getValue(), FlowActionEnum.COMPLETE_PRINT);
         verify(recordService).reconcileOrderProductionStatus(20L, 42L);
     }
 

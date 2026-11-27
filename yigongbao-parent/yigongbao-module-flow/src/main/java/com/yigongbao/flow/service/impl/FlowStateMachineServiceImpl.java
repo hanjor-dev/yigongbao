@@ -144,8 +144,11 @@ public class FlowStateMachineServiceImpl implements FlowStateMachineService {
             FlowStatusEnum targetStatus = FlowStatusEnum.getByValue(targetStatusValue);
 
             // ========== Step 6: 决策下一阶段及初始状态 ==========
+            Integer productionType = action == FlowActionEnum.START_POST_PROCESSING
+                    ? flowOrderService.getCurrentProductionType(orderId) : null;
             PhaseAndStatus phaseAndStatus = FlowPhaseTransitionRules.decideNextPhaseAndStatus(
-                    currentPhase, targetStatus, action, order.getNeedsPhysicalDelivery(), order.getOrderType());
+                    currentPhase, targetStatus, action, order.getNeedsPhysicalDelivery(),
+                    productionType == null ? order.getOrderType() : productionType);
             Integer nextPhase = phaseAndStatus != null && phaseAndStatus.phase() != null
                     ? phaseAndStatus.phase().getValue() : null;
             Integer initialStatus = phaseAndStatus != null && phaseAndStatus.initialStatus() != null

@@ -24,6 +24,7 @@ public class ProductionRecordVO {
     private String publicOrderCode;
     /** 设计师备注（来自订单） */
     private String designerRemark;
+    /** 当前流转卡的生产类型（1=医疗器械，2=非医疗器械）。 */
     private Integer orderType;
     private Long designPackageId;
     private Long processingApplicationId;

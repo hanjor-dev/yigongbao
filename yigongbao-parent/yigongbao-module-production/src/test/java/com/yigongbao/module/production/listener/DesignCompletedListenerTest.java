@@ -79,6 +79,104 @@ class DesignCompletedListenerTest {
     private DesignCompletedListener listener;
 
     @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void mixedHandoffUsesEachPackagesSourceAndProcesses(int parentType) {
+        var order = new OrderMainEntity();
+        order.setId(20L);
+        order.setOrderType(parentType);
+        order.setNeedsPhysicalDelivery(1);
+        var medical = new DesignPackageEntity();
+        medical.setId(10L);
+        when(designPackageMapper.selectAssociatedType(20L, 10L)).thenReturn(1);
+        var nonMedical = new DesignPackageEntity();
+        nonMedical.setId(11L);
+        when(designPackageMapper.selectAssociatedType(20L, 11L)).thenReturn(2);
+        when(orderMainMapper.selectByIdForUpdate(20L)).thenReturn(order);
+        when(designPackageMapper.selectList(any())).thenReturn(List.of(medical, nonMedical));
+
+        var design = new DesignProductEntity();
+        design.setId(21L);
+        design.setProductId(31L);
+        design.setProductName("器械模型");
+        design.setProductCategory("17.1");
+        var model = new DesignProductFileEntity();
+        model.setDesignProductId(21L);
+        model.setPackageFileId(41L);
+        when(designProductMapper.selectList(any())).thenReturn(List.of(design));
+        when(designProductFileMapper.selectList(any())).thenReturn(List.of(model));
+        var application = new ProcessingApplicationEntity();
+        application.setId(5L);
+        application.setOrderId(20L);
+        application.setPackageId(11L);
+        application.setStatus("ARCHIVED");
+        application.setRevision(1);
+        application.setArchivedDocumentId(81L);
+        var archive = new ProcessingApplicationDocumentEntity();
+        archive.setId(81L);
+        archive.setApplicationId(5L);
+        archive.setRevision(1);
+        archive.setFileId("application-xlsx");
+        when(applicationMapper.selectOne(any())).thenReturn(application);
+        when(applicationDocumentMapper.selectOne(any())).thenReturn(archive);
+        when(applicationItemMapper.selectList(any())).thenReturn(List.of(sourceItem(51L, 42L, 2)));
+        when(recordMapper.insert(any(ProductionRecordEntity.class))).thenAnswer(call -> {
+            ProductionRecordEntity card = call.getArgument(0);
+            card.setId(100 + card.getDesignPackageId());
+            return 1;
+        });
+        listener.onDesignCompleted(new DesignCompletedEvent(this, 20L, List.of(10L, 11L)));
+
+        var cards = ArgumentCaptor.forClass(ProductionRecordEntity.class);
+        verify(recordMapper, times(2)).insert(cards.capture());
+        var medicalCard = cards.getAllValues().get(0);
+        assertEquals(1, medicalCard.getOrderType());
+        assertEquals(31L, medicalCard.getProductId());
+        assertNull(medicalCard.getProcessingApplicationId());
+        assertEquals("17.1", medicalCard.getProductCategory());
+        var nonMedicalCard = cards.getAllValues().get(1);
+        assertEquals(2, nonMedicalCard.getOrderType());
+        assertNull(nonMedicalCard.getProductId());
+        assertEquals(5L, nonMedicalCard.getProcessingApplicationId());
+        var products = ArgumentCaptor.forClass(ProductionProductEntity.class);
+        verify(productMapper, times(3)).insert(products.capture());
+        assertEquals(List.of(41L, 42L, 42L), products.getAllValues().stream()
+                .map(ProductionProductEntity::getPrintFileId).toList());
+        var processes = ArgumentCaptor.forClass(com.yigongbao.module.production.process.entity.ProductionProcessEntity.class);
+        verify(processMapper, times(7)).insert(processes.capture());
+        assertEquals(List.of("print", "wash", "cure", "clean_dry", "pack"), processes.getAllValues().stream()
+                .filter(p -> p.getProductionRecordId().equals(110L)).map(p -> p.getProcessType()).toList());
+        assertEquals(List.of("print", "pack"), processes.getAllValues().stream()
+                .filter(p -> p.getProductionRecordId().equals(111L)).map(p -> p.getProcessType()).toList());
+        assertThrows(BusinessException.class, () -> listener.onDesignCompleted(new DesignCompletedEvent(this, 20L)));
+        when(recordMapper.selectList(any())).thenReturn(List.of(nonMedicalCard));
+        assertThrows(BusinessException.class, () ->
+                listener.onDesignCompleted(new DesignCompletedEvent(this, 20L, List.of(10L, 11L))));
+        verify(recordMapper, times(2)).insert(any(ProductionRecordEntity.class));
+        // 即使卡头仍在，重放也不能把缺少生产件的医疗包视为交接成功。
+        when(designPackageMapper.selectList(any())).thenReturn(List.of(medical));
+        when(recordMapper.selectList(any())).thenReturn(List.of(medicalCard));
+        when(productMapper.selectList(any())).thenReturn(List.of());
+        assertThrows(BusinessException.class, () ->
+                listener.onDesignCompleted(new DesignCompletedEvent(this, 20L, List.of(10L))));
+    }
+
+    @Test
+    void selectedMedicalPackageCannotSilentlyDisappearFromHandoff() {
+        var order = new OrderMainEntity();
+        order.setId(20L);
+        order.setOrderType(1);
+        var pkg = new DesignPackageEntity();
+        pkg.setId(10L);
+        when(orderMainMapper.selectByIdForUpdate(20L)).thenReturn(order);
+        when(designPackageMapper.selectList(any())).thenReturn(List.of(pkg));
+        assertThrows(BusinessException.class, () ->
+                listener.onDesignCompleted(new DesignCompletedEvent(this, 20L, List.of(10L, 11L))));
+        assertThrows(BusinessException.class, () ->
+                listener.onDesignCompleted(new DesignCompletedEvent(this, 20L, List.of(10L))));
+        verify(recordMapper, never()).insert(any(ProductionRecordEntity.class));
+    }
+
+    @ParameterizedTest
     @ValueSource(ints = {1, 2, 49, 50})
     void createsProductionProductsForEveryModelInTheSameSpec(int quantity) {
         OrderMainEntity order = new OrderMainEntity();
@@ -86,6 +184,7 @@ class DesignCompletedListenerTest {
         order.setOrderType(1);
         DesignPackageEntity pkg = new DesignPackageEntity();
         pkg.setId(2789L);
+        when(designPackageMapper.selectAssociatedType(3735L, 2789L)).thenReturn(1);
         DesignProductEntity design = new DesignProductEntity();
         design.setId(5298L);
         design.setProductId(15L);
@@ -104,7 +203,7 @@ class DesignCompletedListenerTest {
         femur.setPackageFileName("股骨.stl");
         femur.setSortOrder(1);
 
-        when(orderMainMapper.selectById(order.getId())).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(order.getId())).thenReturn(order);
         when(designPackageMapper.selectList(any())).thenReturn(List.of(pkg));
         when(designProductMapper.selectList(any())).thenReturn(List.of(design));
         when(designProductFileMapper.selectList(any())).thenReturn(List.of(hip, femur));
@@ -145,6 +244,7 @@ class DesignCompletedListenerTest {
         DesignPackageEntity pkg = new DesignPackageEntity();
         pkg.setId(10L);
         pkg.setBatchId(30L);
+        when(designPackageMapper.selectAssociatedType(20L, 10L)).thenReturn(2);
         ProcessingApplicationEntity application = new ProcessingApplicationEntity();
         application.setId(5L);
         application.setPackageId(10L);
@@ -159,8 +259,11 @@ class DesignCompletedListenerTest {
         document.setRevision(3);
         document.setFileId("frozen-xlsx");
         ProcessingApplicationItemEntity first = sourceItem(11L, 100L, quantity);
+        first.setProductName("样件");
+        first.setSpecName("标准型");
+        first.setColorName("白色");
         ProcessingApplicationItemEntity second = sourceItem(12L, 200L, 1);
-        when(orderMainMapper.selectById(20L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(20L)).thenReturn(order);
         when(designPackageMapper.selectList(any())).thenReturn(List.of(pkg));
         when(applicationMapper.selectOne(any())).thenReturn(application);
         when(applicationDocumentMapper.selectOne(any())).thenReturn(document);
@@ -189,7 +292,8 @@ class DesignCompletedListenerTest {
         var pieces = ArgumentCaptor.forClass(ProductionProductEntity.class);
         verify(productMapper, times(quantity + 1)).insert(pieces.capture());
         assertEquals(quantity, pieces.getAllValues().stream().filter(p -> p.getProcessingItemId() == 11L
-                && p.getPrintFileId() == 100L && "resin".equals(p.getMaterialName())).count());
+                && p.getPrintFileId() == 100L && "resin".equals(p.getMaterialName())
+                && "样件".equals(p.getProductName()) && "标准型".equals(p.getSpecName()) && "白色".equals(p.getColorName())).count());
         assertEquals(1, pieces.getAllValues().stream().filter(p -> p.getProcessingItemId() == 12L
                 && p.getPrintFileId() == 200L).count());
         var processes = ArgumentCaptor.forClass(com.yigongbao.module.production.process.entity.ProductionProcessEntity.class);
@@ -198,8 +302,15 @@ class DesignCompletedListenerTest {
 
         when(recordMapper.selectList(any())).thenReturn(List.of(card));
         when(productMapper.selectList(any())).thenReturn(pieces.getAllValues());
+        when(processMapper.selectList(any())).thenReturn(processes.getAllValues());
         listener.onDesignCompleted(event);
         verify(recordMapper, times(1)).insert(any(ProductionRecordEntity.class));
+        card.setOrderType(1);
+        assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
+        card.setOrderType(2);
+        when(processMapper.selectList(any())).thenReturn(List.of());
+        assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
+        when(processMapper.selectList(any())).thenReturn(processes.getAllValues());
         when(productMapper.selectList(any())).thenReturn(List.of());
         assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
     }
@@ -267,9 +378,10 @@ class DesignCompletedListenerTest {
 
         DesignPackageEntity pkg = new DesignPackageEntity();
         pkg.setId(packageId);
+        when(designPackageMapper.selectAssociatedType(orderId, packageId)).thenReturn(1);
         pkg.setPackageCode("PKG001");
 
-        when(orderMainMapper.selectById(orderId)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(orderId)).thenReturn(order);
         when(designPackageMapper.selectList(any())).thenReturn(Arrays.asList(pkg));
 
         // 模拟2个产品101 + 1个产品102
@@ -320,9 +432,10 @@ class DesignCompletedListenerTest {
 
         DesignPackageEntity pkg = new DesignPackageEntity();
         pkg.setId(packageId);
+        when(designPackageMapper.selectAssociatedType(orderId, packageId)).thenReturn(1);
         pkg.setPackageCode("PKG001");
 
-        when(orderMainMapper.selectById(orderId)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(orderId)).thenReturn(order);
         when(designPackageMapper.selectList(any())).thenReturn(Arrays.asList(pkg));
 
         // 模拟3个相同产品101的设计产品
@@ -370,16 +483,17 @@ class DesignCompletedListenerTest {
 
         DesignPackageEntity pkg = new DesignPackageEntity();
         pkg.setId(packageId);
+        when(designPackageMapper.selectAssociatedType(orderId, packageId)).thenReturn(1);
         pkg.setPackageCode("PKG001");
 
-        when(orderMainMapper.selectById(orderId)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(orderId)).thenReturn(order);
         when(designPackageMapper.selectList(any())).thenReturn(Arrays.asList(pkg));
 
         // 模拟空的设计产品列表
         when(designProductMapper.selectList(any())).thenReturn(Collections.emptyList());
 
         // Act
-        listener.onDesignCompleted(new DesignCompletedEvent(this, orderId));
+        assertThrows(BusinessException.class, () -> listener.onDesignCompleted(new DesignCompletedEvent(this, orderId)));
 
         // Assert: 应该不创建流转卡
         verify(recordMapper, never()).insert(any(ProductionRecordEntity.class));
@@ -398,9 +512,10 @@ class DesignCompletedListenerTest {
 
         DesignPackageEntity pkg = new DesignPackageEntity();
         pkg.setId(packageId);
+        when(designPackageMapper.selectAssociatedType(orderId, packageId)).thenReturn(1);
         pkg.setPackageCode("PKG001");
 
-        when(orderMainMapper.selectById(orderId)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(orderId)).thenReturn(order);
         when(designPackageMapper.selectList(any())).thenReturn(Arrays.asList(pkg));
 
         // 模拟2个产品101 + 1个产品102
@@ -429,6 +544,7 @@ class DesignCompletedListenerTest {
         ProductionRecordEntity existingRecord = new ProductionRecordEntity();
         existingRecord.setId(100L);
         existingRecord.setRecordNo("REC001");
+        existingRecord.setOrderType(1);
         existingRecord.setProductId(101L);
         existingRecord.setProductName("产品A");
 

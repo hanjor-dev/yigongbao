@@ -96,6 +96,7 @@ class ProductionRecordServiceImplTest {
     @Mock private com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper applicationDocumentMapper;
     @Mock private DesignPackageFileMapper designPackageFileMapper;
     @Mock private OrderMainMapper orderMainMapper;
+    @Mock private com.yigongbao.module.order.helper.OrderQueryHelper orderQueryHelper;
     @Mock private DeviceMapper deviceMapper;
     @Mock private ProductionProductMapper productMapper;
     @Mock private ProductionProcessMapper processMapper;
@@ -122,6 +123,7 @@ class ProductionRecordServiceImplTest {
         Field f = ServiceImpl.class.getDeclaredField("baseMapper");
         f.setAccessible(true);
         f.set(recordService, recordMapper);
+        lenient().when(recordMapper.selectLatestDispatchedAppendId(anyLong())).thenReturn(null);
         PrinterAvailabilityService realAvailabilityService = new PrinterAvailabilityService();
         lenient().when(availabilityService.toPrinterVOs(any())).thenAnswer(invocation ->
                 realAvailabilityService.toPrinterVOs(invocation.getArgument(0)));
@@ -175,7 +177,12 @@ class ProductionRecordServiceImplTest {
         when(recordMapper.selectById(1L)).thenReturn(record);
         when(productMapper.selectList(any())).thenReturn(List.of(product));
 
-        ProductionRecordVO vo = recordService.getRecordDetail(1L);
+        record.setProcessingCenterId(88L);
+        ProductionRecordVO vo;
+        try (var stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            vo = recordService.getRecordDetail(1L);
+        }
 
         assertNotNull(vo);
         assertEquals("REC-001", vo.getRecordNo());
@@ -185,11 +192,27 @@ class ProductionRecordServiceImplTest {
 
     @Test
     void newCardDetailsShowOnlyTheArchivedApplicationWithinProductionScope() {
+        stubArchivedCard();
+        when(userMapper.selectById(1L)).thenReturn(productionWorker(1L, 8L, "B"), productionWorker(1L, 9L, "A"));
+        when(userHospitalService.getDataScopeType(1L)).thenReturn(com.yigongbao.common.enums.DataScopeTypeEnum.CENTER);
+        try (var stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            assertThrows(BusinessException.class, () -> recordService.getRecordDetail(1L));
+            var detail = recordService.getRecordDetail(1L);
+            assertEquals("preview", detail.getProcessingApplicationFile().getFileUrl());
+            assertEquals("application address", detail.getProcessingPostalAddress());
+            assertEquals(LocalDateTime.of(2027, 1, 1, 12, 0), detail.getProcessingDeliveryTime());
+            assertNull(detail.getInstructionFile());
+        }
+    }
+
+    private ProductionRecordEntity stubArchivedCard() {
         var card = record(1L, 10L, 3030);
         card.setProcessingApplicationId(40L);
         card.setDesignPackageId(50L);
         card.setProcessingCenterId(9L);
         when(recordMapper.selectById(1L)).thenReturn(card);
+        when(recordMapper.selectOne(any(), anyBoolean())).thenReturn(card);
         when(designPackageMapper.selectById(50L)).thenReturn(pkg(50L, 10L));
         var order = order(10L, 2);
         order.setCenterId(9L);
@@ -210,17 +233,52 @@ class ProductionRecordServiceImplTest {
         when(applicationMapper.selectById(40L)).thenReturn(app);
         when(applicationDocumentMapper.selectById(60L)).thenReturn(doc);
         when(fileService.getById("frozen")).thenReturn(uploadedFile("preview"));
-        when(userMapper.selectById(1L)).thenReturn(productionWorker(1L, 8L, "B"), productionWorker(1L, 9L, "A"));
+        return card;
+    }
+
+    @Test
+    void designerCardAccessDoesNotExposeAnArchiveOutsideEachBusinessPermissionScope() {
+        var card = stubArchivedCard();
+        var designer = productionWorker(1L, 8L, "B");
+        designer.setRoleCode(RoleCodeEnum.DESIGNER.getCode());
+        when(userMapper.selectById(1L)).thenReturn(designer);
         when(userHospitalService.getDataScopeType(1L)).thenReturn(com.yigongbao.common.enums.DataScopeTypeEnum.CENTER);
         try (var stp = mockStatic(StpUtil.class)) {
-            mockStp(stp);
-            assertThrows(BusinessException.class, () -> recordService.getRecordDetail(1L));
-            var detail = recordService.getRecordDetail(1L);
-            assertEquals("preview", detail.getProcessingApplicationFile().getFileUrl());
-            assertEquals(app.getPostalAddress(), detail.getProcessingPostalAddress());
-            assertEquals(app.getDeliveryTime(), detail.getProcessingDeliveryTime());
-            assertNull(detail.getInstructionFile());
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            var session = mock(SaSession.class);
+            stp.when(StpUtil::getSession).thenReturn(session);
+            when(session.get("permissions")).thenReturn(List.of("design:View"));
+            assertNoApplicationDetails(recordService.getRecordDetail(1L));
+            assertNoApplicationDetails(recordService.getByRecordNo("REC-1"));
+            when(session.get("permissions")).thenReturn(List.of("design:View", "manufacture:View"));
+            assertNoApplicationDetails(recordService.getRecordDetail(1L));
+            designer.setCenterId(9L);
+            assertEquals("preview", recordService.getByRecordNo("REC-1").getProcessingApplicationFile().getFileUrl());
+            when(session.get("permissions")).thenReturn(List.of("Quality"));
+            assertEquals("preview", recordService.getByRecordNo("REC-1").getProcessingApplicationFile().getFileUrl());
+            when(session.get("permissions")).thenReturn(List.of("storage:View"));
+            assertEquals("application address", recordService.getRecordDetail(1L).getProcessingPostalAddress());
+            designer.setCenterId(8L);
+            when(session.get("permissions")).thenReturn(List.of("design:View", "order:View"));
+            when(userHospitalService.getDataScopeType(1L)).thenReturn(com.yigongbao.common.enums.DataScopeTypeEnum.SELF);
+            when(orderMainMapper.selectList(any())).thenReturn(List.of(), List.of(order(10L, 2)));
+            assertNoApplicationDetails(recordService.getByRecordNo("REC-1"));
+            assertEquals("application address", recordService.getRecordDetail(1L).getProcessingPostalAddress());
+
+            when(session.get("permissions")).thenReturn(List.of("design:View", "design:ProcessingApplicationView"));
+            assertEquals("preview", recordService.getRecordDetail(1L).getProcessingApplicationFile().getFileUrl());
+            var page = new Page<ProductionRecordEntity>(1, 10);
+            page.setRecords(List.of(card));
+            when(recordMapper.selectPage(any(Page.class), any())).thenReturn(page);
+            assertNoApplicationDetails(recordService.pageRecords(new ProductionRecordPageDTO()).getRecords().get(0));
         }
+    }
+
+    private void assertNoApplicationDetails(ProductionRecordVO card) {
+        assertEquals(1L, card.getId());
+        assertNull(card.getProcessingApplicationFile());
+        assertNull(card.getProcessingPostalAddress());
+        assertNull(card.getProcessingDeliveryTime());
     }
 
     @Test
@@ -232,7 +290,12 @@ class ProductionRecordServiceImplTest {
         when(recordMapper.selectById(2L)).thenReturn(record);
         when(productMapper.selectList(any())).thenReturn(Collections.emptyList());
 
-        ProductionRecordVO vo = recordService.getRecordDetail(2L);
+        record.setProcessingCenterId(88L);
+        ProductionRecordVO vo;
+        try (var stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            vo = recordService.getRecordDetail(2L);
+        }
 
         assertNotNull(vo.getFlowCardFile());
         assertEquals("/latest-flow-card.xlsx", vo.getFlowCardFile().getFileUrl());
@@ -261,7 +324,7 @@ class ProductionRecordServiceImplTest {
         dto.setProcessingCenterId(20L);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
-            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            mockStp(stp);
 
             IPage<ProductionRecordVO> result = recordService.pageRecords(dto);
 
@@ -283,7 +346,7 @@ class ProductionRecordServiceImplTest {
         when(recordMapper.selectPage(any(Page.class), any())).thenReturn(entityPage);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
-            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            mockStp(stp);
 
             recordService.pageRecords(new ProductionRecordPageDTO());
         }
@@ -305,7 +368,7 @@ class ProductionRecordServiceImplTest {
         when(orderMainMapper.selectList(any())).thenReturn(Collections.emptyList());
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
-            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            mockStp(stp);
             recordService.pageRecords(dto);
         }
 
@@ -694,7 +757,11 @@ class ProductionRecordServiceImplTest {
         when(recordMapper.selectById(5L)).thenReturn(record);
         when(productMapper.selectList(any())).thenReturn(Collections.emptyList());
 
-        assertEquals("REC-005", recordService.getByRecordNo("REC-005").getRecordNo());
+        record.setProcessingCenterId(88L);
+        try (var stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            assertEquals("REC-005", recordService.getByRecordNo("REC-005").getRecordNo());
+        }
     }
 
     @Test
@@ -1015,6 +1082,7 @@ class ProductionRecordServiceImplTest {
     @Test
     void downloadDataPackage_alreadyClaimed_returnsUrlWithoutReclaiming() {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.PENDING_PRINT.getValue());
+        record.setProcessingCenterId(88L);
         record.setDesignPackageId(1L);
         when(recordMapper.selectOne(any())).thenReturn(record);
 
@@ -1027,7 +1095,7 @@ class ProductionRecordServiceImplTest {
         when(orderMainMapper.selectById(10L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
-            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            mockStp(stp);
 
             assertEquals("https://file/package.zip", recordService.downloadDataPackage(1L));
         }
@@ -1064,6 +1132,7 @@ class ProductionRecordServiceImplTest {
         when(recordMapper.update(isNull(), any())).thenReturn(0);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
             BusinessException exception = assertThrows(BusinessException.class,
                     () -> recordService.downloadDataPackage(1L));
@@ -1096,11 +1165,13 @@ class ProductionRecordServiceImplTest {
     @Test
     void downloadDataPackage_alreadyPendingPrint_doesNotTriggerFlow() {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.PENDING_PRINT.getValue());
+        record.setProcessingCenterId(88L);
         record.setDesignPackageId(1L);
         when(recordMapper.selectOne(any())).thenReturn(record);
         when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
             recordService.downloadDataPackage(1L);
         }
 
@@ -1113,11 +1184,13 @@ class ProductionRecordServiceImplTest {
     @Test
     void downloadDataPackage_alreadyPendingPrint_doesNotTriggerFlowEvenWhenAvailable() {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.PENDING_PRINT.getValue());
+        record.setProcessingCenterId(88L);
         record.setDesignPackageId(1L);
         when(recordMapper.selectOne(any())).thenReturn(record);
         when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
             recordService.downloadDataPackage(1L);
         }
 
@@ -1277,6 +1350,7 @@ class ProductionRecordServiceImplTest {
 
     @Test
     void laterAppendAggregationExcludesOriginalAndInitialDesignBatches() {
+        when(recordMapper.selectLatestDispatchedAppendId(10L)).thenReturn(70L);
         when(recordMapper.selectInitialDesignBatchIds(10L)).thenReturn(List.of(40L));
         when(recordMapper.selectCount(any())).thenReturn(0L);
         recordService.triggerFlowIfAllReach(10L, 70L, 5010, FlowActionEnum.START_POST_PROCESSING);
@@ -1300,7 +1374,37 @@ class ProductionRecordServiceImplTest {
     }
 
     @Test
+    void mixedHandoffFinishesProductionWhenBothCardsHaveReachedQuality() {
+        when(recordMapper.selectLatestDispatchedAppendId(10L)).thenReturn(70L);
+        var order = order(10L, ProductionConstants.ORDER_TYPE_NON_MEDICAL);
+        order.setStatus(FlowStatusEnum.QC_IN_PROGRESS.getValue());
+        when(orderMainMapper.selectById(10L)).thenReturn(order);
+        order.setProductionEndTime(LocalDateTime.of(2026, 11, 24, 10, 0));
+        var medical = record(1L, 10L, FlowStatusEnum.QC_IN_PROGRESS.getValue());
+        medical.setOrderType(1);
+        medical.setPostProcessingEndTime(LocalDateTime.of(2026, 11, 25, 10, 0));
+        var nonMedical = record(2L, 10L, FlowStatusEnum.PRINTING.getValue());
+        nonMedical.setOrderType(2);
+        when(recordMapper.selectList(any())).thenReturn(List.of(medical, nonMedical));
+
+        recordService.reconcileOrderProductionStatus(10L, 70L);
+        verify(orderMainMapper, never()).update(isNull(), any());
+
+        nonMedical.setPrintFinishTime(LocalDateTime.of(2026, 11, 25, 11, 0));
+        nonMedical.setStatus(FlowStatusEnum.QC_IN_PROGRESS.getValue());
+        recordService.reconcileOrderProductionStatus(10L, 70L);
+        ArgumentCaptor<LambdaUpdateWrapper<OrderMainEntity>> update = ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(orderMainMapper).update(isNull(), update.capture());
+        assertThat(update.getValue().getSqlSet().replace("_", "")).containsIgnoringCase("productionEndTime");
+        assertThat(update.getValue().getParamNameValuePairs().values()).contains(nonMedical.getPrintFinishTime());
+        order.setProductionEndTime(nonMedical.getPrintFinishTime().plusHours(1));
+        recordService.reconcileOrderProductionStatus(10L, 70L);
+        verify(orderMainMapper, times(1)).update(isNull(), any());
+    }
+
+    @Test
     void nonMedicalReconciliationUsesActualTransitionResultAcrossTwoCards() {
+        when(recordMapper.selectLatestDispatchedAppendId(10L)).thenReturn(42L);
         OrderMainEntity order = order(10L, ProductionConstants.ORDER_TYPE_NON_MEDICAL);
         order.setStatus(FlowStatusEnum.PRINTING.getValue());
         when(orderMainMapper.selectById(10L)).thenReturn(order);
@@ -1672,6 +1776,7 @@ class ProductionRecordServiceImplTest {
         stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
         SaSession session = mock(SaSession.class);
         when(session.get("username")).thenReturn("testUser");
+        when(session.get("permissions")).thenReturn(List.of("manufacture:View", "manufacture:Download", "design:View"));
         stp.when(StpUtil::getSession).thenReturn(session);
     }
 }

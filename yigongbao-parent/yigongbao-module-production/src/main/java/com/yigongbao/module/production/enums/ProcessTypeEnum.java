@@ -2,8 +2,11 @@ package com.yigongbao.module.production.enums;
 
 import com.baomidou.mybatisplus.annotation.EnumValue;
 import com.fasterxml.jackson.annotation.JsonValue;
+import com.yigongbao.module.production.constants.ProductionConstants;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
+
+import java.util.List;
 
 /**
  * 工序类型枚举
@@ -25,6 +28,13 @@ public enum ProcessTypeEnum {
     private final String code;
     private final String desc;
     private final Integer order;
+
+    /** 设计交接时冻结在本张流转卡上的工序顺序。 */
+    public static List<ProcessTypeEnum> forProductionType(Integer productionType) {
+        return ProductionConstants.ORDER_TYPE_MEDICAL.equals(productionType)
+                ? List.of(PRINT, WASH, CURE, CLEAN_DRY, PACK)
+                : List.of(PRINT, PACK);
+    }
 
     /**
      * 根据code获取枚举

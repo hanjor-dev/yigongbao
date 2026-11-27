@@ -38,6 +38,11 @@ public class FlowOrderServiceImpl implements FlowOrderService {
         return flowOrderMapper.selectById(id);
     }
 
+    @Override
+    public Integer getCurrentProductionType(Long orderId) {
+        return flowOrderMapper.selectCurrentProductionType(orderId);
+    }
+
     /**
      * 更新订单阶段和状态
      * 供状态机执行完状态转换后调用，落库新的阶段和状态

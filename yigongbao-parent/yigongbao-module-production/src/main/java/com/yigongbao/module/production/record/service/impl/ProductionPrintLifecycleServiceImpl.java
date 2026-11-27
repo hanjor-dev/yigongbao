@@ -23,7 +23,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.context.ApplicationEventPublisher;
-import com.yigongbao.module.production.listener.NonMedicalPrintReconciler;
+import com.yigongbao.module.production.listener.ProductionProgressReconciler;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -105,7 +105,7 @@ public class ProductionPrintLifecycleServiceImpl implements ProductionPrintLifec
         } else {
             recordService.reconcileOrderProductionStatus(record.getOrderId(), record.getBatchId());
         }
-        events.publishEvent(new NonMedicalPrintReconciler.PrintFinished(record.getOrderId(), record.getBatchId()));
+        events.publishEvent(new ProductionProgressReconciler.CardsAdvanced(record.getOrderId(), record.getBatchId()));
         log.info("历史非器械卡补转质检: recordId={}, orderId={}, batchId={}, operatorId={}, status=3030->5010",
                 record.getId(), record.getOrderId(), record.getBatchId(), operatorId);
     }
@@ -164,9 +164,6 @@ public class ProductionPrintLifecycleServiceImpl implements ProductionPrintLifec
                         FlowStatusEnum.PRINT_COMPLETED.getValue(), FlowActionEnum.COMPLETE_PRINT);
                 recordService.reconcileOrderProductionStatus(record.getOrderId(), record.getBatchId());
             }
-        }
-        if (nonMedical && record.getOrderId() != null) {
-            events.publishEvent(new NonMedicalPrintReconciler.PrintFinished(record.getOrderId(), record.getBatchId()));
         }
         log.info("打印完成: recordId={}, recordNo={}, orderId={}, source={}",
                 recordId, record.getRecordNo(), record.getOrderId(), source);

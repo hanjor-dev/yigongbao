@@ -3,7 +3,9 @@ package com.yigongbao.module.production.listener;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
-import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.module.design.helper.PackageProductionQualifications;
+import com.yigongbao.module.system.org.mapper.OrgMapper;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.yigongbao.common.event.DesignCompletedEvent;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.framework.config.MybatisPlusConfig;
@@ -17,6 +19,8 @@ import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,16 +52,16 @@ class ProcessingApplicationCardMySqlTest {
     @Autowired private DesignCompletedListener listener;
     @Autowired private OrderMainMapper orders;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private DesignPackageMapper packages;
+    @Autowired private OrgMapper organizations;
+    @Autowired private PlatformTransactionManager transactions;
     private long id;
 
     @BeforeEach
     void setup() {
         id = ThreadLocalRandom.current().nextLong(100000000000L, 999999999999L);
-        OrderMainEntity order = new OrderMainEntity();
-        order.setId(id);
-        order.setOrderCode("IT-" + id);
-        order.setOrderType(2);
-        when(orders.selectById(id)).thenReturn(order);
+        jdbc.update("INSERT INTO order_main(id,order_code,public_order_code,order_type,business_type,org_id) VALUES (?,?,?,2,'11.2',?)",
+                id, "IT-" + id, String.valueOf(id), id);
     }
 
     @Test
@@ -74,9 +78,132 @@ class ProcessingApplicationCardMySqlTest {
     }
 
     @Test
+    void wrongPackageSourcesCannotLeaveEitherHalfOfAMixedHandoff() {
+        insertMedical(id);
+        insertApplication(id + 1, 2);
+        jdbc.update("UPDATE design_processing_application SET status='DRAFT' WHERE id=?", id + 1);
+        var event = new DesignCompletedEvent(this, id, List.of(id, id + 1));
+        assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM production_record WHERE order_id=?", Integer.class, id));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM production_product WHERE print_file_id=?", Integer.class, id));
+        jdbc.update("UPDATE design_processing_application SET status='ARCHIVED' WHERE id=?", id + 1);
+        listener.onDesignCompleted(event);
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM production_record WHERE order_id=?", Integer.class, id));
+    }
+
+    @Test
+    void missingAndConflictingSourcesPreventTheWholeHandoff() {
+        insertMedical(id);
+        insertApplication(id + 1, 1);
+        var event = new DesignCompletedEvent(this, id, List.of(id, id + 1));
+        jdbc.update("UPDATE design_processing_application SET is_deleted=1 WHERE id=?", id + 1);
+        assertTrue(assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event))
+                .getMessage().contains("缺少生产资料"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM production_record WHERE order_id=?", Integer.class, id));
+
+        jdbc.update("UPDATE design_processing_application SET is_deleted=0, status='DRAFT' WHERE id=?", id + 1);
+        jdbc.update("INSERT INTO design_product(id,order_id,package_id,product_id,product_name,spec_id,product_category) VALUES (?,?,?,?,'器械',1,'17.1')",
+                id + 1, id, id + 1, id + 1);
+        assertTrue(assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event))
+                .getMessage().contains("来源冲突"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM production_record WHERE order_id=?", Integer.class, id));
+    }
+
+    @Test
+    void replayOfIssuedLegacyNonMedicalPackagePreservesItsOriginalCard() {
+        insertMedical(id);
+        jdbc.update("INSERT INTO production_record(record_no,order_type,design_package_id,design_package_code,production_batch_no,product_id,order_id,status) VALUES (?,2,?,?,?,?,?,2030)",
+                "legacy-" + id, id, "PK-" + id, "261125", id, id);
+        var original = jdbc.queryForObject("SELECT id FROM production_record WHERE order_id=?", Long.class, id);
+        jdbc.update("INSERT INTO production_product(production_record_id,print_file_id,status) VALUES (?,?,'PENDING')", original, id);
+        jdbc.update("UPDATE production_record SET total_product_count=1 WHERE id=?", original);
+        listener.onDesignCompleted(new DesignCompletedEvent(this, id, List.of(id)));
+        assertEquals(List.of(original), jdbc.queryForList("SELECT id FROM production_record WHERE order_id=?", Long.class, id));
+        assertEquals(List.of(id), jdbc.queryForList("SELECT print_file_id FROM production_product WHERE production_record_id=?", Long.class, original));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void mixedHandoffReplayKeepsTheSameCardsPiecesAndPerCardProcesses(int parentType) {
+        jdbc.update("UPDATE order_main SET order_type=? WHERE id=?", parentType, id);
+        insertMedical(id);
+        insertApplication(id + 1, 2);
+        var event = new DesignCompletedEvent(this, id, List.of(id, id + 1));
+        listener.onDesignCompleted(event);
+        List<Long> cardIds = jdbc.queryForList("SELECT id FROM production_record WHERE order_id=? ORDER BY design_package_id", Long.class, id);
+        listener.onDesignCompleted(event);
+        assertEquals(cardIds, jdbc.queryForList("SELECT id FROM production_record WHERE order_id=? ORDER BY design_package_id", Long.class, id));
+        assertEquals(2, cardIds.size());
+        assertEquals(List.of(1, 2), jdbc.queryForList("SELECT order_type FROM production_record WHERE order_id=? ORDER BY design_package_id", Integer.class, id));
+        assertEquals(List.of("print","wash","cure","clean_dry","pack"), processes(cardIds.get(0)));
+        assertEquals(List.of("print","pack"), processes(cardIds.get(1)));
+        assertEquals(List.of(id), jdbc.queryForList("SELECT print_file_id FROM production_product WHERE production_record_id=? AND processing_item_id IS NULL", Long.class, cardIds.get(0)));
+        assertEquals(List.of(id+1,id+1), jdbc.queryForList("SELECT print_file_id FROM production_product WHERE production_record_id=? AND processing_item_id=?", Long.class, cardIds.get(1), id+1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void concurrentFirstDocumentsRespectCommitAndRollback(boolean rollBackMedical) throws Exception {
+        jdbc.update("INSERT INTO design_package(id,order_id,order_code,package_code,package_seq,file_id) VALUES (?,?,?,?,1,'archive')",
+                id, id, "IT-" + id, "PK-" + id);
+        var pkg = packages.selectById(id);
+        jdbc.update("INSERT INTO sys_org(id,org_name,org_code,org_type,qualification_type) VALUES (?,?,?,'1.1',1)",
+                id, "IT-医疗机构-" + id, "IT-" + id);
+        var guard = new PackageProductionQualifications(organizations, packages);
+        var tx = new TransactionTemplate(transactions);
+        var medicalInserted = new CountDownLatch(1);
+        var processingStarted = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var medical = workers.submit(() -> tx.executeWithoutResult(status -> {
+                guard.requireBranchAllowed(orders.selectByIdForUpdate(id), pkg, 1);
+                jdbc.update("INSERT INTO design_product(id,order_id,package_id,product_id,product_name,spec_id) VALUES (?,?,?,?,'器械',1)",
+                        id, id, id, id);
+                medicalInserted.countDown();
+                awaitWorker(processingStarted);
+                if (rollBackMedical) status.setRollbackOnly();
+            }));
+            var processing = workers.submit(() -> {
+                awaitWorker(medicalInserted);
+                return tx.execute(status -> {
+                    processingStarted.countDown();
+                    var order = orders.selectByIdForUpdate(id);
+                    try {
+                        guard.requireBranchAllowed(order, pkg, 2);
+                    } catch (BusinessException conflict) {
+                        assertTrue(conflict.getMessage().contains("另一类"));
+                        return false;
+                    }
+                    jdbc.update("INSERT INTO design_processing_application(order_id,package_id,revision,status,header_snapshot) VALUES (?,?,1,'DRAFT',JSON_OBJECT())",
+                            id, id);
+                    return true;
+                });
+            });
+            medical.get(20, TimeUnit.SECONDS);
+            assertEquals(rollBackMedical, processing.get(20, TimeUnit.SECONDS));
+        }
+        assertEquals(rollBackMedical ? 2 : 1, packages.selectAssociatedType(id, id));
+        assertEquals(rollBackMedical ? 0 : 1, jdbc.queryForObject("SELECT COUNT(*) FROM design_product WHERE package_id=?", Integer.class, id));
+        assertEquals(rollBackMedical ? 1 : 0, jdbc.queryForObject("SELECT COUNT(*) FROM design_processing_application WHERE package_id=?", Integer.class, id));
+    }
+
+    private static void awaitWorker(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
+    private List<String> processes(Long cardId) {
+        return jdbc.queryForList("SELECT process_type FROM production_process WHERE production_record_id=? ORDER BY process_order", String.class, cardId);
+    }
+
+    @Test
     void concurrentDeliveriesCommitExactlyOneCard() throws Exception {
         insertApplication(id, 2);
-        var event = new DesignCompletedEvent(this, id, List.of(id));
+        insertMedical(id + 1);
+        var event = new DesignCompletedEvent(this, id, List.of(id, id + 1));
         var ready = new CountDownLatch(2);
         var start = new CountDownLatch(1);
         try (var workers = Executors.newFixedThreadPool(2)) {
@@ -94,11 +221,38 @@ class ProcessingApplicationCardMySqlTest {
             second.get(20, TimeUnit.SECONDS);
         }
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM production_record WHERE processing_application_id=?", Integer.class, id));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM production_record WHERE design_package_id=? AND product_id=?", Integer.class, id + 1, id + 1));
         assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM production_product WHERE processing_item_id=?", Integer.class, id));
         assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM production_process p JOIN production_record r ON r.id=p.production_record_id WHERE r.processing_application_id=?", Integer.class, id));
         assertThrows(org.springframework.dao.DuplicateKeyException.class, () -> jdbc.update(
                 "INSERT INTO production_record(record_no,order_type,design_package_id,design_package_code,production_batch_no,processing_application_id,order_id,status) VALUES (?,2,?,?,?,?,?,2030)",
                 "duplicate-" + id, id, "pkg", "261125", id, id));
+    }
+
+    @Test
+    void manualWorkbookRemainsArchivedAndProductionUsesSavedProductRows() {
+        insertApplication(id, 2);
+        long manualId = id + 100;
+        jdbc.update("INSERT INTO design_processing_application_document(id,application_id,revision,file_id,template_version,source,generated_at) "
+                + "VALUES (?,?,2,'manual-file','MANUAL','MANUAL',NOW())", manualId, id);
+        jdbc.update("UPDATE design_processing_application SET revision=2, archived_document_id=? WHERE id=?", manualId, id);
+        jdbc.update("UPDATE design_processing_application_item SET product_name='产品甲', spec_name='规格乙', color_name='白色' WHERE id=?", id);
+
+        listener.onDesignCompleted(new DesignCompletedEvent(this, id, List.of(id)));
+
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM production_product WHERE processing_item_id=? "
+                + "AND product_name='产品甲' AND spec_name='规格乙' AND color_name='白色' AND print_file_id=?", Integer.class, id, id));
+        assertEquals("manual-file", jdbc.queryForObject("SELECT d.file_id FROM design_processing_application a "
+                + "JOIN design_processing_application_document d ON d.id=a.archived_document_id WHERE a.id=?", String.class, id));
+    }
+
+    private void insertMedical(long packageId) {
+        jdbc.update("INSERT INTO design_package(id,order_id,order_code,package_code,package_seq,file_id) VALUES (?,?,?,?,?,?)",
+                packageId, id, "IT-" + id, "PK-" + packageId, (int) (packageId - id + 1), "medical-zip");
+        jdbc.update("INSERT INTO design_product(id,order_id,package_id,product_id,product_name,spec_id,product_category) VALUES (?,?,?,?,'器械',1,'17.1')",
+                packageId, id, packageId, packageId);
+        jdbc.update("INSERT INTO design_product_file(design_product_id,package_file_id,package_file_name) VALUES (?,?,'medical.stl')",
+                packageId, packageId);
     }
 
     private void insertApplication(long packageId, int quantity) {
@@ -113,7 +267,7 @@ class ProcessingApplicationCardMySqlTest {
 
     @TestConfiguration
     @EnableTransactionManagement
-    @MapperScan(basePackageClasses = {ProcessingApplicationMapper.class, ProductionRecordMapper.class,
+    @MapperScan(basePackageClasses = {OrderMainMapper.class, OrgMapper.class, ProcessingApplicationMapper.class, ProductionRecordMapper.class,
             ProductionProcessMapper.class, ProductionProductMapper.class})
     static class Config {
         @Bean DataSource dataSource() {
@@ -130,15 +284,15 @@ class ProcessingApplicationCardMySqlTest {
         }
         @Bean PlatformTransactionManager transactionManager(DataSource source) { return new DataSourceTransactionManager(source); }
         @Bean JdbcTemplate jdbc(DataSource source) { return new JdbcTemplate(source); }
-        @Bean OrderMainMapper orders() { return mock(OrderMainMapper.class); }
         @Bean DesignCompletedListener listener(OrderMainMapper orders, DesignPackageMapper packages,
+                DesignProductMapper designs, DesignProductFileMapper files,
                 ProcessingApplicationMapper apps, ProcessingApplicationItemMapper items, ProcessingApplicationDocumentMapper docs,
                 ProductionRecordMapper cards, ProductionProductMapper pieces, ProductionProcessMapper processes,
                 ApplicationEventPublisher events) {
             var codes = mock(CodeGeneratorService.class);
             when(codes.generate(anyString())).thenAnswer(call -> UUID.randomUUID().toString());
-            return new DesignCompletedListener(orders, packages, mock(DesignProductMapper.class),
-                    mock(DesignProductFileMapper.class), mock(ProductMapper.class), apps, items, docs,
+            return new DesignCompletedListener(orders, packages, designs,
+                    files, mock(ProductMapper.class), apps, items, docs,
                     cards, pieces, processes, codes, events);
         }
     }

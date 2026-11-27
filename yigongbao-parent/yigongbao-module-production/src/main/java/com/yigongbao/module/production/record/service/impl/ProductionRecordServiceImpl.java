@@ -2,6 +2,7 @@ package com.yigongbao.module.production.record.service.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -31,10 +32,12 @@ import com.yigongbao.module.design.mapper.ProcessingApplicationMapper;
 import com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper;
 import com.yigongbao.module.design.entity.DesignInstructionEntity;
 import com.yigongbao.module.design.entity.DesignPackageEntity;
+import com.yigongbao.module.production.listener.ProductionProgressReconciler;
 import com.yigongbao.module.design.mapper.DesignDrawingMapper;
 import com.yigongbao.module.design.mapper.DesignInstructionMapper;
 import com.yigongbao.module.design.mapper.DesignPackageMapper;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
+import com.yigongbao.module.order.helper.OrderQueryHelper;
 import com.yigongbao.module.production.record.vo.*;
 import com.yigongbao.module.system.user.entity.UserEntity;
 import com.yigongbao.module.system.user.mapper.UserMapper;
@@ -83,6 +86,7 @@ import java.time.LocalDateTime;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -124,6 +128,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     private final ConfigService configService;
     private final UserService userService;
     private final UserHospitalService userHospitalService;
+    private final OrderQueryHelper orderQueryHelper;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final IDeviceUsageCounterService deviceUsageCounterService;
@@ -153,21 +158,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (query.getOrderCreateTimeEnd() != null) {
             query.setOrderCreateTimeEnd(toExclusiveEndTime(query.getOrderCreateTimeEnd()));
         }
-        String scopeType = "ALL";
-        Long centerId = null;
-        if (query.getProcessingCenterId() == null) {
-            Long userId = StpUtil.getLoginIdAsLong();
-            DataScopeTypeEnum scope = userHospitalService.getDataScopeType(userId);
-            UserEntity user = userMapper.selectById(userId);
-            centerId = user == null ? null : user.getCenterId();
-            if (user != null && RoleCodeEnum.DESIGNER.getCode().equals(user.getRoleCode())) {
-                scopeType = "ALL";
-                centerId = null;
-            } else {
-                scopeType = scope == DataScopeTypeEnum.ALL ? "ALL" : "CENTER";
-            }
-        }
-        ProductionRecordStatisticsVO result = baseMapper.selectStatistics(query, scopeType, centerId);
+        var visibility = new LambdaQueryWrapper<ProductionRecordEntity>();
+        currentCardScope(null).applyTo(visibility);
+        ProductionRecordStatisticsVO result = baseMapper.selectStatistics(query, visibility);
         return result == null ? new ProductionRecordStatisticsVO() : result;
     }
 
@@ -196,11 +189,19 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (record == null) {
             throw new BusinessException(ErrorCodeEnum.PRODUCTION_RECORD_NOT_FOUND);
         }
+        return toReadableDetail(record);
+    }
+
+    private ProductionRecordVO toReadableDetail(ProductionRecordEntity record) {
+        CardReadAccess access = currentCardAccess(record.getOrderId(), record.getProcessingApplicationId() != null);
+        if (!access.cards().includes(record)) {
+            throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
+        }
         ProductionRecordVO vo = new ProductionRecordVO();
         BeanUtil.copyProperties(record, vo);
         OrderMainEntity detailOrder = orderMainMapper.selectById(record.getOrderId());
-        if (record.getProcessingApplicationId() != null) {
-            requireProcessingApplicationScope(record, detailOrder);
+        if (record.getProcessingApplicationId() != null && detailOrder == null) {
+            throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
         }
         if (detailOrder != null) {
             vo.setPublicOrderCode(detailOrder.getPublicOrderCode());
@@ -210,14 +211,14 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         fillStatusColors(vo);
         List<ProductionProductEntity> products = productMapper.selectList(
                 new LambdaQueryWrapper<ProductionProductEntity>()
-                        .eq(ProductionProductEntity::getProductionRecordId, id));
+                        .eq(ProductionProductEntity::getProductionRecordId, record.getId()));
         vo.setProducts(products.stream().map(this::toProductVO).collect(Collectors.toList()));
-        fillDesignFiles(vo, record);
+        fillDesignFiles(vo, record, access.archives().includes(record));
         fillFlowCardFile(vo, record);
         return vo;
     }
 
-    private void fillDesignFiles(ProductionRecordVO vo, ProductionRecordEntity record) {
+    private void fillDesignFiles(ProductionRecordVO vo, ProductionRecordEntity record, boolean canReadArchive) {
         Long designPackageId = record.getDesignPackageId();
         if (designPackageId == null) return;
         DesignPackageEntity pkg = designPackageMapper.selectById(designPackageId);
@@ -230,7 +231,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             vo.setDataPackageFile(pkgFile);
 
             if (record.getProcessingApplicationId() != null) {
-                fillArchivedApplication(vo, record);
+                if (canReadArchive) {
+                    fillArchivedApplication(vo, record);
+                }
                 return;
             }
             DesignInstructionEntity instruction = designInstructionMapper.selectOne(
@@ -261,18 +264,6 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                 drawFile.setDownloadUrl(fileService.generateDownloadUrl(url, null));
                 vo.setDrawingFile(drawFile);
             }
-        }
-    }
-
-    private void requireProcessingApplicationScope(ProductionRecordEntity record, OrderMainEntity order) {
-        Long userId = StpUtil.getLoginIdAsLong();
-        UserEntity user = userMapper.selectById(userId);
-        if (user == null || order == null) throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
-        if (RoleCodeEnum.DESIGNER.getCode().equals(user.getRoleCode())
-                || userHospitalService.getDataScopeType(userId) == DataScopeTypeEnum.ALL
-                || record.getProcessingCenterId() == null) return;
-        if (user.getCenterId() == null || !Objects.equals(order.getCenterId(), user.getCenterId())) {
-            throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
         }
     }
 
@@ -309,7 +300,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (record == null) {
             throw new BusinessException(ErrorCodeEnum.PRODUCTION_RECORD_NOT_FOUND);
         }
-        return getRecordDetail(record.getId());
+        return toReadableDetail(record);
     }
 
     /** 获取流转卡二维码内容 */
@@ -325,9 +316,6 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     /** 分页查询流转卡列表；支持关键字和时间范围过滤，批量关联查询避免 N+1 */
     @Override
     public IPage<ProductionRecordVO> pageRecords(ProductionRecordPageDTO dto) {
-        Long currentUserId = StpUtil.getLoginIdAsLong();
-        UserEntity currentUser = userMapper.selectById(currentUserId);
-
         Page<ProductionRecordEntity> page = new Page<>(dto.getPageNum(), dto.getPageSize());
         LambdaQueryWrapper<ProductionRecordEntity> wrapper = new LambdaQueryWrapper<ProductionRecordEntity>()
                 .orderByDesc(ProductionRecordEntity::getCreateTime);
@@ -344,18 +332,8 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                 wrapper.eq(ProductionRecordEntity::getStatus, dto.getStatus());
             }
         }
-        // 数据权限过滤
-        if (dto.getProcessingCenterId() != null) {
-            // 前端或管理员指定加工中心时精确过滤
-            wrapper.eq(ProductionRecordEntity::getProcessingCenterId, dto.getProcessingCenterId());
-        } else {
-            // 使用统一数据权限机制
-            DataScopeTypeEnum scopeType = userHospitalService.getDataScopeType(currentUserId);
-            if (currentUser != null && RoleCodeEnum.DESIGNER.getCode().equals(currentUser.getRoleCode())) {
-                scopeType = DataScopeTypeEnum.ALL;
-            }
-            buildDataScopeCondition(wrapper, currentUser, scopeType);
-        }
+        currentCardScope(null).applyTo(wrapper);
+        wrapper.eq(dto.getProcessingCenterId() != null, ProductionRecordEntity::getProcessingCenterId, dto.getProcessingCenterId());
         if (dto.getKeyword() != null && !dto.getKeyword().isBlank()) {
             String kw = dto.getKeyword();
             wrapper.and(w -> w
@@ -472,6 +450,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         // 后续下载不能再次覆盖生产员、加工中心或订单处理人，也不能重复触发状态流转和认领通知。
         if (NORMAL_PRODUCTION_STATUSES.contains(record.getStatus())
                 && !FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(record.getStatus())) {
+            if (!sessionPermissions().contains("manufacture:Download")
+                    || !currentCardScope(record.getOrderId()).includes(record)) {
+                throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
+            }
             log.info("重复下载设计数据包，跳过流转卡认领: recordId={}, designPackageId={}, status={}",
                     recordId, designPackageId, record.getStatus());
             return designPackage.getFileUrl();
@@ -488,6 +470,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (currentUser == null) {
             log.warn("接单失败，当前用户不存在: recordId={}, userId={}", recordId, userId);
             throw new BusinessException(ErrorCodeEnum.USER_NOT_FOUND);
+        }
+        if (!isClaimRole(currentUser) || !sessionPermissions().contains("manufacture:Download")
+                || (record.getProcessingCenterId() != null && !Objects.equals(record.getProcessingCenterId(), currentUser.getCenterId()))) {
+            throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
         }
         if (currentUser.getCenterId() == null || StrUtil.isBlank(currentUser.getCenterName())) {
             log.warn("接单失败，生产员未绑定有效生产中心: recordId={}, userId={}, centerId={}, centerName={}",
@@ -561,15 +547,17 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void triggerFlowIfAllReach(Long orderId, Integer requiredStatus, FlowActionEnum action) {
         triggerFlowIfAllReach(orderId, null, requiredStatus, action);
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void triggerFlowIfAllReach(Long orderId, Long batchId, Integer requiredStatus, FlowActionEnum action) {
         ProductionScope scope = productionScope(orderId, batchId);
         if (scope == null) {
-            log.info("订单存在追加设计数据包，跳过原始流转卡聚合推进: orderId={}", orderId);
+            log.info("订单存在追加设计数据包，跳过非当前投产批次的流转卡聚合推进: orderId={}", orderId);
             return;
         }
         long totalActive = count(scope.query()
@@ -579,6 +567,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                         FlowStatusEnum.CANCELLED.getValue()));
         if (totalActive == 0) {
             return;
+        }
+        // 非医疗打印可跨阶段进入质检。多卡并行时，本事务的快照也可能尚未看见另一张卡已完成。
+        if (totalActive > 1 || action == FlowActionEnum.COMPLETE_PRINT) {
+            eventPublisher.publishEvent(new ProductionProgressReconciler.CardsAdvanced(orderId, batchId));
         }
         List<Integer> reachedStatuses = getReachedOrBeyondStatuses(requiredStatus);
         long reachedCount = count(scope.query()
@@ -597,15 +589,17 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void triggerFlowIfAllExact(Long orderId, Integer exactStatus, FlowActionEnum action) {
         triggerFlowIfAllExact(orderId, null, exactStatus, action);
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void triggerFlowIfAllExact(Long orderId, Long batchId, Integer exactStatus, FlowActionEnum action) {
         ProductionScope scope = productionScope(orderId, batchId);
         if (scope == null) {
-            log.info("订单存在追加设计数据包，跳过原始流转卡精确聚合推进: orderId={}", orderId);
+            log.info("订单存在追加设计数据包，跳过非当前投产批次的流转卡精确聚合推进: orderId={}", orderId);
             return;
         }
         long totalActive = count(scope.query()
@@ -632,18 +626,20 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void reconcileOrderProductionStatus(Long orderId) {
         reconcileOrderProductionStatus(orderId, null);
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void reconcileOrderProductionStatus(Long orderId, Long batchId) {
         if (orderId == null) {
             return;
         }
         ProductionScope scope = productionScope(orderId, batchId);
         if (scope == null) {
-            log.info("订单存在追加设计数据包，跳过原始流转卡状态补偿: orderId={}", orderId);
+            log.info("订单存在追加设计数据包，跳过非当前投产批次的流转卡状态补偿: orderId={}", orderId);
             return;
         }
         OrderMainEntity order = orderMainMapper.selectById(orderId);
@@ -651,10 +647,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             return;
         }
 
-        List<ProductionRecordEntity> records = list(scope.query());
-        Integer targetStatus = records.stream()
+        List<ProductionRecordEntity> activeRecords = list(scope.query()).stream()
+                .filter(card -> isActiveNormalProductionStatus(card.getStatus())).toList();
+        Integer targetStatus = activeRecords.stream()
                 .map(ProductionRecordEntity::getStatus)
-                .filter(this::isActiveNormalProductionStatus)
                 .min(Comparator.comparingInt(NORMAL_PRODUCTION_STATUSES::indexOf))
                 .orElse(null);
         if (targetStatus == null) {
@@ -664,7 +660,11 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
 
         int currentIndex = NORMAL_PRODUCTION_STATUSES.indexOf(order.getStatus());
         int targetIndex = NORMAL_PRODUCTION_STATUSES.indexOf(targetStatus);
-        if (currentIndex < 0 || targetIndex < 0 || currentIndex >= targetIndex) {
+        if (currentIndex < 0 || targetIndex < 0) return;
+        if (targetStatus >= FlowStatusEnum.QC_IN_PROGRESS.getValue()) {
+            recordProductionEndTime(order, activeRecords);
+        }
+        if (currentIndex >= targetIndex) {
             return;
         }
 
@@ -689,6 +689,24 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         }
     }
 
+    /** 主单生产结束时间取本次所有有效卡实际进入质检的最晚时间。 */
+    private void recordProductionEndTime(OrderMainEntity order, List<ProductionRecordEntity> cards) {
+        LocalDateTime lastFinished = null;
+        for (ProductionRecordEntity card : cards) {
+            LocalDateTime finished = ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(card.getOrderType())
+                    ? card.getPrintFinishTime() : card.getPostProcessingEndTime();
+            if (finished == null) return;
+            if (lastFinished == null || finished.isAfter(lastFinished)) lastFinished = finished;
+        }
+        if (lastFinished != null && (order.getProductionEndTime() == null || lastFinished.isAfter(order.getProductionEndTime()))) {
+            LocalDateTime finish = lastFinished;
+            orderMainMapper.update(null, new LambdaUpdateWrapper<OrderMainEntity>()
+                    .eq(OrderMainEntity::getId, order.getId()).and(time -> time.isNull(OrderMainEntity::getProductionEndTime)
+                            .or().lt(OrderMainEntity::getProductionEndTime, finish))
+                    .set(OrderMainEntity::getProductionEndTime, lastFinished));
+        }
+    }
+
     private record ProductionScope(Long orderId, boolean includeOriginal, List<Long> batchIds) {
         LambdaQueryWrapper<ProductionRecordEntity> query() {
             var query = new LambdaQueryWrapper<ProductionRecordEntity>().eq(ProductionRecordEntity::getOrderId, orderId);
@@ -703,16 +721,16 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     }
 
     private ProductionScope productionScope(Long orderId, Long batchId) {
-        List<Long> initialBatches = baseMapper.selectInitialDesignBatchIds(orderId);
-        if (batchId != null && !initialBatches.contains(batchId)) {
-            return new ProductionScope(orderId, false, List.of(batchId));
+        // 与设计交接串行。锁定读可在较早开始的生产事务内看到刚交接的新批次。
+        orderMainMapper.selectByIdForUpdate(orderId);
+        if (baseMapper.hasPendingLaterPackage(orderId)) return null;
+        Long latestAppend = baseMapper.selectLatestDispatchedAppendId(orderId);
+        if (latestAppend != null) {
+            return latestAppend.equals(batchId) ? new ProductionScope(orderId, false, List.of(latestAppend)) : null;
         }
-        // 后续追加重新打开了订单，旧卡的操作不能越过这一批的新设计或生产。
-        boolean hasLaterPackage = designPackageMapper.selectCount(new LambdaQueryWrapper<DesignPackageEntity>()
-                .eq(DesignPackageEntity::getOrderId, orderId)
-                .isNotNull(DesignPackageEntity::getBatchId)
-                .notIn(!initialBatches.isEmpty(), DesignPackageEntity::getBatchId, initialBatches)) > 0;
-        return hasLaterPackage ? null : new ProductionScope(orderId, true, initialBatches);
+        List<Long> initialBatches = baseMapper.selectInitialDesignBatchIds(orderId);
+        if (batchId != null && !initialBatches.contains(batchId)) return null;
+        return new ProductionScope(orderId, true, initialBatches);
     }
 
     /** 返回已达到或超过指定状态的所有状态码（状态机单向推进） */
@@ -1360,16 +1378,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                         ProductionProcessEntity::getProcessType,
                         process -> process,
                         (first, ignored) -> first));
-        List<ProcessTypeEnum> expectedTypes = new ArrayList<>();
-        expectedTypes.add(ProcessTypeEnum.PRINT);
-        if (ProductionConstants.ORDER_TYPE_MEDICAL.equals(orderType)) {
-            expectedTypes.add(ProcessTypeEnum.WASH);
-            expectedTypes.add(ProcessTypeEnum.CURE);
-            expectedTypes.add(ProcessTypeEnum.CLEAN_DRY);
-        }
-        expectedTypes.add(ProcessTypeEnum.PACK);
-
-        return expectedTypes.stream().map(type -> processByType.computeIfAbsent(type.getCode(), code -> {
+        return ProcessTypeEnum.forProductionType(orderType).stream().map(type -> processByType.computeIfAbsent(type.getCode(), code -> {
             ProductionProcessEntity process = new ProductionProcessEntity();
             process.setProductionRecordId(record.getId());
             process.setProcessType(code);
@@ -1525,49 +1534,87 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         }
     }
 
-    /**
-     * 根据数据范围类型向查询条件注入数据权限过滤
-     * CENTER：未分配流转卡全员可见（用于接单），已分配的按订单 center_id 过滤
-     * ALL：不做限制
-     */
-    private void buildDataScopeCondition(LambdaQueryWrapper<ProductionRecordEntity> wrapper,
-                                         UserEntity currentUser,
-                                         DataScopeTypeEnum scopeType) {
-        if (currentUser == null) {
-            log.warn("当前用户信息为空，数据权限过滤返回空列表");
-            wrapper.apply("1 = 0");
-            return;
+    private static final Set<String> PRODUCTION_READ_PERMISSIONS = Set.of(
+            "manufacture:View", "manufacture:Flow", "manufacture:Download", "Quality", "storage:View");
+
+    private Collection<?> sessionPermissions() {
+        Object permissions = StpUtil.getSession().get("permissions");
+        return permissions instanceof Collection<?> codes ? codes : List.of();
+    }
+
+    private record CardReadAccess(CardScope cards, CardScope archives) {}
+    private static final CardScope ASSIGNED_CARDS = new CardScope(true, null, List.of(), false);
+    private static final CardScope NO_CARDS = new CardScope(false, null, List.of(), false);
+
+    private CardScope currentCardScope(Long orderId) {
+        return currentCardAccess(orderId, false).cards();
+    }
+
+    /** 每种读取权限使用自己的数据范围，设计师查看生产卡不自动授予加工申请档案。 */
+    private CardReadAccess currentCardAccess(Long orderId, boolean withArchive) {
+        Long userId = StpUtil.getLoginIdAsLong();
+        UserEntity user = userMapper.selectById(userId);
+        if (user == null) throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
+        Collection<?> permissions = sessionPermissions();
+        boolean productionRead = permissions.stream().anyMatch(PRODUCTION_READ_PERMISSIONS::contains);
+        boolean designer = (RoleCodeEnum.DESIGNER.getCode().equals(user.getRoleCode())
+                || RoleCodeEnum.DESIGNER_MANAGER.getCode().equals(user.getRoleCode())) && permissions.contains("design:View");
+        boolean orderRead = permissions.contains("order:View");
+        if (!productionRead && !designer && !orderRead) throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
+
+        boolean designArchive = designer && permissions.contains("design:ProcessingApplicationView");
+        if (designer && (!withArchive || designArchive || (!productionRead && !orderRead))) {
+            return new CardReadAccess(ASSIGNED_CARDS, designArchive ? ASSIGNED_CARDS : NO_CARDS);
+        }
+        boolean canClaim = permissions.contains("manufacture:Download") && isClaimRole(user)
+                && user.getCenterId() != null && StrUtil.isNotBlank(user.getCenterName());
+        CardScope business = businessCardScope(orderId, userId, user, productionRead, canClaim);
+        return new CardReadAccess(designer ? ASSIGNED_CARDS : business, business);
+    }
+
+    /** 生产/质检/仓储按卡片中心，订单入口沿用订单自身的数据权限。 */
+    private CardScope businessCardScope(Long orderId, Long userId, UserEntity user, boolean productionRead, boolean canClaim) {
+        DataScopeTypeEnum scope = userHospitalService.getDataScopeType(userId);
+        if (scope == DataScopeTypeEnum.ALL) return new CardScope(true, null, List.of(), canClaim);
+        if (productionRead || scope == DataScopeTypeEnum.CENTER) {
+            return new CardScope(false, user.getCenterId(), List.of(), canClaim);
+        }
+        var orders = new LambdaQueryWrapper<OrderMainEntity>().select(OrderMainEntity::getId)
+                .eq(orderId != null, OrderMainEntity::getId, orderId);
+        orderQueryHelper.buildDataScopeCondition(orders, userId, scope);
+        List<Long> orderIds = orderMainMapper.selectList(orders).stream().map(OrderMainEntity::getId).toList();
+        return new CardScope(false, null, orderIds, false);
+    }
+
+    private static boolean isClaimRole(UserEntity user) {
+        return user.getRoleCode() != null && DEVICE_OPERATION_ROLES.contains(user.getRoleCode());
+    }
+
+    private record CardScope(boolean allAssigned, Long centerId, List<Long> orderIds, boolean canClaim) {
+        boolean includes(ProductionRecordEntity card) {
+            if (card.getProcessingCenterId() == null) {
+                return canClaim && FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(card.getStatus());
+            }
+            return allAssigned || Objects.equals(centerId, card.getProcessingCenterId())
+                    || (card.getOrderId() != null && orderIds.contains(card.getOrderId()));
         }
 
-        switch (scopeType) {
-            case CENTER:
-                Long centerId = currentUser.getCenterId();
-                if (centerId != null) {
-                    // 先查出本加工中心的订单ID列表
-                    List<Long> centerOrderIds = orderMainMapper.selectList(
-                        new LambdaQueryWrapper<OrderMainEntity>()
-                            .eq(OrderMainEntity::getCenterId, centerId)
-                            .select(OrderMainEntity::getId))
-                        .stream().map(OrderMainEntity::getId).collect(Collectors.toList());
-
-                    // 未分配的全员可见 OR 订单属于本加工中心
-                    wrapper.and(w -> {
-                        w.isNull(ProductionRecordEntity::getProcessingCenterId);
-                        if (!centerOrderIds.isEmpty()) {
-                            w.or().in(ProductionRecordEntity::getOrderId, centerOrderIds);
-                        }
-                    });
+        void applyTo(LambdaQueryWrapper<ProductionRecordEntity> query) {
+            query.and(visible -> {
+                if (allAssigned) {
+                    visible.isNotNull(ProductionRecordEntity::getProcessingCenterId);
+                } else if (centerId != null) {
+                    visible.eq(ProductionRecordEntity::getProcessingCenterId, centerId);
+                } else if (!orderIds.isEmpty()) {
+                    visible.isNotNull(ProductionRecordEntity::getProcessingCenterId).in(ProductionRecordEntity::getOrderId, orderIds);
                 } else {
-                    // 未绑定加工中心，只能看未分配的
-                    wrapper.isNull(ProductionRecordEntity::getProcessingCenterId);
+                    visible.apply("1=0");
                 }
-                break;
-            case ALL:
-                break;
-            default:
-                log.warn("生产模块不支持的数据权限类型，降级为 CENTER: scopeType={}", scopeType);
-                buildDataScopeCondition(wrapper, currentUser, DataScopeTypeEnum.CENTER);
-                break;
+                if (canClaim) {
+                    visible.or(card -> card.isNull(ProductionRecordEntity::getProcessingCenterId)
+                            .eq(ProductionRecordEntity::getStatus, FlowStatusEnum.DESIGN_COMPLETED.getValue()));
+                }
+            });
         }
     }
 

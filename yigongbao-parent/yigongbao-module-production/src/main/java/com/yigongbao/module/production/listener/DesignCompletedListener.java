@@ -48,6 +48,8 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -89,8 +91,8 @@ public class DesignCompletedListener {
     public void onDesignCompleted(DesignCompletedEvent event) {
         Long orderId = event.getOrderId();
 
-        // 查询订单信息
-        OrderMainEntity order = orderMainMapper.selectById(orderId);
+        // 与设计交接和路线修改共用主单锁，重放按相同顺序锁定本次数据包。
+        OrderMainEntity order = orderMainMapper.selectByIdForUpdate(orderId);
         if (order == null) {
             log.warn("订单不存在，跳过流转卡创建: orderId={}", orderId);
             return;
@@ -107,19 +109,29 @@ public class DesignCompletedListener {
         if (!PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())) {
             return;
         }
-        boolean nonMedical = ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(order.getOrderType());
-        if (nonMedical && event.getPackageIds() == null) {
-            throw new BusinessException("非器械生产交接缺少本次数据包范围");
-        }
         LambdaQueryWrapper<DesignPackageEntity> packageQuery = new LambdaQueryWrapper<DesignPackageEntity>()
                 .eq(DesignPackageEntity::getOrderId, orderId);
         if (event.getPackageIds() != null) {
             packageQuery.in(DesignPackageEntity::getId, event.getPackageIds());
         }
-        packageQuery.orderByAsc(DesignPackageEntity::getId);
+        packageQuery.orderByAsc(DesignPackageEntity::getId).last("FOR UPDATE");
         List<DesignPackageEntity> packages = designPackageMapper.selectList(packageQuery);
-        if (nonMedical && packages.size() != Set.copyOf(event.getPackageIds()).size()) {
-            throw new BusinessException("部分加工申请数据包不存在或不属于本单");
+        if (event.getPackageIds() != null && packages.size() != Set.copyOf(event.getPackageIds()).size()) {
+            throw new BusinessException("部分投产数据包不存在或不属于本单");
+        }
+        Map<Long, Integer> packageTypes = new HashMap<>();
+        for (DesignPackageEntity pkg : packages) {
+            Integer type = designPackageMapper.selectAssociatedType(orderId, pkg.getId());
+            if (type == null) {
+                throw new BusinessException("数据包 " + pkg.getPackageCode() + " 缺少生产资料");
+            }
+            if (!ProductionConstants.ORDER_TYPE_MEDICAL.equals(type) && !ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(type)) {
+                throw new BusinessException("数据包 " + pkg.getPackageCode() + " 的生产资料来源冲突");
+            }
+            if (event.getPackageIds() == null && ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(type)) {
+                throw new BusinessException("非器械生产交接缺少本次数据包范围");
+            }
+            packageTypes.put(pkg.getId(), type);
         }
 
         if (packages.isEmpty()) {
@@ -130,7 +142,8 @@ public class DesignCompletedListener {
         List<Long> createdRecordIds = new ArrayList<>();
         for (DesignPackageEntity pkg : packages) {
             try {
-                if (nonMedical) {
+                Integer productionType = packageTypes.get(pkg.getId());
+                if (ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(productionType)) {
                     ProductionRecordEntity created = createApplicationCard(order, pkg);
                     if (created != null) {
                         createdRecordIds.add(created.getId());
@@ -141,18 +154,11 @@ public class DesignCompletedListener {
                     groupByProductId(pkg.getId());
 
                 if (groupedByProduct.isEmpty()) {
-                    log.warn("数据包无有效产品，跳过流转卡创建: packageId={}, packageCode={}",
-                        pkg.getId(), pkg.getPackageCode());
-                    continue;
+                    throw new BusinessException("医疗器械数据包 " + pkg.getPackageCode() + " 缺少打印产品");
                 }
 
-                // 批量查询该数据包下已存在的流转卡（幂等性检查优化）
-                List<ProductionRecordEntity> existingRecords = recordMapper.selectList(
-                    new LambdaQueryWrapper<ProductionRecordEntity>()
-                        .eq(ProductionRecordEntity::getDesignPackageId, pkg.getId()));
-                Set<Long> existingProductIds = existingRecords.stream()
-                    .map(ProductionRecordEntity::getProductId)
-                    .collect(Collectors.toSet());
+                Set<Long> existingProductIds = existingMedicalProductIds(pkg.getId(), groupedByProduct.keySet(),
+                        event.getPackageIds() != null);
 
                 for (Map.Entry<Long, List<DesignProductEntity>> entry : groupedByProduct.entrySet()) {
                     Long productId = entry.getKey();
@@ -175,7 +181,7 @@ public class DesignCompletedListener {
                     int productCount = createProductRecords(record, productDesigns);
 
                     // 创建工序记录
-                    createProcessRecords(record.getId(), order.getOrderType());
+                    createProcessRecords(record.getId(), record.getOrderType());
 
                     // 更新流转卡产品总数和二维码
                     record.setTotalProductCount(productCount);
@@ -205,6 +211,28 @@ public class DesignCompletedListener {
         }
     }
 
+    private Set<Long> existingMedicalProductIds(Long packageId, Set<Long> plannedIds, boolean scopedHandoff) {
+        var existing = recordMapper.selectList(new LambdaQueryWrapper<ProductionRecordEntity>()
+                .eq(ProductionRecordEntity::getDesignPackageId, packageId).last("FOR UPDATE"));
+        Set<Long> productIds = new HashSet<>();
+        for (ProductionRecordEntity card : existing) {
+            if (card.getProcessingApplicationId() != null || !ProductionConstants.ORDER_TYPE_MEDICAL.equals(card.getOrderType())
+                    || !plannedIds.contains(card.getProductId()) || !productIds.add(card.getProductId())) {
+                throw new BusinessException("已有流转卡与本次医疗器械打印产品不一致");
+            }
+            if (scopedHandoff) {
+                var pieces = productMapper.selectList(new LambdaQueryWrapper<ProductionProductEntity>()
+                        .eq(ProductionProductEntity::getProductionRecordId, card.getId()).last("FOR UPDATE"));
+                if (pieces.isEmpty() || !Objects.equals(card.getTotalProductCount(), pieces.size())
+                        || pieces.stream().anyMatch(piece -> piece.getProcessingItemId() != null)) {
+                    throw new BusinessException("已有医疗器械生产件与流转卡不一致");
+                }
+                verifyProcessRoute(card);
+            }
+        }
+        return productIds;
+    }
+
     private void publishAfterCommit(ProductionCardsCreatedEvent event) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             eventPublisher.publishEvent(event);
@@ -229,21 +257,20 @@ public class DesignCompletedListener {
      */
     private ProductionRecordEntity createProductionRecord(OrderMainEntity order, DesignPackageEntity pkg,
                                                           Long productId, List<DesignProductEntity> designProducts) {
-        // 获取产品名称
-        String productName = designProducts.get(0).getProductName();
-
-        // 查询产品主数据获取类别信息
-        ProductEntity productMaster = basicProductMapper.selectById(productId);
-        String productCategory = null;
-        String productCategoryName = null;
-        if (productMaster != null) {
-            productCategory = productMaster.getCategory();
-            productCategoryName = productMaster.getCategoryName();
-        } else {
-            log.warn("产品主数据不存在，产品类别信息将为空: productId={}, productName={}", productId, productName);
+        DesignProductEntity design = designProducts.get(0);
+        String productName = design.getProductName();
+        // 图纸按设计时的分类生成。旧打印信息未保存分类时才查主数据。
+        String productCategory = design.getProductCategory();
+        String productCategoryName = design.getProductCategoryName();
+        if (productCategory == null || productCategory.isBlank()) {
+            ProductEntity productMaster = basicProductMapper.selectById(productId);
+            if (productMaster != null) {
+                productCategory = productMaster.getCategory();
+                productCategoryName = productMaster.getCategoryName();
+            }
         }
 
-        ProductionRecordEntity record = newCard(order, pkg);
+        ProductionRecordEntity record = newCard(order, pkg, ProductionConstants.ORDER_TYPE_MEDICAL);
 
         // 从设计产品中提取材质信息
         String material = extractMaterialFromDesignProducts(designProducts);
@@ -263,13 +290,13 @@ public class DesignCompletedListener {
         return record;
     }
 
-    private ProductionRecordEntity newCard(OrderMainEntity order, DesignPackageEntity pkg) {
+    private ProductionRecordEntity newCard(OrderMainEntity order, DesignPackageEntity pkg, Integer productionType) {
         // 构建流转卡实体
         ProductionRecordEntity record = new ProductionRecordEntity();
         record.setRecordNo(codeGeneratorService.generate(ProductionConstants.PRODUCTION_RECORD_NO));
         record.setOrderId(order.getId());
         record.setOrderCode(order.getOrderCode());
-        record.setOrderType(order.getOrderType());
+        record.setOrderType(productionType);
         record.setDesignPackageId(pkg.getId());
         record.setBatchId(pkg.getBatchId());
         record.setDesignPackageCode(pkg.getPackageCode());
@@ -291,13 +318,24 @@ public class DesignCompletedListener {
         ProcessingApplicationEntity application = applicationMapper.selectOne(new LambdaQueryWrapper<ProcessingApplicationEntity>()
                 .eq(ProcessingApplicationEntity::getOrderId, order.getId())
                 .eq(ProcessingApplicationEntity::getPackageId, pkg.getId()).last("FOR UPDATE"));
-        if (application == null || !"ARCHIVED".equals(application.getStatus()) || application.getArchivedDocumentId() == null) {
+        if (application == null) {
+            var issued = recordMapper.selectList(new LambdaQueryWrapper<ProductionRecordEntity>()
+                    .eq(ProductionRecordEntity::getDesignPackageId, pkg.getId()).last("FOR UPDATE"));
+            if (!issued.isEmpty() && issued.stream().allMatch(card -> Objects.equals(card.getOrderId(), order.getId())
+                    && ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(card.getOrderType())
+                    && card.getProductId() != null && card.getProcessingApplicationId() == null)) {
+                return null;
+            }
+        }
+        if (application == null || !"ARCHIVED".equals(application.getStatus()) || application.getArchivedDocumentId() == null
+                || !Objects.equals(application.getPackageId(), pkg.getId()) || !Objects.equals(application.getOrderId(), order.getId())) {
             throw new BusinessException("数据包 " + pkg.getPackageCode() + " 缺少已归档的加工申请单");
         }
         ProcessingApplicationDocumentEntity document = applicationDocumentMapper.selectOne(new LambdaQueryWrapper<ProcessingApplicationDocumentEntity>()
                 .eq(ProcessingApplicationDocumentEntity::getId, application.getArchivedDocumentId()).last("FOR UPDATE"));
         if (document == null || !Objects.equals(application.getId(), document.getApplicationId())
-                || !Objects.equals(application.getRevision(), document.getRevision()) || document.getFileId() == null) {
+                || !Objects.equals(application.getRevision(), document.getRevision())
+                || document.getFileId() == null || document.getFileId().isBlank()) {
             throw new BusinessException("加工申请归档文件与内容版本不一致");
         }
         List<ProcessingApplicationItemEntity> items = applicationItemMapper.selectList(
@@ -320,18 +358,21 @@ public class DesignCompletedListener {
                 .eq(ProductionRecordEntity::getDesignPackageId, pkg.getId()).last("FOR UPDATE"));
         if (!existing.isEmpty()) {
             ProductionRecordEntity card = existing.get(0);
-            if (existing.size() != 1 || !Objects.equals(card.getProcessingApplicationId(), application.getId())
+            if (existing.size() != 1 || !ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(card.getOrderType())
+                    || card.getProductId() != null || !Objects.equals(card.getProcessingApplicationId(), application.getId())
                     || !Objects.equals(card.getTotalProductCount(), (int) total)) {
                 throw new BusinessException("已有流转卡与本次加工申请不一致");
             }
             verifyApplicationProducts(card.getId(), items);
+            verifyProcessRoute(card);
             return null;
         }
-        ProductionRecordEntity record = newCard(order, pkg);
+        ProductionRecordEntity record = newCard(order, pkg, ProductionConstants.ORDER_TYPE_NON_MEDICAL);
         record.setProcessingApplicationId(application.getId());
         record.setProductName("加工申请");
         record.setExpectedDeliveryDate(application.getDeliveryTime());
-        record.setMaterial(items.stream().map(ProcessingApplicationItemEntity::getMaterialName)
+        record.setMaterial(items.stream().map(item -> item.getColorName() == null ? item.getMaterialName()
+                        : item.getColorName() + item.getMaterialName())
                 .distinct().collect(Collectors.joining("、")));
         record.setTotalProductCount((int) total);
         record.setQrCodeUrl("RECORD:" + record.getRecordNo() + "|BATCH:" + record.getProductionBatchNo());
@@ -346,13 +387,15 @@ public class DesignCompletedListener {
                 product.setProcessingItemId(item.getId());
                 product.setPrintFileId(item.getPackageFileId());
                 product.setFileName(filename);
-                product.setProductName(displayName);
+                product.setProductName(item.getProductName() == null ? displayName : item.getProductName());
+                product.setSpecName(item.getSpecName());
+                product.setColorName(item.getColorName());
                 product.setMaterialName(item.getMaterialName());
                 product.setStatus(ProductStatusEnum.PENDING.getCode());
                 productMapper.insert(product);
             }
         }
-        createProcessRecords(record.getId(), order.getOrderType());
+        createProcessRecords(record.getId(), record.getOrderType());
         return record;
     }
 
@@ -367,10 +410,24 @@ public class DesignCompletedListener {
                     Objects.equals(item.getId(), product.getProcessingItemId())
                     && Objects.equals(item.getPackageFileId(), product.getPrintFileId())
                     && Objects.equals(item.getFileName(), product.getFileName())
+                    && (item.getProductName() == null || Objects.equals(item.getProductName(), product.getProductName()))
+                    && Objects.equals(item.getSpecName(), product.getSpecName())
+                    && Objects.equals(item.getColorName(), product.getColorName())
                     && Objects.equals(item.getMaterialName(), product.getMaterialName())).count();
             if (count != item.getQuantity()) {
                 throw new BusinessException("已有生产件与加工申请行不一致");
             }
+        }
+    }
+
+    private void verifyProcessRoute(ProductionRecordEntity card) {
+        var existing = processMapper.selectList(new LambdaQueryWrapper<ProductionProcessEntity>()
+                .eq(ProductionProcessEntity::getProductionRecordId, card.getId())
+                .orderByAsc(ProductionProcessEntity::getProcessOrder).last("FOR UPDATE"));
+        List<String> expected = ProcessTypeEnum.forProductionType(card.getOrderType()).stream()
+                .map(ProcessTypeEnum::getCode).toList();
+        if (!expected.equals(existing.stream().map(ProductionProcessEntity::getProcessType).toList())) {
+            throw new BusinessException("已有工序与流转卡生产类型不一致");
         }
     }
 
@@ -478,14 +535,7 @@ public class DesignCompletedListener {
      */
     private void createProcessRecords(Long recordId, Integer orderType) {
         // 根据订单类型确定工序列表
-        List<ProcessTypeEnum> processTypes = new ArrayList<>();
-        processTypes.add(ProcessTypeEnum.PRINT);
-        if (ProductionConstants.ORDER_TYPE_MEDICAL.equals(orderType)) {
-            processTypes.add(ProcessTypeEnum.WASH);
-            processTypes.add(ProcessTypeEnum.CURE);
-            processTypes.add(ProcessTypeEnum.CLEAN_DRY);
-        }
-        processTypes.add(ProcessTypeEnum.PACK);
+        List<ProcessTypeEnum> processTypes = ProcessTypeEnum.forProductionType(orderType);
 
         // 创建工序记录
         for (int i = 0; i < processTypes.size(); i++) {

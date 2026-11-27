@@ -29,6 +29,9 @@ public interface FlowOrderService {
      */
     OrderMainEntity getById(Long id);
 
+    /** 当前交接范围的生产类型；没有有效流转卡时为空。 */
+    Integer getCurrentProductionType(Long orderId);
+
     /**
      * 更新订单阶段和状态
      * 供状态机执行完状态转换后调用，落库新的阶段和状态

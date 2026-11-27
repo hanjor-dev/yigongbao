@@ -23,7 +23,7 @@ public class ProductionRecordEntity extends BaseEntity {
     private Long orderId;
     /** 订单编号（冗余） */
     private String orderCode;
-    /** 订单类型（1=医疗器械，2=非医疗器械） */
+    /** 建卡时的数据包生产类型（1=医疗器械，2=非医疗器械）。 */
     private Integer orderType;
     /** 关联设计数据包ID */
     private Long designPackageId;

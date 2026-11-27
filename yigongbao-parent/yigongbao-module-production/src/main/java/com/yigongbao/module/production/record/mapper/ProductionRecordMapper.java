@@ -2,8 +2,10 @@ package com.yigongbao.module.production.record.mapper;
 
 import java.util.List;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.yigongbao.flow.mapper.FlowOrderMapper;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
 import com.yigongbao.module.production.warehouse.dto.ListWarehouseDTO;
 import com.yigongbao.module.production.warehouse.dto.ListWarehouseProductDTO;
@@ -26,10 +28,22 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntity> {
 
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM design_package p
+                JOIN design_package_batch b ON b.id=p.batch_id AND b.order_id=p.order_id
+                WHERE p.order_id=#{orderId} AND p.is_deleted=0 AND b.is_deleted=0
+                  AND b.status IN ('UPLOADING','PRINT_INFO_EDITING')
+                  AND (b.source_order_status IS NULL OR b.source_order_status<>2020) FOR UPDATE)
+            """)
+    boolean hasPendingLaterPackage(@Param("orderId") Long orderId);
+
     /** 原始设计尚未投产时创建的追加包，与原始包一同交接。 */
-    @Select("SELECT id FROM design_package_batch WHERE order_id=#{orderId} AND source_order_status=2020 AND is_deleted=0")
+    @Select("SELECT id FROM design_package_batch WHERE order_id=#{orderId} AND source_order_status=2020 AND status<>'CANCELLED' AND is_deleted=0")
     List<Long> selectInitialDesignBatchIds(@Param("orderId") Long orderId);
 
+    /** 主单锁内读取当前已交接的追加批次，完成时间相同时按批次主键区分。 */
+    @Select(FlowOrderMapper.LATEST_DISPATCHED_APPEND + " FOR UPDATE")
+    Long selectLatestDispatchedAppendId(@Param("orderId") Long orderId);
 
     @Select("""
         <script>
@@ -55,10 +69,7 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
           <if test="query.processingCenterId != null">
             AND r.processing_center_id = #{query.processingCenterId}
           </if>
-          <if test="query.processingCenterId == null and scopeType == 'CENTER'">
-            AND (r.processing_center_id IS NULL OR r.order_id IN
-                 (SELECT om.id FROM order_main om WHERE om.is_deleted = 0 AND om.center_id = #{centerId}))
-          </if>
+          AND ${ew.sqlSegment}
           <if test="query.keyword != null and query.keyword != ''">
             AND (r.order_code LIKE CONCAT('%', #{query.keyword}, '%')
               OR r.design_package_code LIKE CONCAT('%', #{query.keyword}, '%')
@@ -75,8 +86,7 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
         </script>
         """)
     ProductionRecordStatisticsVO selectStatistics(@Param("query") ProductionRecordStatisticsQueryDTO query,
-                                                   @Param("scopeType") String scopeType,
-                                                   @Param("centerId") Long centerId);
+            @Param("ew") LambdaQueryWrapper<ProductionRecordEntity> visibility);
 
     @Select("""
         <script>
