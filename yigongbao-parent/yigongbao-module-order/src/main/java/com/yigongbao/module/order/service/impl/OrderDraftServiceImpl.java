@@ -472,6 +472,7 @@ public class OrderDraftServiceImpl extends ServiceImpl<OrderDraftMapper, OrderDr
      */
     private OrderDraftVO toOrderDraftVO(OrderDraftEntity entity) {
         OrderDraftVO vo = new OrderDraftVO();
+        vo.setProvideUdi(entity.getProvideUdi());
         vo.setId(entity.getId());
         vo.setOperatorId(entity.getOperatorId());
         vo.setOperatorName(entity.getOperatorName());

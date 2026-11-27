@@ -96,6 +96,22 @@ class OrderDraftServiceImplPermissionTest {
     }
 
     @Test
+    void listDraftsIncludesSavedUdiSelection() {
+        var draft = new OrderDraftEntity();
+        draft.setId(7L);
+        draft.setOrderType(1);
+        draft.setProvideUdi(1);
+        var drafts = new Page<OrderDraftEntity>(1, 10);
+        drafts.setRecords(java.util.List.of(draft));
+        doReturn(drafts).when(service).page(any(Page.class), any());
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            var result = service.listDrafts(new com.yigongbao.module.order.dto.draft.OrderDraftPageQueryDTO());
+            assertThat(result.getRecords()).singleElement().satisfies(row -> assertThat(row.getProvideUdi()).isOne());
+        }
+    }
+
+    @Test
     void listDrafts_returnsEmptyPageWhenNotLoggedIn() {
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenThrow(new RuntimeException("not logged in"));
