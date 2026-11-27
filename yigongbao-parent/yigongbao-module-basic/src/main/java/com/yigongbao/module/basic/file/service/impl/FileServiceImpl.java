@@ -52,7 +52,7 @@ import java.util.stream.Collectors;
  *       → x-file-storage 写入存储平台
  *       → FileRecorder 自动将 FileInfo 持久化到 file_detail 表
  * 下载：通过框架 Downloader 直接写入响应流
- * 删除：先删 file_detail 记录（可回滚），再删存储平台文件
+ * 删除：保留文件定位信息，存储平台删除成功后由 FileRecorder 删除记录
  * </pre>
  *
  * <h3>校验分层说明</h3>
@@ -91,6 +91,18 @@ public class FileServiceImpl implements FileService {
     @Override
     public FileVO uploadBytes(byte[] bytes, String filename, String bizType) {
         return doUpload(new ByteArrayMultipartFile(bytes, filename), bizType, null);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public FileVO uploadTransactionalFile(MultipartFile file, String bizType) {
+        return doUpload(file, bizType, null, true);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public FileVO uploadTransactionalBytes(byte[] bytes, String filename, String bizType) {
+        return doUpload(new ByteArrayMultipartFile(bytes, filename), bizType, null, true);
     }
 
     @Override
@@ -294,10 +306,10 @@ public class FileServiceImpl implements FileService {
             log.warn("文件不存在: id={}", id);
             throw new BusinessException(ErrorCodeEnum.ATTACHMENT_NOT_FOUND);
         }
-        // 先删数据库记录（事务可回滚），再删存储平台文件（不可回滚）
-        // 若存储平台删除失败，数据库记录已删，文件成为孤儿文件，需运维清理
-        fileRecorderService.removeById(id);
-        fileStorageService.delete(detail.getUrl());
+        // 框架使用已读取的存储信息删除物理文件，再通知 FileRecorder 删除记录。
+        if (!fileStorageService.delete(fileRecorderService.toFileInfo(detail))) {
+            throw new BusinessException(ErrorCodeEnum.ATTACHMENT_DELETE_FAILED);
+        }
         log.info("删除文件: id={}", id);
     }
 
@@ -483,6 +495,10 @@ public class FileServiceImpl implements FileService {
      * @return 文件 VO
      */
     private FileVO doUpload(MultipartFile file, String bizType, Long bizId) {
+        return doUpload(file, bizType, bizId, false);
+    }
+
+    private FileVO doUpload(MultipartFile file, String bizType, Long bizId, boolean cleanOnRollback) {
         try {
             // 1. 全局文件安全校验（大小上限 + 文件名安全）
             validateFile(file);
@@ -527,11 +543,13 @@ public class FileServiceImpl implements FileService {
             String datePath = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMM"));
             String storagePath = fileBizTypeEnum.getCode() + "/" + datePath + "/";
             String objectType = fileBizTypeEnum.getDictCode();
-            FileInfo fileInfo = fileStorageService.of(file)
+            var upload = fileStorageService.of(file)
                     .setPath(storagePath)
                     .setObjectType(objectType)
-                    .setObjectId(bizId != null ? bizId.toString() : null)
-                    .upload();
+                    .setObjectId(bizId != null ? bizId.toString() : null);
+            if (cleanOnRollback) upload.putAttr(FileRecorderService.CLEAN_ON_ROLLBACK, true);
+            FileInfo fileInfo = upload.upload();
+            if (fileInfo == null) throw new BusinessException(ErrorCodeEnum.ATTACHMENT_UPLOAD_FAILED);
             log.info("上传文件: id={}, bizType={}, url={}", fileInfo.getId(), bizType, fileInfo.getUrl());
 
             // 5. 从数据库查询完整记录（含 createTime、createBy 等自动填充字段）

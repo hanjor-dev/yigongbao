@@ -19,7 +19,11 @@ import org.dromara.x.file.storage.core.FileInfo;
 import org.dromara.x.file.storage.core.upload.FilePartInfo;
 import org.dromara.x.file.storage.core.hash.HashInfo;
 import org.dromara.x.file.storage.core.recorder.FileRecorder;
+import org.dromara.x.file.storage.core.FileStorageService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Map;
 import java.util.List;
@@ -40,6 +44,10 @@ import java.util.List;
 @Slf4j
 public class FileRecorderService extends ServiceImpl<FileDetailMapper, FileDetail> implements FileRecorder {
 
+    static final String CLEAN_ON_ROLLBACK = "com.yigongbao.cleanupOnTransactionRollback";
+
+    // FileStorageService 初始化时需要 FileRecorder，因此仅在执行回滚补偿时获取存储服务。
+    private final ObjectProvider<FileStorageService> storageProvider;
     private final ObjectMapper objectMapper;
     private final FilePartDetailService filePartDetailService;
 
@@ -57,6 +65,10 @@ public class FileRecorderService extends ServiceImpl<FileDetailMapper, FileDetai
         if (info == null) {
             return false;
         }
+        // x-file-storage 先写物理文件，再调用此方法。必须在转换与入库之前登记补偿。
+        if (info.getAttr() != null && Boolean.TRUE.equals(info.getAttr().remove(CLEAN_ON_ROLLBACK))) {
+            registerRollbackCleanup(info);
+        }
         FileDetail detail = toFileDetail(info);
         boolean success = save(detail);
         if (success) {
@@ -66,6 +78,25 @@ public class FileRecorderService extends ServiceImpl<FileDetailMapper, FileDetai
             log.warn("保存文件记录失败，url={}", detail.getUrl());
         }
         return success;
+    }
+
+    private void registerRollbackCleanup(FileInfo uploaded) {
+        // 文件记录与业务事务一同回滚，按本次上传的独立对象标识清理，无需再次查询数据库。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_ROLLED_BACK) return;
+                try {
+                    if (!storageProvider.getObject().getFileStorageVerify(uploaded).delete(uploaded)) {
+                        log.error("回滚后未能清理文件，fileId={}, platform={}, filename={}",
+                                uploaded.getId(), uploaded.getPlatform(), uploaded.getFilename());
+                    }
+                } catch (RuntimeException ex) {
+                    log.error("回滚文件清理失败，fileId={}, platform={}, filename={}",
+                            uploaded.getId(), uploaded.getPlatform(), uploaded.getFilename(), ex);
+                }
+            }
+        });
     }
 
     /**
@@ -154,10 +185,9 @@ public class FileRecorderService extends ServiceImpl<FileDetailMapper, FileDetai
         if (StrUtil.isBlank(url)) {
             return false;
         }
-        remove(new LambdaQueryWrapper<FileDetail>()
-                .eq(FileDetail::getUrl, url));
-        log.info("删除文件记录，url={}", url);
-        return true;
+        boolean removed = remove(new LambdaQueryWrapper<FileDetail>().eq(FileDetail::getUrl, url));
+        if (removed) log.info("删除文件记录，url={}", url);
+        return removed;
     }
 
     /**

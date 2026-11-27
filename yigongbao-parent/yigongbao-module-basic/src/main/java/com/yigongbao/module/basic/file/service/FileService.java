@@ -38,6 +38,11 @@ public interface FileService {
      */
     FileVO uploadBytes(byte[] bytes, String filename, String bizType);
 
+    /** 在当前业务事务内记录新文件，并在事务回滚时按本次上传的存储标识清理物理文件。 */
+    FileVO uploadTransactionalFile(MultipartFile file, String bizType);
+
+    FileVO uploadTransactionalBytes(byte[] bytes, String filename, String bizType);
+
     /**
      * 上传 InputStream 流式内容（不关联业务）
      * 用于避免大文件读取到内存，支持从 FileInputStream 等流式上传
