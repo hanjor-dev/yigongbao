@@ -172,8 +172,8 @@ dromara:
         base-path:
         # URL 路径匹配模式（SaToken 中需放行此路径）
         path-patterns: /files/public/**
-        # 存储根路径（Docker容器内路径）
-        storage-path: /app/files/
+        # 原生生产服务的本地文件目录
+        storage-path: "${LOCAL_FILE_STORAGE_PATH:/home/app/yigongbao-native/yigongbao-native-java-8082/files/}"
 
 # 应用安全配置
 app:
