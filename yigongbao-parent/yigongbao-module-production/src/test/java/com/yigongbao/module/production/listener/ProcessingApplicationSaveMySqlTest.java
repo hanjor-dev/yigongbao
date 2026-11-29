@@ -57,6 +57,7 @@ class ProcessingApplicationSaveMySqlTest {
         }
     }
 
+    @Autowired DesignCompletedListener production;
     @Autowired ProcessingApplicationController controller;
     @Autowired ProcessingApplicationService applications;
     @Autowired JdbcTemplate jdbc;
@@ -84,8 +85,15 @@ class ProcessingApplicationSaveMySqlTest {
                 id, id, "QA-" + id, "PK-" + id);
         jdbc.update("INSERT INTO design_package_file(id,package_id,file_name,file_ext) VALUES (?,?,'part.stl','stl')", id, id);
         when(access.getCurrentUserId()).thenReturn(8L);
+        var product = new com.yigongbao.module.basic.product.vo.ProductVO();
+        product.setId(71L);
+        product.setProductName("加工模型");
+        product.setCategory("17.1");
+        product.setCategoryName("模型");
+        product.setSpecs(List.of());
+        when(catalog.listAllWithSpecs()).thenReturn(List.of(product));
         var form = json.readValue("""
-                {"expectedRevision":0,"processingRequirements":"打磨","items":[{"packageFileId":%d,"materialCode":"WHITE_RESIN","quantity":2}]}
+                {"expectedRevision":0,"processingRequirements":"打磨","items":[{"packageFileId":%d,"productCategory":"17.1","productId":71,"groupKey":"a","materialCode":"PROCESS_PLA","colorCode":"PROCESS_WHITE","quantity":2}]}
                 """.formatted(id), ProcessingApplicationSaveDTO.class);
         var session = mock(SaSession.class);
         when(session.get("permissions")).thenReturn(List.of("design:ProcessingApplicationEdit","design:ProcessingApplicationView"));
@@ -116,6 +124,20 @@ class ProcessingApplicationSaveMySqlTest {
             assertThrows(BusinessException.class, () -> applications.archiveForCompletion(order, pkg));
             assertTrue(applications.confirm(id, id, null, first.documentId(), saved.revision()).confirmed());
             assertTrue(applications.confirm(id, id, null, first.documentId(), saved.revision()).confirmed());
+            var line = saved.items().getFirst();
+            assertNull(line.specId());
+            if (initialDelivery != null) {
+                jdbc.update("UPDATE design_processing_application_item SET spec_id=72,spec_name='历史型' WHERE id=?", line.id());
+            }
+            var unchanged = new ProcessingApplicationSaveDTO(saved.revision(), null, form.processingRequirements(), null,
+                    List.of(new ProcessingApplicationSaveDTO.Item(line.id(), id, line.materialCode(), 2, null,
+                            line.groupKey(), line.productCategory(), line.productId(), null, line.colorCode())));
+            var replay = controller.save(id, id, null, unchanged).getData();
+            assertEquals(saved.revision(), replay.revision());
+            assertEquals(first.documentId(), replay.document().documentId());
+            assertTrue(replay.document().confirmed());
+            assertEquals(initialDelivery == null ? null : 72L, replay.items().getFirst().specId());
+
             jdbc.update("UPDATE order_main SET expected_delivery_date='2026-12-06 11:30:00', postal_address='订单新地址' WHERE id=?", id);
             var latest = applications.document(id, id, null, saved.revision());
             assertTrue(latest.revision() > saved.revision());
@@ -132,6 +154,11 @@ class ProcessingApplicationSaveMySqlTest {
             assertEquals(latest.documentId(), jdbc.queryForObject(
                     "SELECT archived_document_id FROM design_processing_application WHERE package_id=? AND status='ARCHIVED'", Long.class, id));
 
+
+            production.onDesignCompleted(new com.yigongbao.common.event.DesignCompletedEvent(this, id, List.of(id)));
+            var specs = jdbc.queryForList("SELECT p.spec_name FROM production_product p JOIN production_record r ON p.production_record_id=r.id WHERE r.design_package_id=?", String.class, id);
+            assertEquals(2, specs.size());
+            specs.forEach(name -> assertEquals(initialDelivery == null ? null : "历史型", name));
 
             var bytes = ArgumentCaptor.forClass(byte[].class);
             verify(files, times(3)).uploadTransactionalBytes(bytes.capture(), anyString(), anyString());

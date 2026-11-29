@@ -45,7 +45,7 @@ class ProcessingApplicationServiceImplTest {
         assertThrows(BusinessException.class, () -> ProcessingApplicationServiceImpl.validateComplete(
                 "P01", true, " ", files, List.of(line(10L, 2), line(11L, 1))));
     }
-    @Test void catalogRowsUseServerNamesAndValidateProductSpecAndMaterial() {
+    @Test void catalogRowsAcceptProductsWithoutSpecsAndValidateMaterial() {
         var products = mock(com.yigongbao.module.basic.product.service.ProductService.class);
         var dictionaries = mock(com.yigongbao.module.system.dict.service.DictService.class);
         var product = new com.yigongbao.module.basic.product.vo.ProductVO();
@@ -53,24 +53,27 @@ class ProcessingApplicationServiceImplTest {
         product.setCategory("17.1");
         product.setCategoryName("导板");
         product.setProductName("导板模型");
-        var spec = new com.yigongbao.module.basic.product.vo.ProductSpecVO();
-        spec.setId(72L);
-        spec.setSpecName("标准型");
-        product.setSpecs(List.of(spec));
+        product.setSpecs(List.of());
         when(products.listAllWithSpecs()).thenReturn(List.of(product));
         var catalog = new com.yigongbao.module.design.vo.PrintInfoOptionsVO();
         PrintProductCatalog.processingOptions(catalog, products, dictionaries);
-        var request = selection(72L, "PROCESS_WHITE");
+        var request = selection(null, "PROCESS_WHITE");
         var item = ProcessingApplicationServiceImpl.catalogItem(request, files.getFirst(), "PROCESS_PLA", null, catalog);
         assertEquals("导板模型", item.productName());
-        assertEquals("标准型", item.specName());
+        assertNull(item.specName());
         assertEquals("白色PLA", item.combinedMaterialName());
         assertDoesNotThrow(() -> ProcessingApplicationServiceImpl.validateComplete("P01", false,
                 null, List.of(files.getFirst()), List.of(item, item)));
-        assertThrows(BusinessException.class, () -> ProcessingApplicationServiceImpl.catalogItem(
-                selection(99L, "PROCESS_WHITE"), files.getFirst(), "PROCESS_PLA", null, catalog));
+
         assertThrows(BusinessException.class, () -> ProcessingApplicationServiceImpl.catalogItem(
                 selection(72L, "PROCESS_CLEAR"), files.getFirst(), "PROCESS_PLA", null, catalog));
+        var replacement = new com.yigongbao.module.design.dto.ProcessingApplicationSaveDTO.Item(
+                1L, 10L, "PROCESS_PLA", 1, null, "card-a", "17.1", 73L, null, "PROCESS_WHITE");
+        catalog.getProducts().getFirst().setId(73L);
+        var changed = ProcessingApplicationServiceImpl.catalogItem(replacement, files.getFirst(), "PROCESS_PLA",
+                grouped("card-a", 10L, 72L), catalog);
+        assertNull(changed.specId());
+        assertNull(changed.specName());
         catalog.setProducts(List.of());
         assertEquals(item, ProcessingApplicationServiceImpl.catalogItem(request, files.getFirst(), "PROCESS_PLA", item, catalog));
     }
@@ -84,7 +87,7 @@ class ProcessingApplicationServiceImplTest {
         var original = grouped("a", 10L, 90L);
         assertThrows(BusinessException.class, () -> ProcessingApplicationServiceImpl.validateGroups(
                 List.of(original, grouped("a", 10L, 90L))));
-        assertThrows(BusinessException.class, () -> ProcessingApplicationServiceImpl.validateGroups(
+        assertDoesNotThrow(() -> ProcessingApplicationServiceImpl.validateGroups(
                 List.of(original, grouped("a", 11L, 91L))));
         assertDoesNotThrow(() -> ProcessingApplicationServiceImpl.validateGroups(
                 List.of(original, grouped("b", 10L, 90L), grouped("a", 11L, 90L))));

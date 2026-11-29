@@ -455,9 +455,9 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
             if (row.groupKey() == null) continue;
             var first = firstRows.putIfAbsent(row.groupKey(), row);
             if (first != null && (!Objects.equals(first.productCategory(), row.productCategory())
-                    || !Objects.equals(first.productId(), row.productId()) || !Objects.equals(first.specId(), row.specId())
+                    || !Objects.equals(first.productId(), row.productId())
                     || !Objects.equals(first.materialCode(), row.materialCode()) || !Objects.equals(first.colorCode(), row.colorCode()))) {
-                throw new BusinessException("同一产品卡中的分类、产品、规格、材质和颜色须一致");
+                throw new BusinessException("同一产品卡中的分类、产品、材质和颜色须一致");
             }
             if (row.packageFileId() != null && !models.computeIfAbsent(row.groupKey(), k -> new HashSet<>()).add(row.packageFileId())) {
                 throw new BusinessException("同一产品卡不能重复选择模型");
@@ -471,14 +471,15 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         String color = trim(row.colorCode());
         String fileName = file == null ? null : file.fileName();
         String group = trim(row.groupKey());
-        if (old != null && Objects.equals(old.productCategory(), category) && Objects.equals(old.productId(), row.productId())
-                && Objects.equals(old.specId(), row.specId()) && Objects.equals(old.materialCode(), material)
+        boolean sameProduct = old != null && Objects.equals(old.productCategory(), category)
+                && Objects.equals(old.productId(), row.productId());
+        if (sameProduct && Objects.equals(old.materialCode(), material)
                 && Objects.equals(old.colorCode(), color)) {
             return new Item(row.id(), row.packageFileId(), fileName, material, old.materialName(), row.quantity(),
                     null, group, category, old.productCategoryName(), row.productId(), old.productName(),
-                    row.specId(), old.specName(), color, old.colorName());
+                    old.specId(), old.specName(), color, old.colorName());
         }
-        boolean hasCatalogSelection = category != null || row.productId() != null || row.specId() != null || color != null;
+        boolean hasCatalogSelection = category != null || row.productId() != null || color != null;
         if (!hasCatalogSelection && (material == null || MATERIAL_NAMES.containsKey(material))) {
             return new Item(row.id(), row.packageFileId(), fileName, material, material == null ? null : MATERIAL_NAMES.get(material),
                     row.quantity(), null, group, null, null, null, null, null, null, null, null);
@@ -489,12 +490,6 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         var product = row.productId() == null ? null : products.stream()
                 .filter(p -> row.productId().equals(p.getId()) && Objects.equals(p.getCategory(), category))
                 .findFirst().orElseThrow(() -> new BusinessException("请选择所属分类的有效产品"));
-        String specName = null;
-        if (row.specId() != null) {
-            if (product == null) throw new BusinessException("请先选择产品");
-            specName = product.getSpecs().stream().filter(spec -> row.specId().equals(spec.getId())).findFirst()
-                    .orElseThrow(() -> new BusinessException("请选择所属产品的有效规格")).getSpecName();
-        }
         String materialName = material == null ? null : options.getMaterials().stream().filter(m -> material.equals(m.getCode()))
                 .findFirst().orElseThrow(() -> new BusinessException("无效的材质选项")).getName();
         String colorName = color == null ? null : options.getColorGroups().stream()
@@ -504,7 +499,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         if (!allowedCombination(materialName, colorName)) throw new BusinessException("仅支持白色树脂、透明树脂和白色PLA");
         return new Item(row.id(), row.packageFileId(), fileName, material, materialName, row.quantity(), null,
                 group, category, categoryName, row.productId(), product == null ? null : product.getProductName(),
-                row.specId(), specName, color, colorName);
+                sameProduct ? old.specId() : null, sameProduct ? old.specName() : null, color, colorName);
     }
 
     static boolean allowedCombination(String material, String color) {
@@ -638,8 +633,8 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
                     && item.specId() == null && item.colorCode() == null
                     && item.materialCode() != null && MATERIAL_NAMES.containsKey(item.materialCode());
             if (!legacyMaterial) {
-                if (item.productCategory() == null || item.productId() == null || item.specId() == null)
-                    throw new BusinessException(at + "请选择产品分类、产品和规格");
+                if (item.productCategory() == null || item.productId() == null)
+                    throw new BusinessException(at + "请选择产品分类和产品");
                 if (item.materialCode() == null || item.colorCode() == null || item.materialName() == null
                         || item.colorName() == null || !allowedCombination(item.materialName(), item.colorName()))
                     throw new BusinessException(at + "请选择有效的加工材质和颜色");
