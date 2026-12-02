@@ -447,6 +447,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
                     && Set.of(2020, 2030, 3010, 3020, 3030, 3040, 4010, 5010, 5020, 5030, 5040, 5050, 6010, 6020, 6030, 8010)
                     .contains(order.getStatus());
         }
+        if (!mutation && qualifications.isPrintCancellationHistory(order, pkg)) editable = false;
         if (mutation && !editable) throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
         return new PrintInfoContext(pkg, batchStatus, editable && !processing,
                 com.yigongbao.common.constant.PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery()));

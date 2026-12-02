@@ -1987,7 +1987,7 @@ CREATE TABLE order_modification_apply (
 
     -- ==================== 修改内容（双JSON存储）====================
     modification_content TEXT        NOT NULL COMMENT '修改内容（完整OrderModifyFullDTO的JSON，用于审核通过后执行）',
-    modification_diff    TEXT        COMMENT '变更差异（结构化差异JSON，用于审核界面展示）',
+    modification_diff    MEDIUMTEXT        COMMENT '变更差异（结构化差异JSON，用于审核界面展示）',
 
     -- ==================== 申请信息 ====================
     apply_user_id   BIGINT          NOT NULL COMMENT '申请人ID',

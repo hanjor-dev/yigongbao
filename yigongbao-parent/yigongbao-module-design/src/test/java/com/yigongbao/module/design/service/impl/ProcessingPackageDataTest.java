@@ -142,6 +142,9 @@ class ProcessingPackageDataTest {
         var stale = data.summaries(order, packages, byPackage, true).get(4L);
         assertFalse(stale.complete());
         assertNull(stale.document());
+        var historical = data.summaries(order, packages, byPackage, true, java.util.Set.of(4L)).get(4L);
+        assertEquals(33L, historical.document().documentId());
+        assertFalse(historical.locked());
     }
 
     private static DesignPackageEntity pkg(long id) {

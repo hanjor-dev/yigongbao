@@ -11,6 +11,7 @@ import com.yigongbao.module.order.mapper.OrderFileMapper;
 import com.yigongbao.module.order.mapper.OrderItemMapper;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.order.mapper.OrderModificationLogMapper;
+import com.yigongbao.module.order.mapper.OrderModificationApplyMapper;
 import com.yigongbao.module.order.entity.OrderItemEntity;
 import com.yigongbao.module.order.entity.OrderModificationLogEntity;
 import com.yigongbao.module.order.entity.OrderFileEntity;
@@ -47,6 +48,7 @@ class OrderModifyFullServiceImplBoundaryTest {
     @Mock private OrderItemMapper orderItemMapper;
     @Mock private OrderFileMapper orderFileMapper;
     @Mock private OrderModificationLogMapper logMapper;
+    @Mock private OrderModificationApplyMapper applyMapper;
     @Mock private OrderDataValidator validator;
     @Mock private OrderDataScopeChecker dataScopeChecker;
     @Mock private FlowFacade flowFacade;
@@ -57,6 +59,42 @@ class OrderModifyFullServiceImplBoundaryTest {
 
     @InjectMocks
     private OrderModifyFullServiceImpl service;
+
+    @org.junit.jupiter.api.BeforeEach
+    void allowLogInsert() {
+        when(logMapper.insert(any(OrderModificationLogEntity.class))).thenReturn(1);
+    }
+
+    @Test
+    void onlyClaimedServerMarkedApplicationCanChangeDeliveryAndKeepsDesignState() {
+        var order = new OrderMainEntity();
+        order.setId(7L);
+        order.setOrderType(1);
+        order.setProvideUdi(1);
+        order.setNeedsPhysicalDelivery(1);
+        order.setPhase(20);
+        order.setStatus(2030);
+        var dto = new OrderModifyFullDTO();
+        dto.setNeedsPhysicalDelivery(0);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
+        assertThatThrownBy(() -> service.modifyOrderFull(7L, dto, true, 1L, "审核人", "ADMIN", 15L))
+                .isInstanceOf(BusinessException.class);
+        when(applyMapper.hasClaimedPrintCancellation(7L, 15L)).thenReturn(true);
+        when(orderMainMapper.updateById(order)).thenReturn(1);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            service.modifyOrderFull(7L, dto, true, 1L, "申请人", "DESIGNER", 15L);
+        }
+        assertThat(order.getNeedsPhysicalDelivery()).isZero();
+        assertThat(order.getVersion()).isOne();
+        assertThat(order.getPhase()).isEqualTo(20);
+        assertThat(order.getStatus()).isEqualTo(2030);
+        assertThat(order.getProvideUdi()).isOne();
+        var entry = ArgumentCaptor.forClass(OrderModificationLogEntity.class);
+        verify(logMapper).insert(entry.capture());
+        assertThat(entry.getValue().getApplyId()).isEqualTo(15L);
+        verify(productionRouteGuard).check(order, 1, null);
+    }
 
     @Test
     void changingOnlyProvideUdiPersistsAndLogsTheChange() {

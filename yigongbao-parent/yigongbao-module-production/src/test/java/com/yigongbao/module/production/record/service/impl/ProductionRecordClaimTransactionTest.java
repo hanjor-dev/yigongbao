@@ -106,8 +106,8 @@ class ProductionRecordClaimTransactionTest {
         }
         jdbcTemplate.update("""
                 INSERT INTO production_record
-                    (id, design_package_id, status, is_deleted)
-                VALUES (?, ?, ?, 0)
+                    (id, order_id, design_package_id, status, is_deleted)
+                VALUES (?, 21, ?, ?, 0)
                 """, 1L, 11L, FlowStatusEnum.DESIGN_COMPLETED.getValue());
     }
 
@@ -128,6 +128,7 @@ class ProductionRecordClaimTransactionTest {
         order.setId(21L);
         order.setCenterId(41L);
         when(orderMainMapper.selectById(21L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(21L)).thenReturn(order);
         when(userHospitalService.getDataScopeType(31L)).thenReturn(DataScopeTypeEnum.CENTER);
         var dto = new ProductionRecordPageDTO();
         try (var stp = mockStatic(StpUtil.class)) {
@@ -221,6 +222,7 @@ class ProductionRecordClaimTransactionTest {
         order.setId(21L);
         order.setStatus(2030);
         when(orderMainMapper.selectById(21L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(21L)).thenReturn(order);
         recordService.reconcileOrderProductionStatus(21L, 70L);
         verifyNoInteractions(flowFacade);
         jdbcTemplate.update("UPDATE production_record SET status=3020 WHERE batch_id=80");
@@ -242,6 +244,7 @@ class ProductionRecordClaimTransactionTest {
         order.setId(21L);
         order.setStatus(FlowStatusEnum.DESIGN_COMPLETED.getValue());
         when(orderMainMapper.selectById(21L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(21L)).thenReturn(order);
 
         UserEntity user = new UserEntity();
         user.setId(31L);
@@ -328,6 +331,7 @@ class ProductionRecordClaimTransactionTest {
                     mock(com.yigongbao.module.design.mapper.ProcessingApplicationMapper.class),
                     mock(com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper.class),
                     orderMainMapper,
+                    mock(com.yigongbao.module.order.mapper.OrderModificationApplyMapper.class),
                     mock(DeviceMapper.class),
                     userMapper,
                     mock(ProductionProductMapper.class),

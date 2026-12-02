@@ -16,6 +16,9 @@ import java.util.List;
  */
 @Data
 public class ProductionRecordVO {
+
+    /** 该流转卡正在等待取消本地打印审批，首次认领暂停。 */
+    private boolean claimPausedByPrintCancellation;
     // 流转卡自身字段
     private Long id;
     private String recordNo;

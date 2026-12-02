@@ -285,6 +285,7 @@ public class DesignFileServiceImpl implements DesignFileService {
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
         }
 
+        qualifications.requireWritable(order, packageEntity);
         var activeBatch = batchId == null ? batchService.findUnfinished(orderId) : null;
         if (activeBatch != null && !Integer.valueOf(2020).equals(activeBatch.getSourceOrderStatus())) {
             throw new BusinessException("本轮追加设计只能删除当前批次的数据包");
@@ -429,13 +430,15 @@ public class DesignFileServiceImpl implements DesignFileService {
 
         // 4. 查询已填写打印信息的文件ID集合
         boolean physical = order != null && com.yigongbao.common.constant.PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
-        Map<Long, Integer> types = physical ? qualifications.associatedTypes(packages) : Map.of();
+        Set<Long> historical = order == null ? Set.of() : qualifications.protectedPackages(List.of(order));
+        var routedPackages = physical ? packages : packages.stream().filter(pkg -> historical.contains(pkg.getId())).toList();
+        Map<Long, Integer> types = qualifications.associatedTypes(routedPackages, historical);
         var routes = packages.stream().collect(Collectors.partitioningBy(pkg -> Integer.valueOf(2).equals(types.get(pkg.getId()))));
         var processingPackagesForOrder = packages.stream().filter(pkg -> types.getOrDefault(pkg.getId(), 0) >= 2).toList();
         boolean includeDocuments = !processingPackagesForOrder.isEmpty() && (orderDetail
                 || ProcessingApplicationServiceImpl.permitted(ProcessingApplicationServiceImpl.VIEW));
         var summaries = processingPackagesForOrder.isEmpty() ? Map.<Long, ProcessingPackageData.Summary>of()
-                : processingPackages.summaries(order, processingPackagesForOrder, fileMap, includeDocuments);
+                : processingPackages.summaries(order, processingPackagesForOrder, fileMap, includeDocuments, historical);
         boolean showDraftDocuments = includeDocuments && (!orderDetail || (summaries.values().stream()
                 .anyMatch(summary -> !summary.locked() && summary.document() != null)
                 && ProcessingApplicationServiceImpl.permitted(ProcessingApplicationServiceImpl.VIEW)));
@@ -495,6 +498,10 @@ public class DesignFileServiceImpl implements DesignFileService {
                             }
                         }
                     }
+                    if (historical.contains(pkg.getId())) {
+                        vo.setPrintCancellationHistory(true);
+                        setPackageEditable(vo, false);
+                    }
                     return vo;
                 })
                 .collect(Collectors.toList());
@@ -503,7 +510,7 @@ public class DesignFileServiceImpl implements DesignFileService {
         Map<Long, com.yigongbao.module.design.vo.DesignDocVersionVO> latestInstructions =
                 designDocService.getLatestInstructionMap(packageIds);
         Map<Long, List<com.yigongbao.module.design.vo.DesignDocVersionVO>> latestDrawings =
-                designDocService.getLatestDrawingGroups(packageIds);
+                designDocService.getLatestDrawingGroups(packageIds, historical);
         result.forEach(vo -> {
             vo.setLatestInstruction(latestInstructions.get(vo.getId()));
             List<com.yigongbao.module.design.vo.DesignDocVersionVO> drawings = latestDrawings.getOrDefault(

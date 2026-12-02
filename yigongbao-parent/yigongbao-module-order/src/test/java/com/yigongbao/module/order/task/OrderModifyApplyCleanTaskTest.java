@@ -47,6 +47,6 @@ class OrderModifyApplyCleanTaskTest {
 
         assertThat(wrapper.getSqlSet()).contains("status");
         assertThat(wrapper.getSqlSet()).doesNotContain("modification_content", "modification_diff");
-        assertThat(wrapper.getExpression().getNormal()).hasSize(7);
+        assertThat(wrapper.getSqlSegment()).contains("expire_time IS NULL", "expire_time <=");
     }
 }

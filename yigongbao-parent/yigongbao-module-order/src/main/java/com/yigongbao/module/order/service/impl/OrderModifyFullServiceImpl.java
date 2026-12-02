@@ -1,6 +1,7 @@
 package com.yigongbao.module.order.service.impl;
 
 import com.yigongbao.module.order.service.OrderProductionRouteGuard;
+import com.yigongbao.module.order.mapper.OrderModificationApplyMapper;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
 import com.yigongbao.common.constant.DictCodeConstants;
@@ -64,6 +65,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             RoleCodeEnum.SALESMAN_SELF.getCode(), RoleCodeEnum.REGIONAL_MANAGER.getCode());
 
     private final OrderProductionRouteGuard productionRouteGuard;
+    private final OrderModificationApplyMapper modificationApplyMapper;
     private final OrderMainMapper orderMainMapper;
     private final OrderItemMapper orderItemMapper;
     private final OrderFileMapper orderFileMapper;
@@ -120,8 +122,14 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         // 文件列表和 items 保留独立语义：null=不修改，空数组=清空，非空数组=替换。
         mergeMissingScalarFields(order, dto);
         validatePhysicalDeliveryValue(dto.getNeedsPhysicalDelivery());
-        validatePhysicalDeliveryChange(order, dto.getNeedsPhysicalDelivery());
-        productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
+        if (skipPermissionCheck && applyId != null && DesignPrintCancellation.requested(order, dto.getNeedsPhysicalDelivery())
+                && modificationApplyMapper.hasClaimedPrintCancellation(orderId, applyId)) {
+            DesignPrintCancellation.requireEligible(order);
+            productionRouteGuard.check(order, dto.getOrderType(), null);
+        } else {
+            validatePhysicalDeliveryChange(order, dto.getNeedsPhysicalDelivery());
+            productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
+        }
 
         // 2. 获取当前用户角色（用于权限校验）
         Long currentUserId = StpUtil.getLoginIdAsLong();
@@ -211,7 +219,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         }
 
         // 7. 递增版本号并更新订单
-        order.setVersion(order.getVersion() + 1);
+        order.setVersion(order.getVersion() == null ? 1 : order.getVersion() + 1);
         if (orderMainMapper.updateById(order) <= 0) {
             throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单主表更新失败");
         }
@@ -228,7 +236,9 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             logEntity.setNewValue(change.getNewValue());
             logEntity.setModifierId(modifierId);
             logEntity.setModifierName(modifierName);
-            orderModificationLogMapper.insert(logEntity);
+            if (orderModificationLogMapper.insert(logEntity) != 1) {
+                throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单修改留痕保存失败");
+            }
         }
 
         log.info("订单修改完成: orderId={}, changeCount={}, version={}", orderId, actualChanges.size(), order.getVersion());

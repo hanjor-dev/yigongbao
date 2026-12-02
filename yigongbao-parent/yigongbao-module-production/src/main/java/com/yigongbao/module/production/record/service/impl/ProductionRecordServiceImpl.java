@@ -37,6 +37,7 @@ import com.yigongbao.module.design.mapper.DesignDrawingMapper;
 import com.yigongbao.module.design.mapper.DesignInstructionMapper;
 import com.yigongbao.module.design.mapper.DesignPackageMapper;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
+import com.yigongbao.module.order.mapper.OrderModificationApplyMapper;
 import com.yigongbao.module.order.helper.OrderQueryHelper;
 import com.yigongbao.module.production.record.vo.*;
 import com.yigongbao.module.system.user.entity.UserEntity;
@@ -79,6 +80,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -117,6 +120,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     private final ProcessingApplicationMapper applicationMapper;
     private final ProcessingApplicationDocumentMapper applicationDocumentMapper;
     private final OrderMainMapper orderMainMapper;
+    private final OrderModificationApplyMapper modificationApplies;
     private final DeviceMapper deviceMapper;
     private final UserMapper userMapper;
     private final ProductionProductMapper productMapper;
@@ -184,14 +188,16 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
 
     /** 查询流转卡详情，包含产品列表、当前工序中文名和设计文件信息 */
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public ProductionRecordVO getRecordDetail(Long id) {
-        ProductionRecordEntity record = getById(id);
+        ProductionRecordEntity record = baseMapper.selectDetailById(id);
         if (record == null) {
             throw new BusinessException(ErrorCodeEnum.PRODUCTION_RECORD_NOT_FOUND);
         }
         return toReadableDetail(record);
     }
 
+    // 两个详情入口使用同一事务快照读取卡、待审申请和文件，防止审批软删与文件授权混读。
     private ProductionRecordVO toReadableDetail(ProductionRecordEntity record) {
         CardReadAccess access = currentCardAccess(record.getOrderId(), record.getProcessingApplicationId() != null);
         if (!access.cards().includes(record)) {
@@ -214,6 +220,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                 new LambdaQueryWrapper<ProductionProductEntity>()
                         .eq(ProductionProductEntity::getProductionRecordId, record.getId()));
         vo.setProducts(products.stream().map(this::toProductVO).collect(Collectors.toList()));
+        if (FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(record.getStatus())) {
+            vo.setClaimPausedByPrintCancellation(modificationApplies.hasActivePrintCancellationAt(
+                    record.getOrderId(), record.getDetailReadTime()));
+        }
         fillDesignFiles(vo, record, access.archives().includes(record));
         fillFlowCardFile(vo, record);
         return vo;
@@ -226,8 +236,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (pkg != null) {
             com.yigongbao.module.basic.file.vo.FileVO pkgFile = new com.yigongbao.module.basic.file.vo.FileVO();
             pkgFile.setFileName(pkg.getFileName());
-            pkgFile.setFileUrl(pkg.getFileUrl());
-            pkgFile.setDownloadUrl(fileService.generateDownloadUrl(pkg.getFileUrl(), pkg.getFileName()));
+            if (!vo.isClaimPausedByPrintCancellation()) {
+                pkgFile.setFileUrl(pkg.getFileUrl());
+                pkgFile.setDownloadUrl(fileService.generateDownloadUrl(pkg.getFileUrl(), pkg.getFileName()));
+            }
             pkgFile.setFileSize(pkg.getFileSize());
             vo.setDataPackageFile(pkgFile);
 
@@ -295,9 +307,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
 
     /** 通过流转卡编号查询详情（扫码入口） */
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public ProductionRecordVO getByRecordNo(String recordNo) {
-        ProductionRecordEntity record = getOne(new LambdaQueryWrapper<ProductionRecordEntity>()
-                .eq(ProductionRecordEntity::getRecordNo, recordNo));
+        ProductionRecordEntity record = baseMapper.selectDetailByRecordNo(recordNo);
         if (record == null) {
             throw new BusinessException(ErrorCodeEnum.PRODUCTION_RECORD_NOT_FOUND);
         }
@@ -386,9 +398,16 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                 : userMapper.selectList(new LambdaQueryWrapper<UserEntity>().in(UserEntity::getId, producerIds))
                         .stream().collect(Collectors.toMap(UserEntity::getId, UserEntity::getRealName, (a, b) -> a));
 
+        List<Long> unclaimedOrders = result.getRecords().stream()
+                .filter(card -> FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(card.getStatus()))
+                .map(ProductionRecordEntity::getOrderId).distinct().toList();
+        Set<Long> pausedOrders = unclaimedOrders.isEmpty() ? Set.of()
+                : Set.copyOf(modificationApplies.activePrintCancellationOrderIds(unclaimedOrders));
         return result.convert(e -> {
             ProductionRecordVO vo = new ProductionRecordVO();
             BeanUtil.copyProperties(e, vo);
+            vo.setClaimPausedByPrintCancellation(FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(e.getStatus())
+                    && pausedOrders.contains(e.getOrderId()));
             // 临时兼容：生产列表“生产结束时间”列仍绑定 postProcessingEndTime，现阶段改为展示打印完成时间。
             // 仅覆盖列表 VO，实体中的真实后处理结束时间及其他接口语义保持不变。
             vo.setPostProcessingEndTime(e.getPrintFinishTime());
@@ -433,18 +452,20 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public String downloadDataPackage(Long recordId) {
-        // 查询本条流转卡（用于发布事件和后续状态更新）- 使用悲观锁防止并发认领
-        ProductionRecordEntity record = baseMapper.selectOne(new LambdaQueryWrapper<ProductionRecordEntity>()
-                .eq(ProductionRecordEntity::getId, recordId)
-                .last("FOR UPDATE"));
-
-        if (record == null) {
+        // 首次认领和申请、审批共用锁顺序。定位查询只取父单 ID，决策用锁后的当前读。
+        Long orderId = baseMapper.findOrderIdForCard(recordId);
+        if (orderId == null) throw new BusinessException(ErrorCodeEnum.PRODUCTION_RECORD_NOT_FOUND);
+        OrderMainEntity order = orderMainMapper.selectByIdForUpdate(orderId);
+        if (order == null) throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
+        boolean paused = modificationApplies.hasActivePrintCancellation(orderId);
+        ProductionRecordEntity record = baseMapper.selectByIdForUpdate(recordId);
+        if (record == null || !orderId.equals(record.getOrderId())) {
             throw new BusinessException(ErrorCodeEnum.PRODUCTION_RECORD_NOT_FOUND);
         }
 
         Long designPackageId = record.getDesignPackageId();
         DesignPackageEntity designPackage = designPackageMapper.selectById(designPackageId);
-        if (designPackage == null) {
+        if (designPackage == null || !orderId.equals(designPackage.getOrderId())) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
         }
 
@@ -461,10 +482,6 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             return designPackage.getFileUrl();
         }
 
-        OrderMainEntity order = orderMainMapper.selectById(designPackage.getOrderId());
-        if (order == null) {
-            throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
-        }
 
         // 回写订单操作人和加工中心信息（当前生产员）
         Long userId = StpUtil.getLoginIdAsLong();
@@ -481,6 +498,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             log.warn("接单失败，生产员未绑定有效生产中心: recordId={}, userId={}, centerId={}, centerName={}",
                     recordId, userId, currentUser.getCenterId(), currentUser.getCenterName());
             throw new BusinessException(ErrorCodeEnum.PROCESSING_CENTER_NOT_FOUND);
+        }
+        if (paused && FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(record.getStatus())) {
+            throw new BusinessException("取消本地打印申请待审核，暂停首次认领");
         }
         String realName = currentUser.getRealName();
 

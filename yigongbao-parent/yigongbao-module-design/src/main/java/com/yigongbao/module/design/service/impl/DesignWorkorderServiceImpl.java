@@ -314,6 +314,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         fillDesignFiles(vo, orderId);
         vo.setMedicalPackageAllowed(qualifications.medicalOrderIds(List.of(order)).contains(orderId));
         vo.setProductionTypes(vo.getPackageList().stream()
+                .filter(pkg -> !pkg.isPrintCancellationHistory())
                 .filter(pkg -> pkg.getBatchId() == null || (pkg.getBatchStatus() != null && !"CANCELLED".equals(pkg.getBatchStatus())))
                 .map(DesignPackageVO::getProductionType).filter(Objects::nonNull).distinct().sorted().toList());
         vo.setSubmitCheck(buildSubmitCheck(order, vo.getPackageList()));
@@ -526,9 +527,10 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 数据包列表（含包内文件）
         List<DesignPackageVO> packages = designFileService.listPackages(orderId);
 
-        if (!packages.isEmpty()) {
-            // 批量获取最新版指令单和图纸，填入各包
-            Set<Long> packageIds = packages.stream().map(DesignPackageVO::getId).collect(Collectors.toSet());
+        var currentPackages = packages.stream().filter(pkg -> !pkg.isPrintCancellationHistory()).toList();
+        if (!currentPackages.isEmpty()) {
+            // 历史包已从归档文书填充，其他包按当前产品分类补全
+            Set<Long> packageIds = currentPackages.stream().map(DesignPackageVO::getId).collect(Collectors.toSet());
             Map<Long, DesignDocVersionVO> latestInstructions = designDocService.getLatestInstructionMap(packageIds);
             Map<Long, List<DesignDocVersionVO>> latestDrawings = designDocService.getLatestDrawingGroups(packageIds);
             List<DesignProductEntity> products = designProductMapper.selectList(
@@ -539,7 +541,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                             && !product.getProductCategory().isBlank())
                     .collect(Collectors.groupingBy(DesignProductEntity::getPackageId,
                             Collectors.mapping(DesignProductEntity::getProductCategory, Collectors.toSet())));
-            for (DesignPackageVO pkg : packages) {
+            for (DesignPackageVO pkg : currentPackages) {
                 pkg.setLatestInstruction(latestInstructions.get(pkg.getId()));
                 List<DesignDocVersionVO> drawings = latestDrawings.getOrDefault(pkg.getId(), Collections.emptyList());
                 pkg.setLatestDrawings(drawings);
@@ -651,8 +653,9 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         var packages = designPackageMapper.selectList(DesignPackageMapper.activePackages()
                 .select(DesignPackageEntity::getId, DesignPackageEntity::getOrderId)
                 .in(DesignPackageEntity::getOrderId, ordersById.keySet()));
-        var types = qualifications.associatedTypes(packages.stream().filter(pkg -> PhysicalDeliveryConstants.needsProduction(
-                ordersById.get(pkg.getOrderId()).getNeedsPhysicalDelivery())).toList());
+        var historical = qualifications.protectedPackages(orders);
+        var types = qualifications.associatedTypes(packages.stream().filter(pkg -> historical.contains(pkg.getId())
+                || PhysicalDeliveryConstants.needsProduction(ordersById.get(pkg.getOrderId()).getNeedsPhysicalDelivery())).toList(), historical);
         var byOrder = packages.stream().collect(Collectors.groupingBy(DesignPackageEntity::getOrderId));
         var routes = packages.stream().collect(Collectors.partitioningBy(
                 pkg -> Integer.valueOf(2).equals(types.get(pkg.getId()))));
@@ -664,11 +667,16 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                             .select(DesignProductEntity::getOrderId).in(DesignProductEntity::getPackageId, medicalIds))
                     .forEach(product -> ordersWithPrintInfo.add(product.getOrderId()));
         }
-        if (!processingIds.isEmpty()) ordersWithPrintInfo.addAll(processingApplicationMapper.ordersWithItemsForPackages(processingIds));
+        if (!processingIds.isEmpty()) {
+            var historicalProcessingIds = processingIds.stream().filter(historical::contains).toList();
+            ordersWithPrintInfo.addAll(processingApplicationMapper.ordersWithItemsForPackages(processingIds, historicalProcessingIds));
+        }
         for (var vo : voList) {
             var order = ordersById.get(vo.getId());
             var orderPackages = byOrder.getOrDefault(vo.getId(), List.of());
             vo.setPackageCount(orderPackages.size());
+            vo.setPrintCancellationHistoryTypes(orderPackages.stream().filter(pkg -> historical.contains(pkg.getId()))
+                    .map(pkg -> types.get(pkg.getId())).filter(Objects::nonNull).distinct().sorted().toList());
             vo.setMedicalPackageAllowed(qualifiedIds.contains(vo.getId()));
             boolean physical = PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
             vo.setHasUnassignedPackage(physical && orderPackages.stream().anyMatch(pkg -> types.get(pkg.getId()) == null));

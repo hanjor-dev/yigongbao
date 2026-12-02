@@ -37,6 +37,7 @@ public class DesignFileDetailVO implements Serializable {
     public static class DesignPackageVO implements Serializable {
         /** 根据已有业务资料推导的分支：1 医疗、2 加工申请、3 关联冲突；未办理或非本地生产为空。 */
         private Integer productionType;
+        private boolean printCancellationHistory;
         private String processingStatus;
         private ProcessingApplicationDocument processingApplication;
         private Long id;

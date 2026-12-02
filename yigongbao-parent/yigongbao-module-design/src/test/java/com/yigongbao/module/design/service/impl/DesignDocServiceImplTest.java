@@ -115,6 +115,8 @@ class DesignDocServiceImplTest {
 
     @Mock private com.yigongbao.module.design.mapper.DesignPackageMapper associations;
 
+    @Mock private com.yigongbao.module.order.mapper.OrderModificationApplyMapper modifications;
+
     @InjectMocks
     private DesignDocServiceImpl docService;
 
@@ -129,7 +131,7 @@ class DesignDocServiceImplTest {
     @BeforeEach
     void setUp() throws IOException {
         var qualification = new com.yigongbao.module.design.helper.PackageProductionQualifications(
-                mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations);
+                mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations, modifications);
         org.springframework.test.util.ReflectionTestUtils.setField(docService, "qualifications", qualification);
         when(associations.selectAssociatedType(any(), any())).thenReturn(1);
 
@@ -149,6 +151,7 @@ class DesignDocServiceImplTest {
                 .when(fileService).downloadToBytes("qr-file-001");
         order = new OrderMainEntity();
         order.setId(ORDER_ID);
+        order.setOrderType(1);
         order.setStatus(FlowStatusEnum.DESIGN_IN_PROGRESS.getValue());
         order.setDesignerId(USER_ID);
         order.setOrderCode("ORD-001");
@@ -165,6 +168,17 @@ class DesignDocServiceImplTest {
         mockFileVO = new FileVO();
         mockFileVO.setId("file-001");
         mockFileVO.setFileUrl("http://storage/test.xlsx");
+    }
+
+    @Test
+    void protectedMedicalPackageCannotGenerateMissingInstructionDuringDesign() {
+        order.setNeedsPhysicalDelivery(0);
+        when(orderMainService.getById(ORDER_ID)).thenReturn(order);
+        when(packageService.getById(PACKAGE_ID)).thenReturn(pkg);
+        when(modifications.isProtectedPrintPackage(ORDER_ID, PACKAGE_ID)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> docService.getInstructionPreviewUrl(ORDER_ID, PACKAGE_ID));
+        verify(instructionService).getLatestVersion(PACKAGE_ID);
+        verifyNoInteractions(instructionBuilder);
     }
 
     @Test
@@ -332,6 +346,10 @@ class DesignDocServiceImplTest {
 
             assertEquals(1, result.get(PACKAGE_ID).size());
             assertNull(result.get(PACKAGE_ID).get(0).getProductCategory());
+
+            var frozen = docService.getLatestDrawingGroups(List.of(PACKAGE_ID), Set.of(PACKAGE_ID));
+            assertEquals(2, frozen.get(PACKAGE_ID).size());
+            assertTrue(frozen.get(PACKAGE_ID).stream().anyMatch(doc -> "17.1".equals(doc.getProductCategory())));
         }
     }
 

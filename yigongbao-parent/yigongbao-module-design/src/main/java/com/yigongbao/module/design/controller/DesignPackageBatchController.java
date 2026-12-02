@@ -102,7 +102,8 @@ public class DesignPackageBatchController {
                 .eq(DesignPackageEntity::getOrderId, batches.getFirst().getOrderId())
                 .in(DesignPackageEntity::getBatchId, batches.stream().map(DesignPackageBatchEntity::getId).toList()));
         var byBatch = packages.stream().collect(Collectors.groupingBy(DesignPackageEntity::getBatchId));
-        var types = qualifications.associatedTypes(packages);
+        var historical = order == null ? Set.<Long>of() : qualifications.protectedPackages(List.of(order));
+        var types = qualifications.associatedTypes(packages, historical);
         var routes = packages.stream().filter(pkg -> !Integer.valueOf(3).equals(types.get(pkg.getId()))).collect(Collectors.partitioningBy(pkg -> Integer.valueOf(2).equals(types.get(pkg.getId()))));
         Set<Long> completed = new HashSet<>();
         var medicalIds = routes.get(false).stream().map(DesignPackageEntity::getId).toList();
@@ -116,7 +117,7 @@ public class DesignPackageBatchController {
             var byPackage = packageFiles.list(new LambdaQueryWrapper<DesignPackageFileEntity>()
                     .in(DesignPackageFileEntity::getPackageId, ids)).stream()
                     .collect(Collectors.groupingBy(DesignPackageFileEntity::getPackageId));
-            processingPackages.summaries(order, routes.get(true), byPackage, false).forEach((id, summary) -> {
+            processingPackages.summaries(order, routes.get(true), byPackage, false, historical).forEach((id, summary) -> {
                 if (summary.complete()) completed.add(id);
             });
         }

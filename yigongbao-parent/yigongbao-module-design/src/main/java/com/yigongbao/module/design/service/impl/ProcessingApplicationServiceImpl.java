@@ -68,7 +68,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
     }
 
     private record Context(OrderMainEntity order, DesignPackageEntity pkg, DesignPackageBatchEntity batch,
-                           ProcessingApplicationEntity app) {}
+                           ProcessingApplicationEntity app, boolean historical) {}
 
     @Override
     @Transactional(readOnly = true)
@@ -76,6 +76,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         if (!permitted(EDIT) && !permitted(VIEW)) throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
         var context = context(orderId, packageId, batchId, false);
         if (!permitted(VIEW) && !editable(context, batchId)) throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
+        if (context.historical() && context.app() == null) return historicalProducts(context);
         return form(context, batchId, catalog());
     }
 
@@ -145,7 +146,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         }
         saveRows(app.getId(), existing, incoming);
         documents.ensure(app, context.pkg().getPackageCode(), snapshot);
-        return form(new Context(context.order(), context.pkg(), context.batch(), app), batchId, options);
+        return form(new Context(context.order(), context.pkg(), context.batch(), app, false), batchId, options);
     }
 
     @Override
@@ -227,7 +228,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         var context = context(orderId, packageId, null, false);
         var app = requireApplication(context.app(), context.pkg());
         var doc = documents.exact(app, documentId);
-        if ("DRAFT".equals(app.getStatus()) && Objects.equals(doc.getRevision(), app.getRevision())) {
+        if (!context.historical() && "DRAFT".equals(app.getStatus()) && Objects.equals(doc.getRevision(), app.getRevision())) {
             requireCurrentHeader(context.order(), app, json, context.pkg().getPackageCode(), province(context.order(), applications));
             requireFreshDelivery(context.order(), app);
         }
@@ -239,7 +240,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
     public void archiveForCompletion(OrderMainEntity order, DesignPackageEntity pkg) {
         // Completion already holds the order lock and has selected the package scope in the same transaction.
         requireProcessingPackage(order, pkg);
-        var app = requireApplication(application(pkg.getId(), true), pkg);
+        var app = requireApplication(application(order.getId(), pkg.getId(), true), pkg);
         if (!Objects.equals(order.getId(), app.getOrderId()) || !Objects.equals(order.getId(), pkg.getOrderId())) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
         }
@@ -261,7 +262,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
     public String completionIssue(OrderMainEntity order, DesignPackageEntity pkg) {
         try {
             requireProcessingPackage(order, pkg);
-            var app = requireApplication(application(pkg.getId(), false), pkg);
+            var app = requireApplication(application(order.getId(), pkg.getId(), false), pkg);
             if ("ARCHIVED".equals(app.getStatus())) documents.current(app);
             else confirmedForCompletion(order, pkg, app);
             return null;
@@ -301,9 +302,16 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         if (pkg == null || (batchId != null && !batchId.equals(pkg.getBatchId()))) {
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
         }
-        if (!com.yigongbao.common.constant.PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())
-                || Integer.valueOf(1).equals(qualifications.associatedType(order, pkg))) throw new BusinessException("该数据包不使用加工申请单");
-        return new Context(order, pkg, batch, application(packageId, lock));
+        boolean historical = qualifications.isPrintCancellationHistory(order, pkg);
+        if (historical && lock) throw new BusinessException("该包已取消本地打印，历史加工申请仅可查看");
+        if (!historical && (!com.yigongbao.common.constant.PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())
+                || Integer.valueOf(1).equals(qualifications.associatedType(order, pkg)))) throw new BusinessException("该数据包不使用加工申请单");
+        var app = application(orderId, packageId, lock);
+        if (historical && app == null && !Integer.valueOf(2).equals(
+                qualifications.associatedTypes(List.of(pkg), Set.of(packageId)).get(packageId))) {
+            throw new BusinessException("该数据包没有历史加工资料");
+        }
+        return new Context(order, pkg, batch, app, historical);
     }
 
     private void requireProcessingPackage(OrderMainEntity order, DesignPackageEntity pkg) {
@@ -312,7 +320,7 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
     }
 
     private boolean editable(Context c, Long batchId) {
-        return !Integer.valueOf(3).equals(qualifications.associatedType(c.order(), c.pkg())) && permitted(EDIT) && c.order().getDesignerId() != null
+        return !c.historical() && !Integer.valueOf(3).equals(qualifications.associatedType(c.order(), c.pkg())) && permitted(EDIT) && c.order().getDesignerId() != null
                 && Objects.equals(access.getCurrentUserId(), c.order().getDesignerId()) && draftOpen(c, batchId);
     }
 
@@ -340,17 +348,48 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
         var packageModels = files(c.pkg().getId());
         List<Item> contents = saved ? items(app) : suggestedItems(c, packageModels);
         Header savedHeader = saved ? readHeader(app, json) : null;
-        Header shown = saved && "ARCHIVED".equals(app.getStatus()) ? savedHeader : header(c.order(), savedHeader);
-        boolean archived = saved && "ARCHIVED".equals(app.getStatus());
-        boolean needsConfirmation = saved && !shown.equals(savedHeader);
+        boolean frozen = c.historical() || saved && "ARCHIVED".equals(app.getStatus());
+        Header shown = frozen ? savedHeader : header(c.order(), savedHeader);
+        boolean needsConfirmation = saved && !frozen && !Objects.equals(shown, savedHeader);
         return new ProcessingApplicationVO(saved ? app.getId() : null, saved ? app.getRevision() : 0,
                 saved ? app.getStatus() : "DRAFT", c.order().getId(), c.pkg().getId(), c.pkg().getPackageCode(),
                 c.pkg().getBatchId(), shown, c.order().getIsPostal(),
-                archived ? app.getDeliveryTime() : c.order().getExpectedDeliveryDate(),
-                saved ? app.getProcessingRequirements() : null, archived ? app.getPostalAddress() : c.order().getPostalAddress(),
+                frozen ? app.getDeliveryTime() : c.order().getExpectedDeliveryDate(),
+                saved ? app.getProcessingRequirements() : null, frozen ? app.getPostalAddress() : c.order().getPostalAddress(),
                 MATERIALS, packageModels, contents, editable(c, batchId),
-                permitted(VIEW) && !needsConfirmation && (!saved || archived || sameDelivery(c.order(), app)) ? documents.view(documents.current(app)) : null, needsConfirmation,
-                options.getProducts(), options.getMaterials(), options.getColorGroups());
+                permitted(VIEW) && !needsConfirmation && (!saved || frozen || sameDelivery(c.order(), app)) ? documents.view(documents.current(app)) : null, needsConfirmation,
+                options.getProducts(), options.getMaterials(), options.getColorGroups(), null);
+    }
+
+    private ProcessingApplicationVO historicalProducts(Context c) {
+        var products = legacyProducts.selectList(new LambdaQueryWrapper<DesignProductEntity>()
+                .eq(DesignProductEntity::getOrderId, c.order().getId())
+                .eq(DesignProductEntity::getPackageId, c.pkg().getId())
+                .orderByAsc(DesignProductEntity::getSortOrder, DesignProductEntity::getId));
+        var modelNames = new HashMap<Long, List<String>>();
+        if (!products.isEmpty()) {
+            var ownFiles = packageFiles.selectList(new LambdaQueryWrapper<DesignPackageFileEntity>()
+                            .eq(DesignPackageFileEntity::getPackageId, c.pkg().getId())).stream()
+                    .collect(Collectors.toMap(DesignPackageFileEntity::getId, Function.identity()));
+            var links = legacyFiles.selectList(new LambdaQueryWrapper<DesignProductFileEntity>()
+                    .in(DesignProductFileEntity::getDesignProductId, products.stream().map(DesignProductEntity::getId).toList())
+                    .orderByAsc(DesignProductFileEntity::getSortOrder, DesignProductFileEntity::getId));
+            for (var link : links) {
+                var file = ownFiles.get(link.getPackageFileId());
+                if (file == null) continue;
+                String name = link.getPackageFileName();
+                if (name == null || name.isBlank()) name = file.getFileName();
+                if (name != null && !name.isBlank()) {
+                    modelNames.computeIfAbsent(link.getDesignProductId(), ignored -> new ArrayList<>()).add(name);
+                }
+            }
+        }
+        var history = products.stream().map(product -> new HistoricalProduct(product.getId().toString(),
+                product.getProductCategoryName(), product.getProductName(), product.getSpecName(), product.getMaterialName(),
+                product.getColorName(), product.getQuantity(), modelNames.getOrDefault(product.getId(), List.of()))).toList();
+        return new ProcessingApplicationVO(null, 0, null, c.order().getId(), c.pkg().getId(), c.pkg().getPackageCode(),
+                c.pkg().getBatchId(), null, null, null, null, null, List.of(), List.of(), List.of(), false, null, false,
+                List.of(), List.of(), List.of(), history);
     }
 
     private List<Item> suggestedItems(Context context, List<PackageFile> files) {
@@ -395,8 +434,9 @@ public class ProcessingApplicationServiceImpl implements ProcessingApplicationSe
                 orderDate, order.getHospitalName(), order.getOperatorPhone(), order.getPatientName(), preparer, preparedDate, order.getIsUrgent());
     }
 
-    private ProcessingApplicationEntity application(Long packageId, boolean lock) {
-        var query = new LambdaQueryWrapper<ProcessingApplicationEntity>().eq(ProcessingApplicationEntity::getPackageId, packageId);
+    private ProcessingApplicationEntity application(Long orderId, Long packageId, boolean lock) {
+        var query = new LambdaQueryWrapper<ProcessingApplicationEntity>().eq(ProcessingApplicationEntity::getOrderId, orderId)
+                .eq(ProcessingApplicationEntity::getPackageId, packageId);
         if (lock) query.last("FOR UPDATE");
         return applications.selectOne(query);
     }

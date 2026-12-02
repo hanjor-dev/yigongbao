@@ -8,6 +8,7 @@ import com.yigongbao.common.enums.OrderTypeEnum;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.module.design.entity.DesignPackageEntity;
 import com.yigongbao.module.design.mapper.DesignPackageMapper;
+import com.yigongbao.module.order.mapper.OrderModificationApplyMapper;
 import com.yigongbao.module.system.org.entity.OrgEntity;
 import com.yigongbao.module.system.org.mapper.OrgMapper;
 import java.util.Collection;
@@ -25,6 +26,29 @@ public class PackageProductionQualifications {
     private static final Integer MEDICAL = OrderTypeEnum.MEDICAL_DEVICE.getValue();
     private final OrgMapper organizations;
     private final DesignPackageMapper packages;
+    private final OrderModificationApplyMapper modifications;
+
+    public boolean isPrintCancellationHistory(OrderMainEntity order, DesignPackageEntity pkg) {
+        return order != null && !PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())
+                && modifications.isProtectedPrintPackage(order.getId(), pkg.getId());
+    }
+
+    public Set<Long> protectedPackages(Collection<OrderMainEntity> orders) {
+        var ids = orders.stream().filter(order -> !PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())).map(OrderMainEntity::getId).toList();
+        return ids.isEmpty() ? Set.of() : Set.copyOf(modifications.protectedPrintPackageIdsForOrders(ids));
+    }
+
+    public void requireWritable(OrderMainEntity order, DesignPackageEntity pkg) {
+        if (order != null && !PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())) {
+            requireWritable(order.getId(), pkg.getId());
+        }
+    }
+
+    public void requireWritable(Long orderId, Long packageId) {
+        if (modifications.isProtectedPrintPackage(orderId, packageId)) {
+            throw new BusinessException("该包已取消本地打印，历史生产资料仅可查看");
+        }
+    }
 
     public Set<Long> medicalOrderIds(Collection<OrderMainEntity> orders) {
         var local = orders.stream().filter(order -> MEDICAL.equals(order.getOrderType()) && order.getOrgId() != null
@@ -48,8 +72,21 @@ public class PackageProductionQualifications {
                 .collect(Collectors.toMap(DesignPackageMapper.Association::packageId, DesignPackageMapper.Association::branch));
     }
 
+    public Map<Long, Integer> associatedTypes(Collection<DesignPackageEntity> scope, Set<Long> history) {
+        if (history.isEmpty()) return associatedTypes(scope);
+        var byHistory = scope.stream().collect(Collectors.partitioningBy(pkg -> history.contains(pkg.getId())));
+        var result = new java.util.HashMap<>(associatedTypes(byHistory.get(false)));
+        var ids = byHistory.get(true).stream().map(DesignPackageEntity::getId).toList();
+        if (!ids.isEmpty()) {
+            packages.selectHistoricalAssociations(ids).stream().filter(row -> row.branch() != null)
+                    .forEach(row -> result.put(row.packageId(), row.branch()));
+        }
+        return result;
+    }
+
     /** 首次办理时在订单锁内检查资质，已关联的分支可以继续办理。 */
     public void requireBranchAllowed(OrderMainEntity order, DesignPackageEntity pkg, int branch) {
+        requireWritable(order, pkg);
         if (!PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())) {
             if (branch == 2) throw new BusinessException("仅本地实体交付可填写加工申请单");
             return;

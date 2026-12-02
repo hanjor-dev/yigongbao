@@ -2,7 +2,6 @@ package com.yigongbao.module.order.service.impl;
 
 import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import cn.dev33.satoken.stp.StpUtil;
-import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -25,6 +24,8 @@ import com.yigongbao.module.order.convert.OrderDiffCalculator;
 import com.yigongbao.module.order.dto.apply.ApplyListQueryDTO;
 import com.yigongbao.module.order.dto.apply.AuditApplyDTO;
 import com.yigongbao.module.order.dto.diff.OrderModificationDiff;
+import com.yigongbao.module.order.dto.diff.PrintCancellationSummary;
+import com.yigongbao.module.order.service.OrderPrintCancellationService;
 import com.yigongbao.module.order.dto.modify.ModificationLogPageQueryDTO;
 import com.yigongbao.module.order.dto.modify.OrderModifyFullDTO;
 import com.yigongbao.module.order.entity.OrderDraftEntity;
@@ -97,6 +98,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
 
     private final OrderModificationLogMapper orderModificationLogMapper;
     private final OrderProductionRouteGuard productionRouteGuard;
+    private final OrderPrintCancellationService printCancellationService;
     private final OrderMainMapper orderMainMapper;
     private final OrderItemMapper orderItemMapper;
     private final OrderFileMapper orderFileMapper;
@@ -137,9 +139,6 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         // 查询订单是否存在
         OrderMainEntity order = orderMainMapper.selectByIdForUpdate(orderId);
         if (order == null) {
-            order = orderMainMapper.selectById(orderId);
-        }
-        if (order == null) {
             throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
         }
 
@@ -167,13 +166,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         }
 
         // 检查是否存在待审核申请，避免重复提交
-        List<OrderModificationApplyEntity> pendingApplies = orderModificationApplyMapper.selectList(
-                new LambdaQueryWrapper<OrderModificationApplyEntity>()
-                        .eq(OrderModificationApplyEntity::getOrderId, orderId)
-                        .eq(OrderModificationApplyEntity::getStatus, ApplyStatusEnum.PENDING.getCode())
-                        .eq(OrderModificationApplyEntity::getIsDeleted, StatusConstants.NOT_DELETED)
-        );
-        if (CollUtil.isNotEmpty(pendingApplies)) {
+        if (hasPendingForLockedOrder(order)) {
             throw new BusinessException(ErrorCodeEnum.ORDER_MODIFY_APPLY_PENDING);
         }
 
@@ -187,7 +180,15 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
                         .eq(OrderFileEntity::getOrderId, orderId)
         );
 
-        productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
+        boolean cancellation = DesignPrintCancellation.requested(order, dto.getNeedsPhysicalDelivery());
+        PrintCancellationSummary submitted = null;
+        if (cancellation) {
+            DesignPrintCancellation.requireEligible(order);
+            productionRouteGuard.check(order, dto.getOrderType(), null);
+            submitted = inspectUnclaimed(orderId);
+        } else {
+            productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
+        }
 
         // 验证账户级别限制（orderType 和 businessType）
         if (dto.getOrderType() != null && !dto.getOrderType().equals(order.getOrderType())) {
@@ -209,6 +210,11 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         OrderModificationDiff diff = diffCalculator.calculateDiff(
                 draftOrder, currentItems, currentFiles, dto
         );
+        if (cancellation) {
+            var cancellationDiff = new OrderModificationDiff.PrintCancellation();
+            cancellationDiff.setSubmitted(submitted);
+            diff.setPrintCancellation(cancellationDiff);
+        }
 
         // 创建申请记录
         OrderModificationApplyEntity apply = new OrderModificationApplyEntity();
@@ -241,7 +247,9 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         apply.setExpireTime(LocalDateTime.now().plusMinutes(expireMinutes));
         apply.setStatus(ApplyStatusEnum.PENDING.getCode()); // 待审核状态
 
-        orderModificationApplyMapper.insert(apply);
+        if (orderModificationApplyMapper.insert(apply) != 1) {
+            throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "修改申请保存失败");
+        }
 
         eventPublisher.publishEvent(new OrderModifyApplySubmittedEvent(this, apply.getId(), orderId,
                 order.getOrderCode(), userName, order.getOrgId(), userId));
@@ -269,8 +277,16 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         }
 
         // 查询申请记录
-        OrderModificationApplyEntity apply = orderModificationApplyMapper.selectById(applyId);
-        if (apply == null) {
+        OrderModificationApplyEntity locator = orderModificationApplyMapper.selectById(applyId);
+        if (locator == null) {
+            throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND);
+        }
+        OrderMainEntity applyOrder = orderMainMapper.selectByIdForUpdate(locator.getOrderId());
+        if (applyOrder == null) {
+            throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
+        }
+        OrderModificationApplyEntity apply = orderModificationApplyMapper.selectByIdForUpdate(applyId);
+        if (apply == null || !Objects.equals(apply.getOrderId(), applyOrder.getId())) {
             throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND);
         }
 
@@ -289,32 +305,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
             throw new BusinessException(ErrorCodeEnum.ORDER_MODIFY_APPLY_NOT_PENDING);
         }
 
-        // 校验申请是否过期，过期则更新状态并拒绝审核
-        if (apply.getExpireTime() == null || apply.getExpireTime().isBefore(LocalDateTime.now())) {
-            apply.setStatus(ApplyStatusEnum.EXPIRED.getCode());
-            if (orderModificationApplyMapper.updateById(apply) <= 0) {
-                throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "修改申请过期状态更新失败");
-            }
-            throw new BusinessException(ErrorCodeEnum.ORDER_MODIFY_APPLY_EXPIRED);
-        }
-
-        // 审核与直接修改统一先锁订单，避免申请状态已变更但订单内容尚未落库时发生并发修改。
-        OrderMainEntity applyOrder = orderMainMapper.selectByIdForUpdate(apply.getOrderId());
-        if (applyOrder == null) {
-            applyOrder = orderMainMapper.selectById(apply.getOrderId());
-        }
-        if (applyOrder == null) {
-            throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
-        }
-        if (apply.getApplyPhase() != null && !Objects.equals(apply.getApplyPhase(), applyOrder.getPhase())) {
-            int updated = orderModificationApplyMapper.update(null,
-                    new LambdaUpdateWrapper<OrderModificationApplyEntity>()
-                            .eq(OrderModificationApplyEntity::getId, applyId)
-                            .eq(OrderModificationApplyEntity::getStatus, ApplyStatusEnum.PENDING.getCode())
-                            .set(OrderModificationApplyEntity::getStatus, ApplyStatusEnum.EXPIRED.getCode()));
-            if (updated == 0) {
-                throw new BusinessException(ErrorCodeEnum.ORDER_MODIFY_APPLY_NOT_PENDING);
-            }
+        if (isExpired(apply, applyOrder.getPhase())) {
             throw new BusinessException(ErrorCodeEnum.ORDER_MODIFY_APPLY_EXPIRED);
         }
         UserEntity applyUser = userService.getById(apply.getApplyUserId());
@@ -323,7 +314,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         // 审核接口结果：1=通过，2=驳回；申请状态使用 ApplyStatusEnum 的持久化编码。
         if (AuditApplyDTO.RESULT_APPROVED == dto.getResult()) {
             validateApplyPhase(applyOrder, applyUserRoleCode);
-            // 审核通过：先执行订单修改，成功后再更新申请状态
+            // 在订单锁内比对确认范围，再抢占审批并执行订单修改。
             OrderModifyFullDTO modifyDto;
             try {
                 modifyDto = JSONUtil.toBean(apply.getModificationContent(), OrderModifyFullDTO.class);
@@ -332,33 +323,55 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
                 throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "申请内容格式错误");
             }
 
-            claimAuditApply(applyId, ApplyStatusEnum.APPROVED.getCode());
+            OrderModificationDiff diff = StrUtil.isBlank(apply.getModificationDiff()) ? null
+                    : JSONUtil.toBean(apply.getModificationDiff(), OrderModificationDiff.class);
+            boolean marked = diff != null && diff.getPrintCancellation() != null
+                    && diff.getPrintCancellation().getSubmitted() != null;
+            boolean cancellation = DesignPrintCancellation.requested(applyOrder, modifyDto.getNeedsPhysicalDelivery());
+            Integer originalOrderType = applyOrder.getOrderType();
+            if (marked != cancellation) {
+                throw new BusinessException("订单交付方式或申请记录已变化，请重新提交修改申请");
+            }
+            if (marked) {
+                DesignPrintCancellation.requireEligible(applyOrder);
+                Long owner = DESIGNER_ROLES.contains(applyUserRoleCode) ? applyOrder.getDesignerId() : applyOrder.getOperatorId();
+                if (!Objects.equals(apply.getApplyUserId(), owner)) {
+                    throw new BusinessException(ErrorCodeEnum.ORDER_NOT_BELONG_TO_USER);
+                }
+                productionRouteGuard.check(applyOrder, modifyDto.getOrderType(), null);
+                verifyConfirmedCards(dto, inspectUnclaimed(apply.getOrderId()));
+            }
+            claimAuditApply(apply, ApplyStatusEnum.APPROVED.getCode());
 
             // 执行订单修改（审核场景，跳过权限校验，使用申请人作为修改人）
             orderModifyFullService.modifyOrderFull(apply.getOrderId(), modifyDto, true,
                 apply.getApplyUserId(), apply.getApplyUserName(), applyUserRoleCode, apply.getId());
+            if (marked) {
+                PrintCancellationSummary executed = printCancellationService.softDeleteUnclaimed(apply.getOrderId(), applyId);
+                verifyConfirmedCards(dto, executed);
+                executed.setOriginalOrderType(originalOrderType);
+                diff.getPrintCancellation().setExecuted(executed);
+                apply.setModificationDiff(JSONUtil.toJsonStr(diff));
+            }
 
             // 修改成功后，仅在订单阶段时重置审核状态（数据已变更，需要重新审核）
-            OrderMainEntity order = orderMainMapper.selectById(apply.getOrderId());
-            if (order != null && FlowPhaseEnum.ORDER.getValue().equals(order.getPhase())) {
+            if (FlowPhaseEnum.ORDER.getValue().equals(applyOrder.getPhase())) {
                 LambdaUpdateWrapper<OrderMainEntity> updateWrapper = new LambdaUpdateWrapper<>();
                 updateWrapper.eq(OrderMainEntity::getId, apply.getOrderId())
                         .set(OrderMainEntity::getDesignAuditStatus, AuditStatusConstants.PENDING);
                 orderMainMapper.update(null, updateWrapper);
-                log.info("修改申请审核通过，重置订单审核状态: orderId={}, phase={}", apply.getOrderId(), order.getPhase());
+                log.info("修改申请审核通过，重置订单审核状态: orderId={}, phase={}", apply.getOrderId(), applyOrder.getPhase());
             }
 
-            // 订单修改成功后才更新申请状态
+            // 与数据库已抢占的结果保持一致，写入最终审核信息。
             apply.setStatus(ApplyStatusEnum.APPROVED.getCode());
         } else if (AuditApplyDTO.RESULT_REJECTED == dto.getResult()) {
-            claimAuditApply(applyId, ApplyStatusEnum.REJECTED.getCode());
+            claimAuditApply(apply, ApplyStatusEnum.REJECTED.getCode());
             // 审核驳回：记录驳回原因，通知订单业务人员
             apply.setStatus(ApplyStatusEnum.REJECTED.getCode());
             apply.setAuditRemark(dto.getRemark());
-            OrderMainEntity order = orderMainMapper.selectById(apply.getOrderId());
-            Long operatorId = order != null ? order.getOperatorId() : null;
-            String orderCode = order != null ? order.getOrderCode() : null;
-            eventPublisher.publishEvent(new OrderModifyApplyRejectedEvent(this, applyId, orderCode, operatorId, dto.getRemark()));
+            eventPublisher.publishEvent(new OrderModifyApplyRejectedEvent(this, applyId,
+                    applyOrder.getOrderCode(), applyOrder.getOperatorId(), dto.getRemark()));
         } else {
             throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "审核结果无效");
         }
@@ -383,16 +396,46 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         log.info("审核修改申请: applyId={}, result={}, auditUserId={}", applyId, dto.getResult(), userId);
     }
 
-    private void claimAuditApply(Long applyId, Integer result) {
+    private void claimAuditApply(OrderModificationApplyEntity apply, Integer result) {
         boolean claimed = orderModificationApplyMapper.update(null,
                 new LambdaUpdateWrapper<OrderModificationApplyEntity>()
-                        .eq(OrderModificationApplyEntity::getId, applyId)
+                        .eq(OrderModificationApplyEntity::getId, apply.getId())
                         .eq(OrderModificationApplyEntity::getStatus, ApplyStatusEnum.PENDING.getCode())
+                        .apply("expire_time > CURRENT_TIMESTAMP(6)")
                         .eq(OrderModificationApplyEntity::getIsDeleted, StatusConstants.NOT_DELETED)
                         .set(OrderModificationApplyEntity::getStatus, result)) > 0;
         if (!claimed) {
+            if (!apply.getExpireTime().isAfter(LocalDateTime.now())) {
+                throw new BusinessException(ErrorCodeEnum.ORDER_MODIFY_APPLY_EXPIRED);
+            }
             throw new BusinessException(ErrorCodeEnum.ORDER_MODIFY_APPLY_NOT_PENDING,
                     "修改申请已被其他人处理");
+        }
+    }
+
+    private boolean hasPendingForLockedOrder(OrderMainEntity order) {
+        orderModificationApplyMapper.expireApplicationsForOrder(order.getId(), LocalDateTime.now());
+        return orderModificationApplyMapper.hasPendingForUpdate(order.getId(), order.getPhase());
+    }
+
+    private static boolean isExpired(OrderModificationApplyEntity apply, Integer currentPhase) {
+        return apply.getExpireTime() == null || !apply.getExpireTime().isAfter(LocalDateTime.now())
+                || (apply.getApplyPhase() != null && !Objects.equals(apply.getApplyPhase(), currentPhase));
+    }
+
+    private PrintCancellationSummary inspectUnclaimed(Long orderId) {
+        PrintCancellationSummary summary = printCancellationService.inspect(orderId);
+        if (StrUtil.isNotBlank(summary.getBlockingReason())) {
+            throw new BusinessException(summary.getBlockingReason());
+        }
+        return summary;
+    }
+
+    private void verifyConfirmedCards(AuditApplyDTO dto, PrintCancellationSummary summary) {
+        List<String> confirmed = dto.getConfirmedRecordIds();
+        Set<String> current = summary.getCards().stream().map(PrintCancellationSummary.Card::getId).collect(Collectors.toSet());
+        if (confirmed == null || confirmed.size() != current.size() || !current.equals(new java.util.HashSet<>(confirmed))) {
+            throw new BusinessException("待撤流转卡范围需要确认，请刷新审批详情后重新确认");
         }
     }
 
@@ -466,7 +509,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         // 构建分页查询条件
         Page<OrderModificationApplyEntity> page = new Page<>(dto.getPageNum(), dto.getPageSize());
         LambdaQueryWrapper<OrderModificationApplyEntity> wrapper = new LambdaQueryWrapper<OrderModificationApplyEntity>()
-                .eq(dto.getStatus() != null, OrderModificationApplyEntity::getStatus, dto.getStatus())
+                .apply(dto.getStatus() != null, EFFECTIVE_STATUS_FILTER, dto.getStatus())
                 .and(StrUtil.isNotBlank(dto.getOrderCode()), w -> w
                         .like(OrderModificationApplyEntity::getOrderCode, dto.getOrderCode())
                         .or().apply("order_id IN (SELECT id FROM order_main WHERE public_order_code LIKE CONCAT('%', {0}, '%'))", dto.getOrderCode()))
@@ -477,8 +520,8 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
 
         // 执行查询并转换为VO
         IPage<OrderModificationApplyEntity> entityPage = orderModificationApplyMapper.selectPage(page, wrapper);
-        Map<Long, String> publicOrderCodes = loadPublicOrderCodes(entityPage.getRecords());
-        return entityPage.convert(entity -> toApplyListItemVO(entity, publicOrderCodes.get(entity.getOrderId())));
+        Map<Long, OrderMainEntity> orders = loadApplyOrders(entityPage.getRecords());
+        return entityPage.convert(entity -> toApplyListItemVO(entity, orders.get(entity.getOrderId())));
     }
 
     /**
@@ -488,6 +531,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
      * @return 申请详情
      */
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public ApplyDetailVO getApplyDetail(Long applyId) {
         // 检查权限：仅设计管理员可查看申请详情
         checkAuditPermission();
@@ -498,17 +542,32 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
             throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND);
         }
 
+        OrderMainEntity order = null;
+        if (ApplyStatusEnum.PENDING.getCode().equals(apply.getStatus())) {
+            order = orderMainMapper.selectByIdForUpdate(apply.getOrderId());
+            if (order == null) {
+                throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
+            }
+            apply = orderModificationApplyMapper.selectByIdForUpdate(applyId);
+            if (apply == null || !Objects.equals(apply.getOrderId(), order.getId())) {
+                throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND);
+            }
+        }
         // 组装详情VO，包含变更差异对比
         ApplyDetailVO vo = new ApplyDetailVO();
         vo.setApplyId(apply.getId());
         vo.setOrderId(apply.getOrderId());
         vo.setOrderCode(apply.getOrderCode());
-        vo.setPublicOrderCode(loadPublicOrderCodes(List.of(apply)).get(apply.getOrderId()));
+        if (order == null && apply.getOrderId() != null) {
+            order = orderMainMapper.selectById(apply.getOrderId());
+        }
+        vo.setPublicOrderCode(order == null ? null : order.getPublicOrderCode());
         vo.setApplyUserName(apply.getApplyUserName());
         vo.setApplyTime(apply.getApplyTime());
         vo.setExpireTime(apply.getExpireTime());
-        vo.setStatus(apply.getStatus());
-        vo.setStatusDesc(getStatusDesc(apply.getStatus()));
+        Integer effectiveStatus = effectiveStatus(apply, order);
+        vo.setStatus(effectiveStatus);
+        vo.setStatusDesc(getStatusDesc(effectiveStatus));
 
         try {
             OrderModificationDiff diff = JSONUtil.toBean(apply.getModificationDiff(), OrderModificationDiff.class);
@@ -519,6 +578,10 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
             throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "申请数据格式错误");
         }
 
+        if (ApplyStatusEnum.PENDING.getCode().equals(vo.getStatus()) && vo.getDiff() != null
+                && vo.getDiff().getPrintCancellation() != null && vo.getDiff().getPrintCancellation().getSubmitted() != null) {
+            vo.setCurrentPrintCancellation(printCancellationService.inspect(apply.getOrderId()));
+        }
         return vo;
     }
 
@@ -592,7 +655,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         Page<OrderModificationApplyEntity> page = new Page<>(dto.getPageNum(), dto.getPageSize());
         LambdaQueryWrapper<OrderModificationApplyEntity> wrapper = new LambdaQueryWrapper<OrderModificationApplyEntity>()
                 .eq(OrderModificationApplyEntity::getApplyUserId, userId)
-                .eq(dto.getStatus() != null, OrderModificationApplyEntity::getStatus, dto.getStatus())
+                .apply(dto.getStatus() != null, EFFECTIVE_STATUS_FILTER, dto.getStatus())
                 .and(StrUtil.isNotBlank(dto.getOrderCode()), w -> w
                         .like(OrderModificationApplyEntity::getOrderCode, dto.getOrderCode())
                         .or().apply("order_id IN (SELECT id FROM order_main WHERE public_order_code LIKE CONCAT('%', {0}, '%'))", dto.getOrderCode()))
@@ -602,8 +665,8 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
 
         // 执行查询并转换为VO
         IPage<OrderModificationApplyEntity> entityPage = orderModificationApplyMapper.selectPage(page, wrapper);
-        Map<Long, String> publicOrderCodes = loadPublicOrderCodes(entityPage.getRecords());
-        return entityPage.convert(entity -> toApplyListItemVO(entity, publicOrderCodes.get(entity.getOrderId())));
+        Map<Long, OrderMainEntity> orders = loadApplyOrders(entityPage.getRecords());
+        return entityPage.convert(entity -> toApplyListItemVO(entity, orders.get(entity.getOrderId())));
     }
 
     /**
@@ -629,7 +692,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
             throw new BusinessException(ErrorCodeEnum.USER_NOT_FOUND);
         }
 
-        OrderMainEntity order = orderMainMapper.selectById(orderId);
+        OrderMainEntity order = orderMainMapper.selectByIdForUpdate(orderId);
         if (order == null) {
             throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
         }
@@ -669,7 +732,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         }
 
         // 修改申请和取消申请不能与直接修改并行，避免申请内容与订单当前数据互相覆盖。
-        if (hasPendingApply(orderId)) {
+        if (hasPendingForLockedOrder(order)) {
             throw new BusinessException(ErrorCodeEnum.ORDER_MODIFY_APPLY_PENDING,
                     "订单存在待审核修改申请，不允许直接修改");
         }
@@ -682,6 +745,9 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
                 && timeWindowChecker.isWithinTimeWindow(order.getCreateTime());
         boolean directModifyAfterAuditReject = isBusinessRole && isDataAuditRejected;
         if (isAdmin || withinWindow || directModifyAfterAuditReject) {
+            if (dto != null && DesignPrintCancellation.requested(order, dto.getNeedsPhysicalDelivery())) {
+                throw new BusinessException("取消本地打印须由订单业务人员或负责设计师在设计阶段提交修改申请");
+            }
             if (withinWindow && !directModifyAfterAuditReject
                     && !timeWindowChecker.isWithinTimeWindow(order.getCreateTime())) {
                 log.info("订单修改窗口在执行前已超时，转为申请: orderId={}", orderId);
@@ -824,21 +890,32 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
                 .collect(Collectors.toMap(OrderMainEntity::getId, OrderMainEntity::getPublicOrderCode, (a, b) -> a));
     }
 
-    private ApplyListItemVO toApplyListItemVO(OrderModificationApplyEntity entity) {
-        return toApplyListItemVO(entity, loadPublicOrderCodes(List.of(entity)).get(entity.getOrderId()));
+    private static final String EFFECTIVE_STATUS_FILTER = """
+            (CASE WHEN status = 1 AND (expire_time IS NULL OR expire_time <= CURRENT_TIMESTAMP(6)
+                OR (apply_phase IS NOT NULL AND NOT EXISTS (SELECT 1 FROM order_main o
+                    WHERE o.id = order_modification_apply.order_id AND o.phase = order_modification_apply.apply_phase)))
+             THEN 4 ELSE status END) = {0}
+            """;
+
+    private static Integer effectiveStatus(OrderModificationApplyEntity entity, OrderMainEntity order) {
+        if (ApplyStatusEnum.PENDING.getCode().equals(entity.getStatus())
+                && isExpired(entity, order == null ? null : order.getPhase())) {
+            return ApplyStatusEnum.EXPIRED.getCode();
+        }
+        return entity.getStatus();
     }
 
-    private ApplyListItemVO toApplyListItemVO(OrderModificationApplyEntity entity, String publicOrderCode) {
+    private ApplyListItemVO toApplyListItemVO(OrderModificationApplyEntity entity, OrderMainEntity order) {
         ApplyListItemVO vo = new ApplyListItemVO();
         vo.setApplyId(entity.getId());
         vo.setOrderId(entity.getOrderId());
         vo.setOrderCode(entity.getOrderCode());
-        vo.setPublicOrderCode(publicOrderCode);
+        vo.setPublicOrderCode(order == null ? null : order.getPublicOrderCode());
         vo.setApplyUserName(entity.getApplyUserName());
         vo.setApplyTime(entity.getApplyTime());
         vo.setExpireTime(entity.getExpireTime());
-        vo.setStatus(entity.getStatus());
-        vo.setStatusDesc(getStatusDesc(entity.getStatus()));
+        vo.setStatus(effectiveStatus(entity, order));
+        vo.setStatusDesc(getStatusDesc(vo.getStatus()));
 
         if (StrUtil.isNotBlank(entity.getModificationDiff())) {
             try {
@@ -862,7 +939,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         return vo;
     }
 
-    private Map<Long, String> loadPublicOrderCodes(List<OrderModificationApplyEntity> applies) {
+    private Map<Long, OrderMainEntity> loadApplyOrders(List<OrderModificationApplyEntity> applies) {
         List<Long> orderIds = applies.stream()
                 .map(OrderModificationApplyEntity::getOrderId)
                 .filter(Objects::nonNull)
@@ -872,7 +949,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
             return Collections.emptyMap();
         }
         return orderMainMapper.selectBatchIds(orderIds).stream()
-                .collect(Collectors.toMap(OrderMainEntity::getId, OrderMainEntity::getPublicOrderCode, (a, b) -> a));
+                .collect(Collectors.toMap(OrderMainEntity::getId, order -> order));
     }
 
     private String getStatusDesc(Integer status) {

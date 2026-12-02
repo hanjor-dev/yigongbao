@@ -31,9 +31,20 @@ class DesignScreenshotServiceImplTest {
     @Mock private FileService fileService;
     @Mock private DesignPackageFileScreenshotMapper screenshotMapper;
 
+    @Mock private com.yigongbao.module.design.mapper.DesignPackageMapper packages;
+    @Mock private com.yigongbao.module.design.helper.PackageProductionQualifications qualifications;
+
     @Spy
     @InjectMocks
     private DesignScreenshotServiceImpl service;
+
+    @Test
+    void viewerCannotReplaceScreenshotOrInvalidateConfirmedDocumentsAfterCancellation() {
+        when(packages.lockOrderForPackage(10L)).thenReturn(1L);
+        doThrow(new BusinessException("历史资料仅可查看")).when(qualifications).requireWritable(1L, 10L);
+        assertThrows(BusinessException.class, () -> service.saveScreenshot(10L, 20L, null));
+        verifyNoInteractions(fileService, screenshotMapper);
+    }
 
     @Test
     void getScreenshot_rejectsMissingPackageFile() {

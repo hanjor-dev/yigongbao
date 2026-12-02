@@ -39,8 +39,9 @@ class ProcessingApplicationAccessTest {
     private final OrderMainEntity order = new OrderMainEntity();
     private final DesignPackageEntity pkg = new DesignPackageEntity();
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+    private final com.yigongbao.module.order.mapper.OrderModificationApplyMapper modifications = mock();
     private final com.yigongbao.module.design.helper.PackageProductionQualifications qualifications =
-            new com.yigongbao.module.design.helper.PackageProductionQualifications(mock(), packages);
+            new com.yigongbao.module.design.helper.PackageProductionQualifications(mock(), packages, modifications);
     private final ProcessingApplicationServiceImpl service = new ProcessingApplicationServiceImpl(
             orders, batches, packages, packageFiles, apps, rows, oldProducts, oldFiles, access, cancellations, documents, json,
             new ProcessingModelFormats(mock(com.yigongbao.module.system.config.service.ConfigService.class)), qualifications, catalogProducts, mock());
@@ -109,6 +110,66 @@ class ProcessingApplicationAccessTest {
         assertEquals(3, result.items().getFirst().quantity());
         assertNull(result.items().getFirst().materialCode());
         verify(apps, never()).insert(any(ProcessingApplicationEntity.class));
+    }
+
+    @Test void approvedPrintCancellationKeepsTheNonMedicalArchiveReadableAndImmutable() throws Exception {
+        order.setNeedsPhysicalDelivery(0);
+        order.setStatus(2030);
+        var app = new ProcessingApplicationEntity();
+        app.setOrderId(1L);
+        app.setPackageId(2L);
+        app.setId(4L);
+        app.setRevision(2);
+        app.setStatus("ARCHIVED");
+        when(apps.selectOne(any())).thenReturn(app);
+        when(packages.selectAssociatedType(1L, 2L)).thenReturn(2);
+        assertThrows(BusinessException.class, () -> service.history(1L, 2L, null));
+        when(modifications.isProtectedPrintPackage(1L, 2L)).thenReturn(true);
+        assertDoesNotThrow(() -> service.history(1L, 2L, null));
+        verify(documents).history(app);
+        assertThrows(BusinessException.class, this::save);
+        assertThrows(BusinessException.class, () -> service.confirm(1L, 2L, null, 5L, 2));
+        verify(documents, never()).ensure(any(), any(), any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {2030, 8010})
+    void protectedLegacyPrintProductsRemainReadableWithoutAnApplicationOrDocument(int status) {
+        order.setNeedsPhysicalDelivery(0);
+        order.setStatus(status);
+        when(modifications.isProtectedPrintPackage(1L, 2L)).thenReturn(true);
+        when(packages.selectHistoricalAssociations(List.of(2L))).thenReturn(List.of(new DesignPackageMapper.Association(2L, 2)));
+        when(session.get("permissions")).thenReturn(List.of(ProcessingApplicationServiceImpl.VIEW));
+        var product = new DesignProductEntity();
+        product.setId(71L);
+        product.setProductName("原产品");
+        product.setSpecName("原规格");
+        product.setQuantity(3);
+        var link = new DesignProductFileEntity();
+        link.setDesignProductId(71L);
+        link.setPackageFileId(7L);
+        link.setPackageFileName("原模型.stl");
+        when(oldProducts.selectList(any())).thenReturn(List.of(product));
+        when(oldFiles.selectList(any())).thenReturn(List.of(link));
+        var result = service.get(1L, 2L, null);
+        assertNull(result.id());
+        assertFalse(result.editable());
+        assertNull(result.document());
+        assertNull(result.header());
+        var snapshot = result.historicalProducts().getFirst();
+        assertEquals("原产品", snapshot.productName());
+        assertEquals("原规格", snapshot.specName());
+        assertEquals(3, snapshot.quantity());
+        assertEquals(List.of("原模型.stl"), snapshot.modelNames());
+        assertTrue(service.history(1L, 2L, null).isEmpty());
+        assertThrows(BusinessException.class, () -> service.document(1L, 2L, null, 0));
+        verify(access, atLeastOnce()).checkOrderReadable(1L);
+        verifyNoInteractions(documents, catalogProducts);
+        when(session.get("permissions")).thenReturn(List.of(ProcessingApplicationServiceImpl.EDIT));
+        assertThrows(BusinessException.class, () -> service.get(1L, 2L, null));
+        when(session.get("permissions")).thenReturn(List.of(ProcessingApplicationServiceImpl.VIEW));
+        when(packages.selectHistoricalAssociations(List.of(2L))).thenReturn(List.of(new DesignPackageMapper.Association(2L, 1)));
+        assertThrows(BusinessException.class, () -> service.get(1L, 2L, null));
     }
     @Test void orderDefaultsAndAnEmptyLineCannotClaimThePackage() {
         order.setPostalAddress("订单地址");
@@ -269,7 +330,7 @@ class ProcessingApplicationAccessTest {
     private void savedRow() {
         var row = new ProcessingApplicationItemEntity();
         row.setId(9L); row.setPackageFileId(7L); row.setFileName("a.stl");
-        row.setGroupKey("group"); row.setProductCategory("17.1"); row.setProductId(71L); row.setSpecId(72L);
+        row.setGroupKey("group"); row.setProductCategory("17.1"); row.setProductId(71L);
         row.setMaterialCode("PROCESS_RESIN"); row.setMaterialName("树脂"); row.setQuantity(1);
         row.setColorCode("PROCESS_WHITE"); row.setColorName("白色");
         when(rows.selectList(any())).thenReturn(List.of(row));

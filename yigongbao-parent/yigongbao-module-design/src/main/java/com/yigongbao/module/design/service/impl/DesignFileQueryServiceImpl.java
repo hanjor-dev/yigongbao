@@ -35,7 +35,7 @@ public class DesignFileQueryServiceImpl implements DesignFileQueryService {
     public DesignFileDetailVO getDesignFiles(Long orderId) {
         // 订单详情入口已由订单模块完成订单数据权限校验，避免按 designer_id 重复校验。
         List<DesignPackageVO> packages = designFileService.listPackagesForOrderDetail(orderId);
-        enrichLatestDocuments(packages);
+        enrichLatestDocuments(packages.stream().filter(pkg -> !pkg.isPrintCancellationHistory()).toList());
 
         DesignFileDetailVO result = new DesignFileDetailVO();
         result.setPackageList(packages.stream()
@@ -54,6 +54,7 @@ public class DesignFileQueryServiceImpl implements DesignFileQueryService {
         target.setOrderId(source.getOrderId());
         target.setBatchId(source.getBatchId());
         target.setProductionType(source.getProductionType());
+        target.setPrintCancellationHistory(source.isPrintCancellationHistory());
         target.setBatchNo(source.getBatchNo());
         target.setOrderCode(source.getOrderCode());
         target.setPublicOrderCode(source.getPublicOrderCode());

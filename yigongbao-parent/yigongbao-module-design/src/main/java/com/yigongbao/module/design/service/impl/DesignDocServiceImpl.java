@@ -273,9 +273,9 @@ public class DesignDocServiceImpl implements DesignDocService {
     @Override
     public List<DesignDocVersionVO> listDrawingVersions(Long orderId, Long packageId, String productCategory) {
         log.info("查询图纸版本列表，orderId={}, packageId={}", orderId, packageId);
-        checkDesignPhase(orderId);
-        validatePackage(orderId, packageId);
-        String category = resolveCategory(packageId, productCategory);
+        var order = checkDesignPhase(orderId);
+        var pkg = validatePackage(orderId, packageId);
+        String category = resolveReadCategory(order, pkg, productCategory);
         return (category == null ? drawingService.listVersions(packageId) : drawingService.listVersions(packageId, category)).stream()
                 .map(this::toDrawingVersionVO)
                 .collect(Collectors.toList());
@@ -628,6 +628,11 @@ public class DesignDocServiceImpl implements DesignDocService {
 
     @Override
     public Map<Long, List<DesignDocVersionVO>> getLatestDrawingGroups(Collection<Long> packageIds) {
+        return getLatestDrawingGroups(packageIds, Set.of());
+    }
+
+    @Override
+    public Map<Long, List<DesignDocVersionVO>> getLatestDrawingGroups(Collection<Long> packageIds, Set<Long> historicalPackages) {
         if (packageIds == null || packageIds.isEmpty()) return Collections.emptyMap();
         List<DesignProductEntity> products = productService.list(new LambdaQueryWrapper<DesignProductEntity>()
                 .in(DesignProductEntity::getPackageId, packageIds));
@@ -647,7 +652,7 @@ public class DesignDocServiceImpl implements DesignDocService {
             boolean currentCategoryDrawing = categories.isEmpty()
                     ? entity.getProductCategory() == null
                     : categories.contains(entity.getProductCategory());
-            if (!currentCategoryDrawing) continue;
+            if (!currentCategoryDrawing && !historicalPackages.contains(entity.getPackageId())) continue;
             grouped.computeIfAbsent(entity.getPackageId(), k -> new java.util.LinkedHashMap<>())
                     .putIfAbsent(entity.getProductCategory(), toDrawingVersionVO(entity));
         }
@@ -737,7 +742,7 @@ public class DesignDocServiceImpl implements DesignDocService {
      * @return 有效的 DesignDrawingEntity（已持久化）
      */
     private DesignDrawingEntity ensureDrawing(OrderMainEntity order, DesignPackageEntity pkg, String productCategory) {
-        String category = resolveCategory(pkg.getId(), productCategory);
+        String category = resolveReadCategory(order, pkg, productCategory);
         String lockKey = order.getId() + ":" + pkg.getId() + ":" + category;
         synchronized (DRAWING_LOCKS.computeIfAbsent(lockKey, ignored -> new Object())) {
             return ensureDrawingLocked(order, pkg, category);
@@ -862,6 +867,14 @@ public class DesignDocServiceImpl implements DesignDocService {
             return true;
         }
         return dataLastModified.isAfter(sinceTime);
+    }
+
+    private String resolveReadCategory(OrderMainEntity order, DesignPackageEntity pkg, String category) {
+        if (qualifications.isPrintCancellationHistory(order, pkg)) {
+            // 历史版本按原分类读取，不要求现有产品清单仍包含该分类。
+            return category == null || category.isBlank() ? null : category;
+        }
+        return resolveCategory(pkg.getId(), category);
     }
 
     private String resolveCategory(Long packageId, String requestedCategory) {
@@ -1215,6 +1228,7 @@ public class DesignDocServiceImpl implements DesignDocService {
 
 
     private boolean medicalDocumentReadOnly(OrderMainEntity order, DesignPackageEntity pkg) {
+        if (qualifications.isPrintCancellationHistory(order, pkg)) return true;
         Integer branch = qualifications.associatedType(order, pkg);
         if (Integer.valueOf(1).equals(order.getIsClassicCase()) || (branch != null && branch != 1)) return true;
         if (pkg.getBatchId() != null) {

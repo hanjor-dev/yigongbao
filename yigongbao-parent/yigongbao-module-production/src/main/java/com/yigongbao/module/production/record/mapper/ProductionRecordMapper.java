@@ -27,6 +27,30 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntity> {
+    String DETAIL_CARD = "SELECT r.*, CAST(CURRENT_TIMESTAMP(6) AS DATETIME(6)) AS detail_read_time "
+            + "FROM production_record r WHERE r.is_deleted=0 AND ";
+
+    @Select(DETAIL_CARD + "r.id=#{id}")
+    ProductionRecordEntity selectDetailById(@Param("id") Long id);
+
+    @Select(DETAIL_CARD + "r.record_no=#{number}")
+    ProductionRecordEntity selectDetailByRecordNo(@Param("number") String number);
+
+    @Select("SELECT order_id FROM production_record WHERE id=#{id} AND is_deleted=0")
+    Long findOrderIdForCard(@Param("id") Long id);
+
+    /** 与主单互斥；子查询同样使用当前读，涵盖尚未投产但已有文书的包。 */
+    @Select("""
+            SELECT p.id FROM design_package p WHERE p.order_id=#{orderId} AND p.is_deleted=0 AND (
+              EXISTS (SELECT 1 FROM production_record r WHERE r.order_id=p.order_id AND r.design_package_id=p.id AND r.is_deleted=0 FOR SHARE)
+              OR EXISTS (SELECT 1 FROM design_product d WHERE d.order_id=p.order_id AND d.package_id=p.id AND d.is_deleted=0 FOR SHARE)
+              OR EXISTS (SELECT 1 FROM design_instruction d WHERE d.order_id=p.order_id AND d.package_id=p.id AND d.is_deleted=0 FOR SHARE)
+              OR EXISTS (SELECT 1 FROM design_drawing d WHERE d.order_id=p.order_id AND d.package_id=p.id AND d.is_deleted=0 FOR SHARE)
+              OR EXISTS (SELECT 1 FROM design_processing_application a WHERE a.order_id=p.order_id AND a.package_id=p.id AND a.is_deleted=0 FOR SHARE))
+            ORDER BY p.id FOR SHARE
+            """)
+    List<Long> findPackagesWithProductionData(@Param("orderId") Long orderId);
+
     String CARD_PROVIDE_UDI = "CASE WHEN r.order_type = 1 AND om.provide_udi = 1 THEN 1 ELSE 0 END AS provideUdi";
 
     @Select("""

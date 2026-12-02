@@ -11,15 +11,19 @@ import com.yigongbao.common.event.DesignCompletedEvent;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.framework.config.MybatisPlusConfig;
 import com.yigongbao.module.basic.code.service.CodeGeneratorService;
+import com.yigongbao.module.basic.device.mapper.DeviceMapper;
 import com.yigongbao.module.basic.product.mapper.ProductMapper;
 import com.yigongbao.module.design.mapper.*;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.service.IProductNumberService;
+import com.yigongbao.module.production.product.service.impl.ProductNumberServiceImpl;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import com.yigongbao.module.production.warehouse.dto.ListWarehouseDTO;
 import com.yigongbao.module.production.warehouse.dto.ListWarehouseProductDTO;
 import org.apache.ibatis.session.SqlSessionFactory;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -51,7 +55,7 @@ import static org.mockito.Mockito.*;
 /** 指向已应用迁移的临时 MySQL 库。仅插入带唯一标记的合成数据。 */
 @SpringJUnitConfig(ProcessingApplicationCardMySqlTest.Config.class)
 @EnabledIfEnvironmentVariable(named = "YGB_PRODUCTION_IT_URL", matches = "jdbc:mysql://(127\\.0\\.0\\.1|localhost):[0-9]+/ygb_production_it_[A-Za-z0-9_]+")
-class ProcessingApplicationCardMySqlTest {
+public class ProcessingApplicationCardMySqlTest {
     @Autowired private DesignCompletedListener listener;
     @Autowired private OrderMainMapper orders;
     @Autowired private JdbcTemplate jdbc;
@@ -181,7 +185,7 @@ class ProcessingApplicationCardMySqlTest {
         var pkg = packages.selectById(id);
         jdbc.update("INSERT INTO sys_org(id,org_name,org_code,org_type,qualification_type) VALUES (?,?,?,'1.1',1)",
                 id, "IT-医疗机构-" + id, "IT-" + id);
-        var guard = new PackageProductionQualifications(organizations, packages);
+        var guard = new PackageProductionQualifications(organizations, packages, org.mockito.Mockito.mock());
         var tx = new TransactionTemplate(transactions);
         var medicalInserted = new CountDownLatch(1);
         var processingStarted = new CountDownLatch(1);
@@ -288,6 +292,10 @@ class ProcessingApplicationCardMySqlTest {
     }
 
     private void insertApplication(long packageId, int quantity) {
+        insertArchivedApplication(jdbc, id, packageId, quantity);
+    }
+
+    public static void insertArchivedApplication(JdbcTemplate jdbc, long id, long packageId, int quantity) {
         jdbc.update("INSERT INTO design_package(id,order_id,order_code,package_code,package_seq,file_id) VALUES (?,?,?,?,?,?)",
                 packageId, id, "IT-" + id, "PK-" + packageId, (int) (packageId - id + 1), "synthetic-file");
         jdbc.update("INSERT INTO design_processing_application(id,order_id,package_id,revision,status,archived_document_id,header_snapshot,delivery_time) VALUES (?,?,?,1,'ARCHIVED',?,JSON_OBJECT(),NOW())",
@@ -300,8 +308,8 @@ class ProcessingApplicationCardMySqlTest {
     @TestConfiguration
     @EnableTransactionManagement
     @MapperScan(basePackageClasses = {OrderMainMapper.class, OrgMapper.class, ProcessingApplicationMapper.class, ProductionRecordMapper.class,
-            ProductionProcessMapper.class, ProductionProductMapper.class})
-    static class Config {
+            ProductionProcessMapper.class, ProductionProductMapper.class, DeviceMapper.class})
+    public static class Config {
         @Bean DataSource dataSource() {
             return new DriverManagerDataSource(System.getenv("YGB_PRODUCTION_IT_URL"),
                     System.getenv().getOrDefault("YGB_PRODUCTION_IT_USER", "root"),
@@ -316,6 +324,10 @@ class ProcessingApplicationCardMySqlTest {
         }
         @Bean PlatformTransactionManager transactionManager(DataSource source) { return new DataSourceTransactionManager(source); }
         @Bean JdbcTemplate jdbc(DataSource source) { return new JdbcTemplate(source); }
+        @Bean IProductNumberService productNumbers(ProductionRecordMapper cards, ProductionProductMapper pieces,
+                DesignProductMapper designs, DeviceMapper devices) {
+            return new ProductNumberServiceImpl(cards, pieces, designs, devices);
+        }
         @Bean DesignCompletedListener listener(OrderMainMapper orders, DesignPackageMapper packages,
                 DesignProductMapper designs, DesignProductFileMapper files,
                 ProcessingApplicationMapper apps, ProcessingApplicationItemMapper items, ProcessingApplicationDocumentMapper docs,

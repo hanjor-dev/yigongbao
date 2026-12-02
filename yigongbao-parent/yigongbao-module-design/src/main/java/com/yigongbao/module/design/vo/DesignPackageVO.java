@@ -32,6 +32,7 @@ public class DesignPackageVO implements Serializable {
     private Long batchId;
     /** 按关联资料汇总：空为未办理，1 医疗，2 加工，3 关联冲突。 */
     private Integer productionType;
+    private boolean printCancellationHistory;
     private String batchNo;
     private String batchStatus;
     private Boolean isCurrentBatch;

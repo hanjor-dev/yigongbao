@@ -121,7 +121,7 @@ class DesignPrintInfoServiceImplTest {
     @BeforeEach
     void setUp() {
         var qualification = new com.yigongbao.module.design.helper.PackageProductionQualifications(
-                mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations);
+                mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations, mock());
         org.springframework.test.util.ReflectionTestUtils.setField(printInfoService, "qualifications", qualification);
         when(associations.selectAssociatedType(any(), any())).thenReturn(1);
 

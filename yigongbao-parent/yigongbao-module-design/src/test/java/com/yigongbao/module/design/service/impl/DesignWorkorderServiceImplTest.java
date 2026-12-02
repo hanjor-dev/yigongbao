@@ -188,7 +188,7 @@ class DesignWorkorderServiceImplTest {
             var processing = new DesignPackageEntity();
             processing.setOrderId(10L);
             processing.setId(32L);
-            when(qualifications.associatedTypes(anyList())).thenReturn(Map.of(31L, 1, 32L, 2, 33L, 2));
+            when(qualifications.associatedTypes(anyList(), eq(java.util.Set.of()))).thenReturn(Map.of(31L, 1, 32L, 2, 33L, 2));
             var legacy = new DesignPackageEntity();
             legacy.setOrderId(11L);
             legacy.setId(33L);
@@ -200,7 +200,7 @@ class DesignWorkorderServiceImplTest {
             product.setOrderId(10L);
             product.setPackageId(31L);
             when(designProductMapper.selectList(any())).thenReturn(List.of(product));
-            when(processingApplicationMapper.ordersWithItemsForPackages(List.of(32L, 33L))).thenReturn(List.of(11L));
+            when(processingApplicationMapper.ordersWithItemsForPackages(List.of(32L, 33L), List.of())).thenReturn(List.of(11L));
 
             var records = service.listWorkorders(new DesignWorkorderQueryDTO()).getRecords();
 
@@ -214,6 +214,33 @@ class DesignWorkorderServiceImplTest {
             assertTrue(records.getLast().getMedicalPackageAllowed());
             assertEquals(1, records.getLast().getHasPrintInfo());
             verify(designPackageMapper).selectList(any());
+        }
+
+        @Test
+        void usesOldProductRowsOnlyForProtectedNonMedicalPackages() {
+            var frozen = buildOrder(10L);
+            frozen.setNeedsPhysicalDelivery(0);
+            var editing = buildOrder(11L);
+            var page = new Page<OrderMainEntity>(1, 10, 2);
+            page.setRecords(List.of(frozen, editing));
+            when(orderMainService.page(any(), any())).thenReturn(page);
+            when(userHospitalService.getDataScopeType(any())).thenReturn(DataScopeTypeEnum.ALL);
+            var historical = new DesignPackageEntity();
+            historical.setId(31L);
+            historical.setOrderId(10L);
+            var current = new DesignPackageEntity();
+            current.setId(32L);
+            current.setOrderId(11L);
+            when(designPackageMapper.selectList(any())).thenReturn(List.of(historical, current));
+            var protectedIds = java.util.Set.of(31L);
+            when(qualifications.protectedPackages(anyList())).thenReturn(protectedIds);
+            when(qualifications.associatedTypes(anyList(), eq(protectedIds))).thenReturn(Map.of(31L, 2, 32L, 2));
+            when(processingApplicationMapper.ordersWithItemsForPackages(List.of(31L, 32L), List.of(31L)))
+                    .thenReturn(List.of(10L));
+
+            var records = service.listWorkorders(new DesignWorkorderQueryDTO()).getRecords();
+            assertEquals(1, records.getFirst().getHasPrintInfo());
+            assertEquals(0, records.getLast().getHasPrintInfo());
         }
 
         @Test
