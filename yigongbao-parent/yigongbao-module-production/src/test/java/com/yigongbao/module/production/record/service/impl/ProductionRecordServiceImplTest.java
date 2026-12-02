@@ -36,6 +36,8 @@ import com.yigongbao.module.production.process.entity.ProductionProcessEntity;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper.ModelFile;
 import com.yigongbao.module.production.record.dto.ProductionRecordPageDTO;
 import com.yigongbao.module.production.record.dto.SaveProductionColumnConfigDTO;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
@@ -102,6 +104,7 @@ class ProductionRecordServiceImplTest {
     @Mock private com.yigongbao.module.order.helper.OrderQueryHelper orderQueryHelper;
     @Mock private DeviceMapper deviceMapper;
     @Mock private ProductionProductMapper productMapper;
+    @Mock private ProductionProductModelMapper productModelMapper;
     @Mock private ProductionProcessMapper processMapper;
     @Mock private FlowFacade flowFacade;
     @Mock private FlowStatusColorResolver flowStatusColorResolver;
@@ -202,6 +205,34 @@ class ProductionRecordServiceImplTest {
         assertEquals("PRODUCT-UDI", vo.getProducts().get(0).getUdiCode());
         assertEquals(1, vo.getProducts().size());
         assertEquals(new BigDecimal("12.35"), vo.getProducts().get(0).getWeight());
+    }
+
+    @Test
+    void recordDetailGroupsOrderedModelsByProductAndFallsBackToLegacyFile() {
+        var card = new ProductionRecordEntity();
+        card.setId(1L);
+        card.setOrderId(10L);
+        card.setProcessingCenterId(88L);
+        var guide = new ProductionProductEntity();
+        guide.setId(71L);
+        guide.setFileName("定位导板.stl");
+        var legacy = new ProductionProductEntity();
+        legacy.setId(72L);
+        legacy.setFileName("截骨导板.stl");
+        when(recordMapper.selectDetailById(1L)).thenReturn(card);
+        when(productMapper.selectList(any())).thenReturn(List.of(guide, legacy));
+        when(productModelMapper.listFilesForRecord(1L)).thenReturn(List.of(
+                new ModelFile(71L, "定位导板.stl"), new ModelFile(71L, "槽10.stl")));
+
+        try (var stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            var products = recordService.getRecordDetail(1L).getProducts();
+            assertEquals(2, products.size());
+            assertEquals(List.of("定位导板.stl", "槽10.stl"),
+                    products.get(0).getModelFileNames());
+            assertEquals(List.of("截骨导板.stl"),
+                    products.get(1).getModelFileNames());
+        }
     }
 
     @Test
@@ -440,6 +471,49 @@ class ProductionRecordServiceImplTest {
         assertEquals("folder/product.stl", contextCaptor.getValue().getProducts().get(0).getFileName());
         assertEquals(printStartTime, contextCaptor.getValue().getPrintStartTime());
         assertEquals(printFinishTime, contextCaptor.getValue().getPrintFinishTime());
+    }
+
+    @Test
+    void regeneratesFlowCardWithOrderedModelsAndOneQuantityPerFinishedProduct() throws Exception {
+        var card = flowCardRecord(41L, 88L);
+        card.setFlowCardFileUrl("/old-flow-card.xlsx");
+        card.setTotalProductCount(2);
+        card.setDesignPackageCode("PKG-001");
+        var multi = new ProductionProductEntity();
+        multi.setId(71L);
+        multi.setProductNo("NO-1");
+        multi.setFileName("folder/髋骨.stl");
+        var legacy = new ProductionProductEntity();
+        legacy.setId(72L);
+        legacy.setProductNo("NO-2");
+        legacy.setFileName("old/导板.stl");
+        when(recordMapper.selectById(41L)).thenReturn(card);
+        when(productMapper.selectList(any())).thenReturn(List.of(multi, legacy));
+        when(productModelMapper.listFilesForRecord(41L)).thenReturn(List.of(
+                new ModelFile(71L, "folder/ORD-001-髋骨.stl"), new ModelFile(71L, "nested/股骨.v2.stl")));
+        when(flowCardExcelBuilder.build(any())).thenCallRealMethod();
+        var newFile = new com.yigongbao.module.basic.file.vo.FileVO();
+        newFile.setFileUrl("/new-flow-card.xlsx");
+        when(fileService.uploadBytes(any(), anyString(), anyString())).thenReturn(newFile);
+
+        assertEquals(newFile.getFileUrl(), recordService.generateFlowCardExcel(41L).getFileUrl());
+        var uploaded = ArgumentCaptor.forClass(byte[].class);
+        verify(fileService).uploadBytes(uploaded.capture(), anyString(), anyString());
+        try (var workbook = new org.apache.poi.xssf.usermodel.XSSFWorkbook(
+                new java.io.ByteArrayInputStream(uploaded.getValue()))) {
+            var sheet = workbook.getSheetAt(0);
+            assertEquals("PKG-001", sheet.getRow(2).getCell(2).getStringCellValue());
+            assertEquals("2", sheet.getRow(2).getCell(5).getStringCellValue());
+            assertEquals("ORD-001-髋骨", sheet.getRow(16).getCell(5).getStringCellValue());
+            assertEquals("股骨.v2", sheet.getRow(17).getCell(5).getStringCellValue());
+            assertEquals("导板", sheet.getRow(18).getCell(5).getStringCellValue());
+            assertEquals("NO-1", sheet.getRow(16).getCell(0).getStringCellValue());
+            assertEquals("1", sheet.getRow(16).getCell(4).getStringCellValue());
+            assertEquals("NO-2", sheet.getRow(18).getCell(0).getStringCellValue());
+            assertEquals("1", sheet.getRow(18).getCell(4).getStringCellValue());
+            assertTrue(sheet.getMergedRegions().stream().anyMatch(r -> r.formatAsString().equals("E17:E18")));
+            sheet.validateMergedRegions();
+        }
     }
 
     @Test

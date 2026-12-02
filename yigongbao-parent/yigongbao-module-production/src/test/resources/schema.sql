@@ -36,3 +36,16 @@ CREATE TABLE IF NOT EXISTS production_product (
   qc_user_id BIGINT, warehouse_in_time TIMESTAMP, warehouse_in_user_id BIGINT, warehouse_in_remark VARCHAR(500), warehouse_out_time TIMESTAMP,
   warehouse_out_user_id BIGINT, warehouse_out_remark VARCHAR(500), create_time TIMESTAMP, update_time TIMESTAMP, create_by BIGINT, update_by BIGINT, is_deleted INT
 );
+
+CREATE TABLE IF NOT EXISTS production_product_model (
+    production_product_id BIGINT NOT NULL,
+    design_product_id BIGINT NOT NULL,
+    print_file_id BIGINT NOT NULL,
+    file_name VARCHAR(256) NOT NULL,
+    sort_order INT NOT NULL,
+    legacy_product_id BIGINT NULL,
+    legacy_product_no VARCHAR(50) NULL,
+    legacy_weight DECIMAL(10,2) NULL,
+    PRIMARY KEY (production_product_id, print_file_id),
+    UNIQUE (legacy_product_id)
+);

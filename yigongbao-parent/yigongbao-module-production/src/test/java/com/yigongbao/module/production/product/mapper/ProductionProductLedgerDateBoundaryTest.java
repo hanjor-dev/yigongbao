@@ -28,6 +28,7 @@ class ProductionProductLedgerDateBoundaryTest {
                 "jdbc:h2:mem:product-ledger-date-boundary;MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
         jdbcTemplate = new JdbcTemplate(dataSource);
         createSchema();
+        jdbcTemplate.update("DELETE FROM production_product_model");
         jdbcTemplate.update("DELETE FROM production_process");
         jdbcTemplate.update("DELETE FROM production_product");
         jdbcTemplate.update("DELETE FROM production_record");
@@ -62,9 +63,51 @@ class ProductionProductLedgerDateBoundaryTest {
         assertEquals(2L, mapper.countProductLedgerData(dto));
     }
 
+    @Test
+    void exportLimitsAndCountsFinishedProductsBeforeExpandingTheirOrderedModels() {
+        insertOrder();
+        insertRecord(1, "2026-08-14 15:00:00");
+        jdbcTemplate.update("INSERT INTO production_product " +
+                "(id, production_record_id, product_no, file_name, status, is_deleted) " +
+                "SELECT x, 1, CONCAT('P-', x), 'legacy.stl', 'in_process', 0 FROM SYSTEM_RANGE(2, 10001)");
+        jdbcTemplate.update("INSERT INTO production_product_model (production_product_id, print_file_id, file_name, sort_order) VALUES " +
+                "(2, 103, 'third.stl', 1), (2, 102, 'second.stl', 1), (2, 105, 'first.stl', 0), " +
+                "(1, 999, 'excluded.stl', 0)");
+
+        var dto = new ProductLedgerExportDTO();
+        assertEquals(10001L, mapper.countProductLedgerData(dto));
+        List<Map<String, Object>> rows = mapper.listProductLedgerData(dto);
+
+        assertEquals(10002, rows.size());
+        assertTrue(rows.get(0).containsValue("P-10001"));
+        assertTrue(rows.get(0).containsValue("legacy.stl"));
+        assertTrue(rows.get(9999).containsValue("first.stl"));
+        assertTrue(rows.get(10000).containsValue("second.stl"));
+        assertTrue(rows.get(10001).containsValue("third.stl"));
+        assertTrue(rows.subList(9999, 10002).stream().allMatch(row -> row.containsValue("P-2")));
+        assertTrue(rows.stream().noneMatch(row -> row.containsValue("P-1")));
+    }
+
+    @Test
+    void retiredNumberReturnsOneCanonicalProductWithAllModels() {
+        insertOrder();
+        insertRecord(1, "2026-08-14 15:00:00");
+        jdbcTemplate.update("INSERT INTO production_product_model VALUES "
+                + "(1, 101, 'a.stl', 0, 'P-1'),(1, 102, 'b.stl', 1, 'retired-02')");
+        var query = new ProductLedgerExportDTO();
+        query.setProductNo("retired-02");
+        assertEquals(1L, mapper.countProductLedgerData(query));
+        var rows = mapper.listProductLedgerData(query);
+        assertEquals(2, rows.size());
+        assertTrue(rows.stream().allMatch(row -> row.containsValue("P-1")));
+    }
+
     private void createSchema() {
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS production_product_model (" +
+                "production_product_id BIGINT, print_file_id BIGINT, file_name VARCHAR(255), sort_order INT, legacy_product_no VARCHAR(50), " +
+                "PRIMARY KEY(production_product_id, print_file_id))");
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS order_main (" +
-                "id BIGINT PRIMARY KEY, order_code VARCHAR(100), create_time TIMESTAMP, hospital_id BIGINT, " +
+                "id BIGINT PRIMARY KEY, order_code VARCHAR(100), public_order_code VARCHAR(100), create_time TIMESTAMP, hospital_id BIGINT, " +
                 "center_id BIGINT, hospital_name VARCHAR(255), patient_name VARCHAR(255), patient_gender VARCHAR(20), " +
                 "patient_age INT, doctor_name VARCHAR(255), hospital_dept_name VARCHAR(255), operator_name VARCHAR(255), " +
                 "is_deleted INT)");

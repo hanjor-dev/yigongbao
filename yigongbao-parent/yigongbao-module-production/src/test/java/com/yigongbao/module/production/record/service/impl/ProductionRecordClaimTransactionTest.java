@@ -30,6 +30,7 @@ import com.yigongbao.module.production.helper.FlowCardExcelBuilder;
 import com.yigongbao.module.production.helper.ProductLedgerExcelBuilder;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
 import com.yigongbao.module.production.product.service.IProductNumberService;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import com.yigongbao.module.production.record.service.IProductionRecordService;
@@ -335,6 +336,7 @@ class ProductionRecordClaimTransactionTest {
                     mock(DeviceMapper.class),
                     userMapper,
                     mock(ProductionProductMapper.class),
+                    mock(ProductionProductModelMapper.class),
                     mock(ProductionProcessMapper.class),
                     flowFacade(),
                     mock(FlowCardExcelBuilder.class),

@@ -103,6 +103,7 @@ class PrintCancellationConcurrencyMySqlTest {
     @Autowired OrderMainMapper orders;
     @Autowired DesignPackageMapper packages;
     @Autowired com.yigongbao.module.design.mapper.ProcessingApplicationMapper applications;
+    @Autowired com.yigongbao.module.production.product.mapper.ProductionProductModelMapper models;
     @Autowired com.yigongbao.module.production.product.mapper.ProductionProductMapper products;
     @Autowired UserMapper userMapper;
     @Autowired UserService users;
@@ -288,6 +289,7 @@ class PrintCancellationConcurrencyMySqlTest {
         assertThrows(BusinessException.class, () -> asUser(13, () -> cards.getRecordDetail(card)));
         assertThrows(BusinessException.class, () -> asUser(13, () -> cards.getByRecordNo(detail.getRecordNo())));
         assertTrue(asUser(13, () -> cards.pageRecords(page)).getRecords().isEmpty());
+        assertTrue(models.listFilesForRecord(card).isEmpty());
         var ledger = new com.yigongbao.module.production.record.dto.ProductLedgerExportDTO();
         ledger.setOrderCode("IT-" + orderId);
         assertEquals(0, products.countProductLedgerData(ledger));

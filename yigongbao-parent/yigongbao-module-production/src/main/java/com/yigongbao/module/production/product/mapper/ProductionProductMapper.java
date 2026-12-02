@@ -27,14 +27,16 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
      * <p>
      * 查询维度：产品级别（非订单级别、非流转卡级别），包含台账导出所需的产品、订单和生产时长信息。
      * 数据权限：通过 dto.hospitalIds 或 dto.centerIds 自动过滤（由Service层填充）。
-     * 性能优化：使用标量聚合子查询计算后处理时长，避免多表JOIN导致产品行重复。
+     * 先选取最多一万件成品，再按模型顺序展开；无模型明细的历史产品保留一行。
      * </p>
      *
      * @param dto 查询条件（包含recordNo/orderCode/productNo/时间范围/权限过滤ID）
      * @return 产品台账数据列表（Map格式，包含所有导出字段）
      */
     @Select("<script>" +
+            "WITH ledger_products AS (" +
             "SELECT " +
+            "    pp.id AS production_product_id, " +
             "    om.order_code AS order_code, " +
             "    pr.print_start_time AS print_start_time, " +
             "    pp.product_no AS product_no, " +
@@ -83,7 +85,10 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "       OR om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%')) " +
             "</if>" +
             "<if test='dto.productNo != null and dto.productNo != \"\"'>" +
-            "  AND pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
+            "  AND (pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
+            "       OR EXISTS (SELECT 1 FROM production_product_model alias_model " +
+            "                  WHERE alias_model.production_product_id = pp.id " +
+            "                    AND alias_model.legacy_product_no LIKE CONCAT('%', #{dto.productNo}, '%'))) " +
             "</if>" +
             "<if test='dto.startTime != null'>" +
             "  AND pr.print_start_time &gt;= #{dto.queryStartTime} " +
@@ -104,7 +109,10 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "  </foreach>" +
             "</if>" +
             "ORDER BY pr.print_start_time DESC, pp.id DESC " +
-            "LIMIT 10000" +
+            "LIMIT 10000) " +
+            "SELECT p.*, m.file_name AS model_file_name FROM ledger_products p " +
+            "LEFT JOIN production_product_model m ON m.production_product_id = p.production_product_id " +
+            "ORDER BY p.print_start_time DESC, p.production_product_id DESC, m.sort_order, m.print_file_id" +
             "</script>")
     List<Map<String, Object>> listProductLedgerData(@Param("dto") ProductLedgerExportDTO dto);
 
@@ -134,7 +142,10 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "       OR om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%')) " +
             "</if>" +
             "<if test='dto.productNo != null and dto.productNo != \"\"'>" +
-            "  AND pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
+            "  AND (pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
+            "       OR EXISTS (SELECT 1 FROM production_product_model alias_model " +
+            "                  WHERE alias_model.production_product_id = pp.id " +
+            "                    AND alias_model.legacy_product_no LIKE CONCAT('%', #{dto.productNo}, '%'))) " +
             "</if>" +
             "<if test='dto.startTime != null'>" +
             "  AND pr.print_start_time &gt;= #{dto.queryStartTime} " +

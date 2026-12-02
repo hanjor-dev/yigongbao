@@ -16,9 +16,12 @@ import com.yigongbao.module.basic.product.mapper.ProductMapper;
 import com.yigongbao.module.design.mapper.*;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
+import com.yigongbao.module.production.helper.ProductLedgerExcelBuilder;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
 import com.yigongbao.module.production.product.service.IProductNumberService;
 import com.yigongbao.module.production.product.service.impl.ProductNumberServiceImpl;
+import com.yigongbao.module.production.record.dto.ProductLedgerExportDTO;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import com.yigongbao.module.production.warehouse.dto.ListWarehouseDTO;
 import com.yigongbao.module.production.warehouse.dto.ListWarehouseProductDTO;
@@ -40,9 +43,13 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.annotation.Transactional;
 
 import javax.sql.DataSource;
+import java.io.ByteArrayInputStream;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -61,6 +68,9 @@ public class ProcessingApplicationCardMySqlTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private DesignPackageMapper packages;
     @Autowired private ProductionRecordMapper records;
+    @Autowired private ProductionProductMapper products;
+    @Autowired private ProductionProductModelMapper models;
+    @Autowired private IProductNumberService numbers;
     @Autowired private OrgMapper organizations;
     @Autowired private PlatformTransactionManager transactions;
     private long id;
@@ -88,15 +98,84 @@ public class ProcessingApplicationCardMySqlTest {
     @Test
     void wrongPackageSourcesCannotLeaveEitherHalfOfAMixedHandoff() {
         insertMedical(id);
+        jdbc.update("INSERT INTO design_product_file(design_product_id,package_file_id,package_file_name) VALUES (?,?,'second.stl')",
+                id, id + 2);
         insertApplication(id + 1, 2);
         jdbc.update("UPDATE design_processing_application SET status='DRAFT' WHERE id=?", id + 1);
         var event = new DesignCompletedEvent(this, id, List.of(id, id + 1));
         assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM production_record WHERE order_id=?", Integer.class, id));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM production_product WHERE print_file_id=?", Integer.class, id));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM production_product_model WHERE design_product_id=?", Integer.class, id));
         jdbc.update("UPDATE design_processing_application SET status='ARCHIVED' WHERE id=?", id + 1);
         listener.onDesignCompleted(event);
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM production_record WHERE order_id=?", Integer.class, id));
+        assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM production_product_model WHERE design_product_id=?", Integer.class, id));
+    }
+
+    @Test
+    @Transactional
+    void twoCopiesOfAMultiModelDesignKeepSeparateNumbersAndWeightsInTheLedger() throws Exception {
+        insertMedical(id);
+        jdbc.update("UPDATE design_product SET quantity=2 WHERE id=?", id);
+        jdbc.update("UPDATE design_product_file SET package_file_name='股骨.stl', sort_order=90 WHERE design_product_id=?", id);
+        jdbc.update("INSERT INTO design_product_file(design_product_id,package_file_id,package_file_name,sort_order) VALUES (?,?,'髋骨.stl',30)",
+                id, id + 1);
+        jdbc.update("INSERT INTO design_product_file(design_product_id,package_file_id,package_file_name,sort_order) VALUES (?,?,'胫骨.stl',90)",
+                id, id - 1);
+        var event = new DesignCompletedEvent(this, id, List.of(id));
+        listener.onDesignCompleted(event);
+        listener.onDesignCompleted(event);
+
+        long cardId = jdbc.queryForObject("SELECT id FROM production_record WHERE order_id=? AND total_product_count=2", Long.class, id);
+        var pieceIds = jdbc.queryForList("SELECT id FROM production_product WHERE production_record_id=? ORDER BY id", Long.class, cardId);
+        assertEquals(2, pieceIds.size());
+        var flowCardFiles = models.listFilesForRecord(cardId);
+        for (long pieceId : pieceIds) {
+            assertEquals(List.of("髋骨.stl", "股骨.stl", "胫骨.stl"), flowCardFiles.stream()
+                    .filter(model -> model.productId() == pieceId)
+                    .map(ProductionProductModelMapper.ModelFile::fileName).toList());
+            assertEquals(id + 1, jdbc.queryForObject("SELECT print_file_id FROM production_product WHERE id=? AND file_name='髋骨.stl'", Long.class, pieceId));
+            assertEquals(List.of(id + 1, id, id - 1), jdbc.queryForList("""
+                    SELECT print_file_id FROM production_product_model
+                    WHERE production_product_id=? AND design_product_id=? AND legacy_product_id IS NULL
+                      AND legacy_product_no IS NULL AND legacy_weight IS NULL
+                      AND ((sort_order=0 AND file_name='髋骨.stl') OR (sort_order=1 AND file_name='股骨.stl')
+                           OR (sort_order=2 AND file_name='胫骨.stl'))
+                    ORDER BY sort_order
+                    """, Long.class, pieceId, id));
+        }
+        jdbc.update("INSERT INTO device(id,device_id) VALUES (?,?)", id, "IT-" + id + "-937");
+        numbers.generateFormalNumbers(cardId, id, 1);
+        var productNos = jdbc.queryForList("SELECT product_no FROM production_product WHERE production_record_id=? ORDER BY id", String.class, cardId);
+        assertTrue(productNos.stream().allMatch(no -> no != null && no.length() == 14));
+        assertEquals(2, Set.copyOf(productNos).size());
+        jdbc.update("UPDATE production_product SET status='in_process',weight=12.50 WHERE id=?", pieceIds.get(0));
+        jdbc.update("UPDATE production_product SET status='in_process',weight=16.75 WHERE id=?", pieceIds.get(1));
+        var query = new ProductLedgerExportDTO();
+        query.setOrderCode("IT-" + id);
+        long count = products.countProductLedgerData(query);
+        assertEquals(2L, count);
+        var rows = products.listProductLedgerData(query);
+        byte[] bytes = new ProductLedgerExcelBuilder().build(rows, count);
+        try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            var sheet = workbook.getSheetAt(0);
+            assertEquals(6, sheet.getLastRowNum());
+            var exportedNumbers = new HashSet<String>();
+            for (int top : List.of(1, 4)) {
+                var row = sheet.getRow(top);
+                String productNo = row.getCell(3).getStringCellValue();
+                exportedNumbers.add(productNo);
+                assertEquals("髋骨", row.getCell(4).getStringCellValue());
+                assertEquals("股骨", sheet.getRow(top + 1).getCell(4).getStringCellValue());
+                assertEquals("胫骨", sheet.getRow(top + 2).getCell(4).getStringCellValue());
+                assertEquals(productNos.get(0).equals(productNo) ? 12.50 : 16.75, row.getCell(9).getNumericCellValue());
+                assertEquals(1, row.getCell(11).getNumericCellValue());
+                assertTrue(sheet.getMergedRegions().stream().anyMatch(r -> r.getFirstColumn() == 3
+                        && r.getLastColumn() == 3 && r.getFirstRow() == top && r.getLastRow() == top + 2));
+            }
+            assertEquals(Set.copyOf(productNos), exportedNumbers);
+        }
     }
 
     @Test
@@ -331,13 +410,14 @@ public class ProcessingApplicationCardMySqlTest {
         @Bean DesignCompletedListener listener(OrderMainMapper orders, DesignPackageMapper packages,
                 DesignProductMapper designs, DesignProductFileMapper files,
                 ProcessingApplicationMapper apps, ProcessingApplicationItemMapper items, ProcessingApplicationDocumentMapper docs,
-                ProductionRecordMapper cards, ProductionProductMapper pieces, ProductionProcessMapper processes,
+                ProductionRecordMapper cards, ProductionProductMapper pieces, ProductionProductModelMapper models,
+                ProductionProcessMapper processes,
                 ApplicationEventPublisher events) {
             var codes = mock(CodeGeneratorService.class);
             when(codes.generate(anyString())).thenAnswer(call -> UUID.randomUUID().toString());
             return new DesignCompletedListener(orders, packages, designs,
                     files, mock(ProductMapper.class), apps, items, docs,
-                    cards, pieces, processes, codes, events);
+                    cards, pieces, models, processes, codes, events);
         }
     }
 }

@@ -340,6 +340,21 @@ class DesignPrintInfoServiceImplTest {
         }
 
         @Test
+        void rejectRepeatedFileInOneProductBeforeReplacingSavedRows() {
+            try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(DESIGNER_ID);
+                when(orderMainService.getById(ORDER_ID)).thenReturn(designInProgressOrder);
+                when(packageService.getById(PACKAGE_ID)).thenReturn(testPackage);
+                SavePrintInfoDTO dto = buildSavePrintInfoDTO();
+                dto.getItems().get(0).setPackageFileIds(List.of(FILE_ID, FILE_ID));
+                var error = assertThrows(BusinessException.class,
+                        () -> printInfoService.savePrintInfo(ORDER_ID, PACKAGE_ID, dto));
+                assertTrue(error.getMessage().contains("重复"));
+                verify(designProductService, never()).remove(any(Wrapper.class));
+            }
+        }
+
+        @Test
         @DisplayName("医疗器械订单未填交付时间也可保存打印信息并整包替换明细")
         void savePrintInfo_shouldDeleteOldAndInsertNew() {
             assertNull(designInProgressOrder.getExpectedDeliveryDate());

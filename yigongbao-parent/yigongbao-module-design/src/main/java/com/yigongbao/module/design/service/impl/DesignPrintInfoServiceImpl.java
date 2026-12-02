@@ -222,6 +222,14 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
         // 2. 校验 packageId 属于 orderId
 
         List<SavePrintInfoItemDTO> items = dto.getItems();
+        if (items != null) {
+            for (int index = 0; index < items.size(); index++) {
+                List<Long> fileIds = items.get(index).getPackageFileIds();
+                if (fileIds != null && fileIds.stream().distinct().count() != fileIds.size()) {
+                    throw new BusinessException("第 " + (index + 1) + " 行打印产品重复选择了模型文件");
+                }
+            }
+        }
 
         // 3. 删除旧产品行的关联文件（先删文件关联，再删产品行）
         List<Long> oldProductIds = designProductService.list(

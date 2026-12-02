@@ -1911,6 +1911,21 @@ CREATE TABLE production_product (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='生产产品记录表';
 CREATE UNIQUE INDEX uk_product_no ON production_product ((CASE WHEN is_deleted = 0 THEN product_no ELSE NULL END));
 
+DROP TABLE IF EXISTS production_product_model;
+CREATE TABLE production_product_model (
+    production_product_id BIGINT NOT NULL,
+    design_product_id BIGINT NOT NULL,
+    print_file_id BIGINT NOT NULL,
+    file_name VARCHAR(256) NOT NULL,
+    sort_order INT NOT NULL,
+    legacy_product_id BIGINT NULL,
+    legacy_product_no VARCHAR(50) NULL,
+    legacy_weight DECIMAL(10,2) NULL,
+    PRIMARY KEY (production_product_id, print_file_id),
+    UNIQUE KEY uk_legacy_product (legacy_product_id),
+    KEY idx_legacy_number (legacy_product_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 
 -- 工序记录表
 DROP TABLE IF EXISTS production_process;

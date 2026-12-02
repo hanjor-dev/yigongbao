@@ -2,6 +2,8 @@ package com.yigongbao.module.production.helper;
 
 import com.yigongbao.module.production.enums.ProductStatusEnum;
 
+import org.apache.commons.compress.archivers.zip.Zip64Mode;
+import org.apache.poi.ss.SpreadsheetVersion;
 import org.apache.poi.ss.usermodel.BorderStyle;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
@@ -15,7 +17,7 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.VerticalAlignment;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.util.CellRangeAddress;
-import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayOutputStream;
@@ -37,6 +39,7 @@ public class ProductLedgerExcelBuilder {
 
     private static final String SHEET_NAME = "生产产品台账";
     private static final int DEFAULT_COLUMN_WIDTH = 4500;
+    private static final int FILE_NAME_COLUMN_INDEX = 4;
     private static final int PRODUCT_NAME_COLUMN_INDEX = 5;
     private static final int PRODUCT_NAME_COLUMN_WIDTH = 6000;
     private static final int EXCEL_CELL_MAX_LENGTH = 32767;
@@ -61,13 +64,19 @@ public class ProductLedgerExcelBuilder {
      * 构建生产产品台账 Excel 文件。
      *
      * @param dataList   Mapper 返回的台账数据
-     * @param totalCount 查询结果总数
+     * @param totalCount 符合查询条件的成品总数
      * @return Excel 文件字节数组
      * @throws IOException POI 写入失败时抛出
      */
     public byte[] build(List<Map<String, Object>> dataList, long totalCount) throws IOException {
-        try (XSSFWorkbook workbook = new XSSFWorkbook();
-             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+        return build(dataList, totalCount, SpreadsheetVersion.EXCEL2007.getMaxRows());
+    }
+
+    byte[] build(List<Map<String, Object>> dataList, long totalCount, int maxRowsPerSheet) throws IOException {
+        SXSSFWorkbook workbook = new SXSSFWorkbook(100);
+        try (workbook; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            workbook.setZip64Mode(Zip64Mode.AsNeeded);
+            workbook.setCompressTempFiles(true);
             Sheet sheet = workbook.createSheet(SHEET_NAME);
             int rowIndex = 0;
 
@@ -76,60 +85,130 @@ public class ProductLedgerExcelBuilder {
                 Cell warningCell = warningRow.createCell(0);
                 setStringValue(warningCell,
                         "⚠️ 警告：查询结果共 " + totalCount
-                                + " 条，已超过1万条上限，当前仅导出前10000条数据，请缩小查询条件范围！");
+                                + " 件成品，已超过1万件上限，当前仅导出前10000件成品，请缩小查询条件范围！");
                 warningCell.setCellStyle(createWarningStyle(workbook));
                 sheet.addMergedRegion(new CellRangeAddress(0, 0, 0, LAST_COLUMN_INDEX));
                 rowIndex++;
             }
 
-            Row headerRow = sheet.createRow(rowIndex++);
             CellStyle headerStyle = createHeaderStyle(workbook);
-            for (int i = 0; i < HEADERS.length; i++) {
-                Cell cell = headerRow.createCell(i);
-                cell.setCellValue(HEADERS[i]);
-                cell.setCellStyle(headerStyle);
-                sheet.setColumnWidth(i,
-                        i == PRODUCT_NAME_COLUMN_INDEX ? PRODUCT_NAME_COLUMN_WIDTH : DEFAULT_COLUMN_WIDTH);
-            }
+            writeHeader(sheet, rowIndex++, headerStyle);
 
             CellStyle dataStyle = createDataStyle(workbook);
             CellStyle weightStyle = createWeightStyle(workbook, dataStyle);
+            CellStyle topStyle = withHorizontalBorders(workbook, dataStyle, BorderStyle.THIN, BorderStyle.NONE);
+            CellStyle topWeightStyle = createWeightStyle(workbook, topStyle);
+            CellStyle middleStyle = withHorizontalBorders(workbook, dataStyle, BorderStyle.NONE, BorderStyle.NONE);
+            CellStyle bottomStyle = withHorizontalBorders(workbook, dataStyle, BorderStyle.NONE, BorderStyle.THIN);
+
             int sequence = 1;
-            for (Map<String, Object> data : dataList) {
+            for (int index = 0; index < dataList.size();) {
+                Map<String, Object> data = dataList.get(index);
+                Object productId = data.get("production_product_id");
+                int end = index + 1;
+                while (productId != null && end < dataList.size()
+                        && productId.equals(dataList.get(end).get("production_product_id"))) {
+                    end++;
+                }
+
+                int modelRows = end - index;
+                if (modelRows > maxRowsPerSheet - 1) {
+                    Object product = data.get("product_no") != null ? data.get("product_no") : productId;
+                    throw new IOException("成品 " + product + " 共 " + modelRows + " 行模型明细，超过单张工作表可容纳的 "
+                            + (maxRowsPerSheet - 1) + " 行");
+                }
+                if (modelRows > maxRowsPerSheet - rowIndex) {
+                    sheet = workbook.createSheet(SHEET_NAME + "-" + (workbook.getNumberOfSheets() + 1));
+                    writeHeader(sheet, 0, headerStyle);
+                    rowIndex = 1;
+                }
+                int firstRow = rowIndex;
+                boolean hasMultipleModels = modelRows > 1;
                 Row row = sheet.createRow(rowIndex++);
-                setNumericCell(row, 0, sequence++, dataStyle);
-                setStringCell(row, 1, data.get("order_code"), dataStyle);
-                setStringCell(row, 2, formatPrintDate(data.get("print_start_time")), dataStyle);
-                setStringCell(row, 3, data.get("product_no"), dataStyle);
-                setStringCell(row, 4, formatFileName(data.get("file_name")), dataStyle);
-                setStringCell(row, 5, data.get("product_name"), dataStyle);
-                setStringCell(row, 6, data.get("spec_name"), dataStyle);
-                setStringCell(row, 7,
-                        combineMaterial(data.get("color_name"), data.get("material_name")), dataStyle);
-                setStringCell(row, 8, formatPrintDuration(data.get("print_duration_seconds")), dataStyle);
-                setNullableNumericCell(row, 9, data.get("weight"), weightStyle);
-                setStringCell(row, 10,
-                        formatProcessingDuration(data.get("processing_duration_seconds")), dataStyle);
-                setNumericCell(row, 11, 1, dataStyle);
-                setStringCell(row, 12, data.get("hospital_name"), dataStyle);
-                setStringCell(row, 13, data.get("patient_name"), dataStyle);
-                setStringCell(row, 14, formatGender(data.get("patient_gender")), dataStyle);
-                setNullableNumericCell(row, 15, data.get("patient_age"), dataStyle);
-                setStringCell(row, 16, data.get("producer_name"), dataStyle);
-                setStringCell(row, 17, data.get("doctor_name"), dataStyle);
-                setStringCell(row, 18, data.get("hospital_dept_name"), dataStyle);
-                setStringCell(row, 19, data.get("business_operator"), dataStyle);
-                boolean shipped = data.get("warehouse_out_time") != null
-                        || ProductStatusEnum.WAREHOUSE_OUT.getCode().equals(data.get("product_status"))
-                        || ProductStatusEnum.COMPLETED.getCode().equals(data.get("product_status"));
-                setStringCell(row, 20,
-                        shipped ? "已出库" : "未出库", dataStyle);
-                setStringCell(row, 21, "", dataStyle);
+                writeFinishedProduct(row, data, sequence++,
+                        hasMultipleModels ? topStyle : dataStyle, hasMultipleModels ? topWeightStyle : weightStyle);
+                setModelFileName(row, data, dataStyle);
+                for (int model = index + 1; model < end; model++) {
+                    Row modelRow = sheet.createRow(rowIndex++);
+                    CellStyle edgeStyle = model == end - 1 ? bottomStyle : middleStyle;
+                    for (int column = 0; column <= LAST_COLUMN_INDEX; column++) {
+                        if (column != FILE_NAME_COLUMN_INDEX) {
+                            modelRow.createCell(column).setCellStyle(edgeStyle);
+                        }
+                    }
+                    setModelFileName(modelRow, dataList.get(model), dataStyle);
+                }
+                if (hasMultipleModels) {
+                    for (int column = 0; column <= LAST_COLUMN_INDEX; column++) {
+                        if (column != FILE_NAME_COLUMN_INDEX) {
+                            // 每组行互不重叠、每列仅合并一次，跳过 POI 对既有区域的逐一检查。
+                            sheet.addMergedRegionUnsafe(new CellRangeAddress(firstRow, rowIndex - 1, column, column));
+                        }
+                    }
+                }
+                index = end;
             }
 
             workbook.write(out);
             return out.toByteArray();
+        } finally {
+            workbook.dispose();
         }
+    }
+
+    private void writeHeader(Sheet sheet, int rowIndex, CellStyle headerStyle) {
+        Row headerRow = sheet.createRow(rowIndex);
+        for (int i = 0; i < HEADERS.length; i++) {
+            Cell cell = headerRow.createCell(i);
+            cell.setCellValue(HEADERS[i]);
+            cell.setCellStyle(headerStyle);
+            sheet.setColumnWidth(i, i == PRODUCT_NAME_COLUMN_INDEX ? PRODUCT_NAME_COLUMN_WIDTH : DEFAULT_COLUMN_WIDTH);
+        }
+    }
+
+    private void writeFinishedProduct(Row row, Map<String, Object> data, int sequence, CellStyle dataStyle,
+                                      CellStyle weightStyle) {
+        setNumericCell(row, 0, sequence, dataStyle);
+        setStringCell(row, 1, data.get("order_code"), dataStyle);
+        setStringCell(row, 2, formatPrintDate(data.get("print_start_time")), dataStyle);
+        setStringCell(row, 3, data.get("product_no"), dataStyle);
+        setStringCell(row, 5, data.get("product_name"), dataStyle);
+        setStringCell(row, 6, data.get("spec_name"), dataStyle);
+        setStringCell(row, 7,
+                combineMaterial(data.get("color_name"), data.get("material_name")), dataStyle);
+        setStringCell(row, 8, formatPrintDuration(data.get("print_duration_seconds")), dataStyle);
+        setNullableNumericCell(row, 9, data.get("weight"), weightStyle);
+        setStringCell(row, 10,
+                formatProcessingDuration(data.get("processing_duration_seconds")), dataStyle);
+        setNumericCell(row, 11, 1, dataStyle);
+        setStringCell(row, 12, data.get("hospital_name"), dataStyle);
+        setStringCell(row, 13, data.get("patient_name"), dataStyle);
+        setStringCell(row, 14, formatGender(data.get("patient_gender")), dataStyle);
+        setNullableNumericCell(row, 15, data.get("patient_age"), dataStyle);
+        setStringCell(row, 16, data.get("producer_name"), dataStyle);
+        setStringCell(row, 17, data.get("doctor_name"), dataStyle);
+        setStringCell(row, 18, data.get("hospital_dept_name"), dataStyle);
+        setStringCell(row, 19, data.get("business_operator"), dataStyle);
+        boolean shipped = data.get("warehouse_out_time") != null
+                || ProductStatusEnum.WAREHOUSE_OUT.getCode().equals(data.get("product_status"))
+                || ProductStatusEnum.COMPLETED.getCode().equals(data.get("product_status"));
+        setStringCell(row, 20,
+                shipped ? "已出库" : "未出库", dataStyle);
+        setStringCell(row, 21, "", dataStyle);
+    }
+
+    private CellStyle withHorizontalBorders(Workbook workbook, CellStyle source, BorderStyle top, BorderStyle bottom) {
+        CellStyle style = workbook.createCellStyle();
+        style.cloneStyleFrom(source);
+        style.setBorderTop(top);
+        style.setBorderBottom(bottom);
+        return style;
+    }
+
+    private void setModelFileName(Row row, Map<String, Object> data, CellStyle style) {
+        Object modelFileName = data.get("model_file_name");
+        Object fileName = modelFileName != null ? modelFileName : data.get("file_name");
+        setStringCell(row, FILE_NAME_COLUMN_INDEX, formatFileName(fileName), style);
     }
 
     private CellStyle createWarningStyle(Workbook workbook) {
@@ -159,6 +238,7 @@ public class ProductLedgerExcelBuilder {
     private CellStyle createDataStyle(Workbook workbook) {
         CellStyle style = workbook.createCellStyle();
         style.setAlignment(HorizontalAlignment.CENTER);
+        style.setVerticalAlignment(VerticalAlignment.CENTER);
         applyBorders(style);
         return style;
     }

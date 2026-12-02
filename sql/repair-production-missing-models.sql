@@ -12,7 +12,12 @@ SET @apply = 0;
 -- cannot mutate business data even if its client continues after an error.
 SET @repair_lock = CONCAT('yigongbao-model-repair:', SHA1(DATABASE()));
 SET @repair_lock_acquired = IF(@apply = 1, GET_LOCK(@repair_lock, 0), 0);
-SET @write_enabled = @apply = 1 AND COALESCE(@repair_lock_acquired, 0) = 1;
+-- 新版按成品计件。此旧脚本仅适用于尚未升级模型明细表的数据库。
+SET @finished_product_schema = EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = DATABASE() AND table_name = 'production_product_model'
+);
+SET @write_enabled = @apply = 1 AND @finished_product_schema = 0 AND COALESCE(@repair_lock_acquired, 0) = 1;
 
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_repair;
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_numbers;
@@ -23,7 +28,7 @@ CREATE TEMPORARY TABLE tmp_production_model_repair AS
 WITH target AS (
     SELECT id, record_no, design_package_id, product_id, status, create_time, flow_card_file_url
     FROM production_record
-    WHERE is_deleted = 0
+    WHERE is_deleted = 0 AND @finished_product_schema = 0
 ),
 design_models AS (
     SELECT t.id AS record_id, dp.id AS design_product_id,
@@ -327,7 +332,8 @@ COMMIT;
 SELECT @apply AS apply_mode, @write_enabled AS write_enabled,
        @inserted_count AS inserted_count, @numbered_existing_count AS numbered_existing_count,
        @reconciled_total_count AS reconciled_total_count,
-       CASE WHEN @apply = 1 AND @write_enabled = 0 THEN 'REPAIR_LOCK_UNAVAILABLE' END AS apply_error;
+       CASE WHEN @finished_product_schema = 1 THEN 'SUPERSEDED_BY_MERGED_PRODUCT_REPAIR'
+            WHEN @apply = 1 AND @write_enabled = 0 THEN 'REPAIR_LOCK_UNAVAILABLE' END AS apply_error;
 
 -- Regenerate these previously saved flow cards through the application.
 SELECT DISTINCT record_id, record_no
@@ -345,7 +351,7 @@ FROM tmp_production_model_totals
 WHERE @write_enabled = 1 AND @reconciled_total_count > 0 AND had_flow_card = 1
 ORDER BY record_id;
 
-DO IF(@write_enabled = 1, RELEASE_LOCK(@repair_lock), NULL);
+DO IF(@repair_lock_acquired = 1, RELEASE_LOCK(@repair_lock), NULL);
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_repair;
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_numbers;
 DROP TEMPORARY TABLE IF EXISTS tmp_production_model_totals;

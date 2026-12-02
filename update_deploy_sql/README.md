@@ -4,7 +4,7 @@
 
 ## 本次执行顺序
 
-选定目标业务库后，用支持 `DELIMITER` 的 MySQL 8 客户端按表中顺序执行 7 份发布脚本，再进行历史生产件预览和功能核验。请按文件名执行；本目录还含完整备份和合并迁移的两个子脚本，通配执行会恢复旧库或重复执行迁移。
+选定目标业务库后，用支持 `DELIMITER` 的 MySQL 8 客户端按表中顺序执行所列发布脚本，再进行历史生产件预览和功能核验。请按文件名执行；本目录还含完整备份和合并迁移的两个子脚本，通配执行会恢复旧库或重复执行迁移。
 
 | 顺序 | 文件 | 功能及数据库变更 |
 |---|---|---|
@@ -15,14 +15,50 @@
 | 5 | [设计加工申请与生产分流](05_2026-11-25-processing-application.sql) | 新增加工申请主表、明细表、文档版本表，设计图纸和说明书的 `source_stale` 字段，流转卡申请关联及唯一索引、生产件明细关联及索引，生产件文件名从 255 扩到 256 字符。同时建立文件字典 `10.22`、辅助文件扩展名配置、编辑和查看权限，升级符合条件的旧草稿。 |
 | 6 | [加工申请单版本确认](06_2026-11-26-processing-document-confirmation.sql) | 文档版本新增可空确认时间。设计中的申请需确认当前文件才能交接，历史归档沿用原文件。该步骤可重复执行。 |
 | 7 | [提单提供UDI码](07_2026-11-27-order-provide-udi.sql) | 在部署包含新字段的后端前执行。为订单草稿和正式订单各增加默认 0 的标记列，可重复执行。历史订单按未勾选处理。回退应用时保留数据列。 |
+| 9 | [成品模型明细](09_2026-12-01-production-product-model.sql) | 在部署新版生产建档和台账前执行。建立成品与模型文件的关联表，可重复执行。 |
 
 已执行过旧版步骤 5 的库，在发布产品选择和手工修订功能前重跑步骤 5。该脚本补齐加工行的产品、规格、颜色及分组快照，并为文件版本增加来源与操作人。
 
 ### 历史多模型生产件与加工申请核验
 
-1. 随版本执行 [多模型历史补录脚本](repair-production-missing-models.sql) 的默认预览（文件内 `SET @apply = 0`）。查看缺件、待补编号及总数不一致的记录。需要逐单核实时可使用[生产模型盘点](checks/report-production-missing-models.sql)；报表开头预填了一批本地补录范围，在线上使用前须替换为实际批次或移除。
-2. 确认有可修复记录后，按脚本头说明暂停设计和生产写入，在执行副本中将 `SET @apply = 0` 改为 `1`，以单一连接完整执行。核对新增件数、编号、总数及需重新生成的流转卡，依结果重新生成。无可修复记录时结束这一步。数据库结构本身无法判定是否有历史缺件。
-3. 用[加工申请订单盘点](checks/report-processing-application-orders.sql)核对医疗与非医疗订单的包、申请和生产卡。对历史在制或已出库记录按报表提示核实。[加工申请契约校验](checks/verify-processing-application.sql)供演练库验证，含创建过程、模拟写入和回滚。
+生产环境已经执行旧版 `repair-production-missing-models.sql` 时，发布新版后端前先执行步骤 9。使用[合并成品历史修复脚本](repair-production-merged-products.sql)统一处理原始历史件和旧脚本补录的件，无需再执行补件脚本。
+
+从仓库根目录启动 mysql 客户端，选中目标业务库。全库批量修复使用未填人工映射的新连接。先预演，核对回执的 `ready_cards`（可直接修复的卡数）及 `cards_awaiting_review`（暂缓数）。
+
+```sql
+SET @merge_order=NULL, @merge_apply=0;
+SOURCE update_deploy_sql/repair-production-merged-products.sql
+```
+
+备份并暂停设计、生产及库存写入后，使用下面两行一次提交所有 `READY` 卡。待入库或已出库的卡，若设计配套明确、全部旧件的合格状态和计数一致、拟保留件有原编号和质检时间，脚本自动按成品重算件数及合格数。已出库卡还会核对实际出库时间都在拟保留件上。归属不明的卡自动跳过，回执的 `repaired_cards` 为本次提交的卡数。重复执行会识别已有明细。
+
+```sql
+SET @merge_order=NULL, @merge_apply=1, @merge_apply_all=1;
+SOURCE update_deploy_sql/repair-production-merged-products.sql
+```
+
+| 预演结果 | 执行人需核对的内容 |
+|---|---|
+| `READY` | 核对成品数及每套模型。原先只有首个模型生产件时，可按未变更的设计补齐其他文件，保留原整件号。 |
+| `CONFIRM_COPY_MEMBERS`、`CHOOSE_NUMBERED_PARENT` | 根据实物标签或生产资料，将同一设计行的每个旧件 ID 与所属成品的保留件 ID 填入 `merge_manual`，保留件指向自身。每件实物使用一个不同的保留件。 |
+| `CONFIRM_PARENT_STATE_AND_QC_COUNTS` | 核对拟保留件的状态、UDI、质检、出入库及标签，再将整卡确认的合格和不合格数填入 `merge_review_cards`。返工可能产生历史不合格次数。 |
+| `VERIFY_HISTORICAL_MANIFEST` 或归属校验失败 | 对照建卡时归档资料，在 `merge_verified_models` 填入整张卡的全部件、文件和顺序。只有从未生成生产件的文件才将 `old_id` 留空，再确认整卡计数。 |
+| `INCONSISTENT_VERIFIED_MODEL_SETS` | 同一设计行生产多件时，每件应有完整且相同的文件列表。核对人工清单中各件的文件 ID、名称和排序后再次预演。 |
+| `EXISTING_MODEL_MAP` | 已有明细。对照预演列出的明细与归档文件。以前只迁移了一部分时，可用整卡清单续补。 |
+| `WEIGHT_PENDING`（重量列） | 部分分件缺重，保留每个旧件的原始重量，整件重量留空。取得整件称重后，填入 `merge_verified_weights`，可在本次合并或之后单独更新。 |
+
+若后续要处理暂缓的卡，先指定单个订单预演，按脚本开头的示例填入人工输入表，再在同一连接预演并核对。按单执行示例：
+
+```sql
+SET @merge_order='替换为已核对的订单流水号', @merge_apply=1;
+SOURCE update_deploy_sql/repair-production-merged-products.sql
+```
+
+核对回执的新增模型数、退出有效状态的旧件数和 `cards_awaiting_review`。同一订单可以有多张卡，`APPLIED` 表示本次符合条件的变更已提交，有待核实卡时应继续逐卡处理。原旧件的编号、UDI 和质检仓储字段保留，台账支持用旧产品编号找回成品。再次预演并重新导出台账，核对每件一个编号、每个文件一行。遇到数据库错误应回滚并关闭该连接，重新预演，避免使用 mysql 的 `--force` 选项。
+
+受修复影响的流转卡会清除已生成的 Excel 链接。需要下载新版流转卡时，在流转卡页面重新点击生成。
+
+加工申请来源的卡另用[加工申请订单盘点](checks/report-processing-application-orders.sql)核对。[加工申请契约校验](checks/verify-processing-application.sql)供演练库模拟写入和回滚。
 
 ### 执行前需要核实的业务配置
 

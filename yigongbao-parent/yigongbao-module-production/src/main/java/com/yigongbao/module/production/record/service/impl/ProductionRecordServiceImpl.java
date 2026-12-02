@@ -50,6 +50,8 @@ import com.yigongbao.module.production.process.entity.ProductionProcessEntity;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper.ModelFile;
 import com.yigongbao.module.production.product.vo.ProductionProductVO;
 import com.yigongbao.module.production.record.dto.AssignDeviceDTO;
 import com.yigongbao.module.production.record.dto.AssignProductWeightDTO;
@@ -124,6 +126,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     private final DeviceMapper deviceMapper;
     private final UserMapper userMapper;
     private final ProductionProductMapper productMapper;
+    private final ProductionProductModelMapper productModelMapper;
     private final ProductionProcessMapper processMapper;
     private final FlowFacade flowFacade;
     private final FlowCardExcelBuilder flowCardExcelBuilder;
@@ -219,7 +222,18 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         List<ProductionProductEntity> products = productMapper.selectList(
                 new LambdaQueryWrapper<ProductionProductEntity>()
                         .eq(ProductionProductEntity::getProductionRecordId, record.getId()));
-        vo.setProducts(products.stream().map(this::toProductVO).collect(Collectors.toList()));
+        Map<Long, List<String>> modelsByProduct = productModelMapper.listFilesForRecord(record.getId()).stream()
+                .collect(Collectors.groupingBy(ModelFile::productId,
+                        Collectors.mapping(ModelFile::fileName, Collectors.toList())));
+        vo.setProducts(products.stream().map(product -> {
+            ProductionProductVO item = toProductVO(product);
+            List<String> models = modelsByProduct.get(product.getId());
+            if (models == null) {
+                models = StrUtil.isBlank(product.getFileName()) ? List.of() : List.of(product.getFileName());
+            }
+            item.setModelFileNames(models);
+            return item;
+        }).toList());
         if (FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(record.getStatus())) {
             vo.setClaimPausedByPrintCancellation(modificationApplies.hasActivePrintCancellationAt(
                     record.getOrderId(), record.getDetailReadTime()));
@@ -1284,6 +1298,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         fillMissingFlowCardProcessTimes(processInfos, record.getPrintFinishTime());
         context.setProcesses(processInfos);
 
+        Map<Long, List<String>> modelFileNames = productModelMapper.listFilesForRecord(recordId).stream()
+                .collect(Collectors.groupingBy(ModelFile::productId,
+                        Collectors.mapping(ModelFile::fileName, Collectors.toList())));
         List<FlowCardExcelBuilder.ProductInfo> productInfos = products.stream()
             .map(p -> {
                 FlowCardExcelBuilder.ProductInfo info = new FlowCardExcelBuilder.ProductInfo();
@@ -1293,6 +1310,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                 info.setMaterialName(p.getMaterialName());
                 info.setColorName(p.getColorName());
                 info.setFileName(p.getFileName());
+                info.setModelFileNames(modelFileNames.get(p.getId()));
                 return info;
             })
             .collect(Collectors.toList());
@@ -1671,10 +1689,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND.getCode(), "未查询到符合条件的数据");
         }
 
-        // 查询数据（最多1万条）
+        // 最多导出一万件成品，每个关联模型占一行。
         List<Map<String, Object>> dataList = productMapper.listProductLedgerData(queryDto);
 
-        log.info("导出生产产品台账: 总数={}, 实际导出={}, dto={}", totalCount, dataList.size(), queryDto);
+        log.info("导出生产产品台账: 成品总数={}, 导出明细行数={}, dto={}", totalCount, dataList.size(), queryDto);
 
         // 生成Excel
         try {
