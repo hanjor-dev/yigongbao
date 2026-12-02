@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.common.enums.OrderTypeEnum;
 import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
@@ -571,6 +572,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
 
         try {
             OrderModificationDiff diff = JSONUtil.toBean(apply.getModificationDiff(), OrderModificationDiff.class);
+            restoreOrderTypeDisplays(diff);
             enrichFileDiffNames(diff);
             vo.setDiff(diff);
         } catch (Exception e) {
@@ -583,6 +585,16 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
             vo.setCurrentPrintCancellation(printCancellationService.inspect(apply.getOrderId()));
         }
         return vo;
+    }
+
+    private void restoreOrderTypeDisplays(OrderModificationDiff diff) {
+        if (diff == null || diff.getInfoFields() == null) return;
+        for (var field : diff.getInfoFields()) {
+            if (field != null && "orderType".equals(field.getFieldName())) {
+                field.setOldDisplay(OrderTypeEnum.displayNameOf(field.getOldValue(), field.getOldDisplay()));
+                field.setNewDisplay(OrderTypeEnum.displayNameOf(field.getNewValue(), field.getNewDisplay()));
+            }
+        }
     }
 
     /** 将差异中的文件ID转换为文件原始名称，文件不存在时保留ID便于追溯。 */

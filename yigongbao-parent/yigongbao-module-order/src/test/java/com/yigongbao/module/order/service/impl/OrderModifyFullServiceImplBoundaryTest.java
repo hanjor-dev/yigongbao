@@ -352,7 +352,7 @@ class OrderModifyFullServiceImplBoundaryTest {
     }
 
     @Test
-    void modifyOrderFull_logsDictionaryNamesInsteadOfCodes() {
+    void modifyOrderFull_logsOrderTypeEnumAndBusinessTypeDictionaryNames() {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(7L);
         order.setOrderCode("ORD-7");
@@ -363,16 +363,10 @@ class OrderModifyFullServiceImplBoundaryTest {
         when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderMainMapper.updateById(order)).thenReturn(1);
 
-        DictVO oldOrderType = new DictVO();
-        oldOrderType.setDictName("医疗器械");
-        DictVO newOrderType = new DictVO();
-        newOrderType.setDictName("非医疗器械");
         DictVO oldBusinessType = new DictVO();
         oldBusinessType.setDictName("业务");
         DictVO newBusinessType = new DictVO();
         newBusinessType.setDictName("代理");
-        when(dictService.getByDictCode("1")).thenReturn(oldOrderType);
-        when(dictService.getByDictCode("2")).thenReturn(newOrderType);
         when(dictService.getByDictCode("11.1")).thenReturn(oldBusinessType);
         when(dictService.getByDictCode("11.4")).thenReturn(newBusinessType);
 

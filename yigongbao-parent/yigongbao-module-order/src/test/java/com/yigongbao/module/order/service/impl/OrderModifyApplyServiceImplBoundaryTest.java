@@ -391,6 +391,35 @@ class OrderModifyApplyServiceImplBoundaryTest {
         }
     }
 
+    @Test
+    void getApplyDetail_resolvesHistoricalOrderTypesFromRawValuesOnly() {
+        UserEntity manager = new UserEntity();
+        manager.setRoleCode(RoleCodeEnum.DESIGNER_MANAGER.getCode());
+        OrderModificationApplyEntity apply = new OrderModificationApplyEntity();
+        apply.setOrderId(9L);
+        String snapshot = """
+                {"infoFields":[
+                  {"fieldName":"orderType","oldValue":"1","newValue":"2","oldDisplay":"机构类型","newDisplay":"机构编码前缀"},
+                  {"fieldName":"businessType","oldValue":"11.1","oldDisplay":"历史业务名"},
+                  {"fieldName":"orderType","oldValue":"legacy","oldDisplay":"旧名称","newValue":"1"}]}
+                """;
+        apply.setModificationDiff(snapshot);
+        when(applyMapper.selectById(4L)).thenReturn(apply);
+        when(userService.getById(1L)).thenReturn(manager);
+        when(orderMainMapper.selectById(9L)).thenReturn(new OrderMainEntity());
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            var fields = service.getApplyDetail(4L).getDiff().getInfoFields();
+            assertThat(fields.get(0).getOldDisplay()).isEqualTo("医疗器械");
+            assertThat(fields.get(0).getNewDisplay()).isEqualTo("非医疗器械");
+            assertThat(fields.get(0).getNewValue()).isEqualTo("2");
+            assertThat(fields.get(1).getOldDisplay()).isEqualTo("历史业务名");
+            assertThat(fields.get(2).getOldDisplay()).isEqualTo("旧名称");
+            assertThat(fields.get(2).getNewDisplay()).isEqualTo("医疗器械");
+            assertThat(apply.getModificationDiff()).isEqualTo(snapshot);
+        }
+    }
+
     private OrderModificationDiff diffWithFileId(String fileId) {
         ImageDiff imageDiff = new ImageDiff();
         imageDiff.setAdded(List.of(fileId));

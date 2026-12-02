@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.common.enums.OrderTypeEnum;
 import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import com.yigongbao.module.order.mapper.OrderModificationApplyMapper;
 import cn.dev33.satoken.stp.StpUtil;
@@ -252,8 +253,8 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         List<String> newParts = new ArrayList<>();
 
         if (!Objects.equals(order.getOrderType(), dto.getOrderType())) {
-            oldParts.add("订单类型=" + getOrderTypeDisplay(order.getOrderType()));
-            newParts.add("订单类型=" + getOrderTypeDisplay(dto.getOrderType()));
+            oldParts.add("订单类型=" + StrUtil.blankToDefault(OrderTypeEnum.displayNameOf(order.getOrderType()), "无"));
+            newParts.add("订单类型=" + StrUtil.blankToDefault(OrderTypeEnum.displayNameOf(dto.getOrderType()), "无"));
         }
         if (!Objects.equals(order.getBusinessType(), dto.getBusinessType())) {
             oldParts.add("业务类型=" + getBusinessTypeDisplay(order.getBusinessType()));
@@ -312,16 +313,6 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             StrUtil.blankToDefault(name, "无"),
             genderText,
             age == null ? 0 : age);
-    }
-
-    private String getOrderTypeDisplay(Integer orderType) {
-        if (orderType == null) {
-            return "无";
-        }
-        com.yigongbao.module.system.dict.vo.DictVO dict =
-                dictService.getByDictCode(String.valueOf(orderType));
-        return dict != null && StrUtil.isNotBlank(dict.getDictName())
-                ? dict.getDictName() : String.valueOf(orderType);
     }
 
     private String getBusinessTypeDisplay(String businessType) {
