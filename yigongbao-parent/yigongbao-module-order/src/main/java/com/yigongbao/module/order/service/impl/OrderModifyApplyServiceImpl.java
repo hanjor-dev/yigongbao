@@ -23,6 +23,7 @@ import com.yigongbao.flow.facade.FlowFacade;
 import com.yigongbao.flow.service.FlowOrderService;
 import com.yigongbao.framework.annotation.RequirePermission;
 import com.yigongbao.module.order.convert.OrderDiffCalculator;
+import com.yigongbao.module.order.constant.OrderModifyObjectType;
 import com.yigongbao.module.order.dto.apply.ApplyListQueryDTO;
 import com.yigongbao.module.order.dto.apply.AuditApplyDTO;
 import com.yigongbao.module.order.dto.diff.OrderModificationDiff;
@@ -887,11 +888,30 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         BeanUtils.copyProperties(entity, vo);
         vo.setOrderCode(publicOrderCode);
         vo.setPublicOrderCode(publicOrderCode);
+        if (OrderModifyObjectType.ORDER_INFO.equals(entity.getFieldName())) {
+            vo.setOldValue(restoreLoggedOrderType(entity.getOldValue()));
+            vo.setNewValue(restoreLoggedOrderType(entity.getNewValue()));
+        }
         vo.setOldValue(OrderDisplayCodes.fileName(
                 vo.getOldValue(), entity.getOrderCode(), publicOrderCode));
         vo.setNewValue(OrderDisplayCodes.fileName(
                 vo.getNewValue(), entity.getOrderCode(), publicOrderCode));
         return vo;
+    }
+
+    private static String restoreLoggedOrderType(String text) {
+        // diffOrderInfo 将订单类型写在首项，其后的评估意见等字段可能含有相同字样。
+        String prefix = "订单类型=";
+        if (text == null || !text.startsWith(prefix)) return text;
+        int end = text.indexOf('，');
+        if (end < 0) end = text.length();
+        String stored = text.substring(prefix.length(), end);
+        String display = switch (stored) {
+            case "机构类型" -> OrderTypeEnum.MEDICAL_DEVICE.getDesc();
+            case "机构编码前缀" -> OrderTypeEnum.NON_MEDICAL_DEVICE.getDesc();
+            default -> OrderTypeEnum.displayNameOf(stored, stored);
+        };
+        return prefix + display + text.substring(end);
     }
 
     private Map<Long, String> loadPublicOrderCodesFromLogs(List<OrderModificationLogEntity> logs) {

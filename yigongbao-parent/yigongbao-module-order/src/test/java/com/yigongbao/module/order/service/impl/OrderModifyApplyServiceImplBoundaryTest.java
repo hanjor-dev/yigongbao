@@ -9,6 +9,7 @@ import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.enums.RoleCodeEnum;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.Configuration;
 import com.yigongbao.module.order.entity.OrderItemEntity;
@@ -38,9 +39,12 @@ import com.yigongbao.flow.facade.FlowFacade;
 import com.yigongbao.flow.service.FlowOrderService;
 import com.yigongbao.module.order.dto.apply.AuditApplyDTO;
 import com.yigongbao.module.order.dto.modify.OrderModifyFullDTO;
+import com.yigongbao.module.order.dto.modify.ModificationLogPageQueryDTO;
 import com.yigongbao.module.order.enums.ApplyStatusEnum;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -425,6 +429,32 @@ class OrderModifyApplyServiceImplBoundaryTest {
             assertThat(fields.get(2).getNewDisplay()).isEqualTo("医疗器械");
             assertThat(apply.getModificationDiff()).isEqualTo(snapshot);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "orderInfo, 订单类型=机构类型，业务类型=A, 订单类型=医疗器械，业务类型=A, 订单类型=机构编码前缀，数据评估意见=订单类型=机构类型, 订单类型=非医疗器械，数据评估意见=订单类型=机构类型",
+            "orderInfo, 订单类型=2, 订单类型=非医疗器械, 订单类型=1, 订单类型=医疗器械",
+            "orderInfo, 订单类型=机构类型备注, 订单类型=机构类型备注, 订单类型=非医疗器械, 订单类型=非医疗器械",
+            "orderInfo, 数据评估意见=订单类型=机构类型, 数据评估意见=订单类型=机构类型, , ",
+            "items, 订单类型=机构类型, 订单类型=机构类型, 订单类型=机构编码前缀, 订单类型=机构编码前缀"
+    })
+    void listModificationLogs_displaysHistoricalOrderTypes(String field, String oldValue, String expectedOld,
+                                                           String newValue, String expectedNew) {
+        OrderModificationLogEntity log = new OrderModificationLogEntity();
+        log.setFieldName(field);
+        log.setOldValue(oldValue);
+        log.setNewValue(newValue);
+        Page<OrderModificationLogEntity> page = new Page<>();
+        page.setRecords(List.of(log));
+        when(logMapper.selectPage(any(), any())).thenReturn(page);
+
+        var result = service.listModificationLogs(9L, new ModificationLogPageQueryDTO()).getRecords().get(0);
+
+        assertThat(result.getOldValue()).isEqualTo(expectedOld);
+        assertThat(result.getNewValue()).isEqualTo(expectedNew);
+        assertThat(log.getOldValue()).isEqualTo(oldValue);
+        assertThat(log.getNewValue()).isEqualTo(newValue);
     }
 
     private OrderModificationDiff diffWithFileId(String fileId) {
