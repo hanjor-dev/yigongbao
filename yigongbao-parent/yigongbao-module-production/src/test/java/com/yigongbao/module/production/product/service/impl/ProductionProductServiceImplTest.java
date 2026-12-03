@@ -24,6 +24,8 @@ import com.yigongbao.module.system.user.service.UserHospitalService;
 import com.yigongbao.flow.service.FlowStatusColorResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.mockito.InjectMocks;
@@ -110,12 +112,11 @@ class ProductionProductServiceImplTest {
         ProductionRecordEntity secondRecord = record(20L, "printer-b");
         IPage<ProductionProductDetailVO> result = pageProductDetails(
                 List.of(p(1L, 10L, "P-001"), p(2L, 20L, "P-002")),
-                List.of(firstRecord, secondRecord),
                 List.of(firstRecord, secondRecord));
 
         assertEquals("printer-a", result.getRecords().get(0).getPrintDeviceCode());
         assertEquals("printer-b", result.getRecords().get(1).getPrintDeviceCode());
-        verify(recordMapper, times(2)).selectList(any());
+        verify(recordMapper).selectList(any());
     }
 
     @Test
@@ -130,7 +131,7 @@ class ProductionProductServiceImplTest {
                 new ModelFile(1L, "槽,10.stl"), new ModelFile(3L, "截骨.stl")));
 
         var result = pageProductDetails(List.of(p(1L, "P-001"), legacy, p(3L, "P-003")),
-                List.of(card), List.of(card));
+                List.of(card));
 
         assertEquals(3, result.getTotal());
         assertEquals(List.of("YGABC123456-定位.stl", "槽,10.stl", "槽,10.stl"), result.getRecords().get(0).getModelFileNames());
@@ -151,7 +152,7 @@ class ProductionProductServiceImplTest {
 
         IPage<ProductionProductDetailVO> result = pageProductDetails(
                 List.of(p(1L, 10L, "P-001"), p(2L, 20L, "P-002")),
-                List.of(record, processingCard), List.of(record, processingCard));
+                List.of(record, processingCard));
 
         assertEquals("YGABC123456", result.getRecords().get(0).getOrderCode());
         assertEquals("YGABC123456", result.getRecords().get(0).getPublicOrderCode());
@@ -163,25 +164,40 @@ class ProductionProductServiceImplTest {
     void pageProductDetails_keepsPrinterCodeNullWhenRecordCodeIsNull() {
         ProductionRecordEntity record = record(10L, null);
         IPage<ProductionProductDetailVO> result = pageProductDetails(
-                List.of(p(1L, 10L, "P-001")), List.of(record), List.of(record));
+                List.of(p(1L, 10L, "P-001")), List.of(record));
 
         assertNull(result.getRecords().get(0).getPrintDeviceCode());
-        verify(recordMapper, times(2)).selectList(any());
+        verify(recordMapper).selectList(any());
     }
 
     @Test
     void pageProductDetails_keepsPrinterCodeNullWhenBatchRecordIsMissing() {
-        ProductionRecordEntity accessibleRecord = record(10L, "printer-a");
         IPage<ProductionProductDetailVO> result = pageProductDetails(
-                List.of(p(1L, 10L, "P-001")), List.of(accessibleRecord), List.of());
+                List.of(p(1L, 10L, "P-001")), List.of());
 
         assertNull(result.getRecords().get(0).getPrintDeviceCode());
-        verify(recordMapper, times(2)).selectList(any());
+        verify(recordMapper).selectList(any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DataScopeTypeEnum.class, names = "ALL", mode = EnumSource.Mode.EXCLUDE)
+    void restrictedScopesUseTheCurrentCenterWithoutFetchingAccessibleCardIds(DataScopeTypeEnum scope) {
+        UserEntity user = new UserEntity();
+        user.setCenterId(42L);
+        when(userMapper.selectById(1L)).thenReturn(user);
+        when(userHospitalService.getDataScopeType(1L)).thenReturn(scope);
+        when(productMapper.pageProductDetails(any(), eq(false), eq(42L), eq("%card%"))).thenReturn(new Page<>());
+        var dto = new ProductionProductPageDTO();
+        dto.setKeyword("card");
+        try (var login = mockStatic(StpUtil.class)) {
+            login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            assertTrue(productService.pageProductDetails(dto).getRecords().isEmpty());
+        }
+        verifyNoInteractions(recordMapper);
     }
 
     private IPage<ProductionProductDetailVO> pageProductDetails(
             List<ProductionProductEntity> products,
-            List<ProductionRecordEntity> accessibleRecords,
             List<ProductionRecordEntity> hydratedRecords) {
         ProductionProductPageDTO dto = new ProductionProductPageDTO();
         UserEntity user = new UserEntity();
@@ -191,14 +207,15 @@ class ProductionProductServiceImplTest {
 
         when(userMapper.selectById(1L)).thenReturn(user);
         when(userHospitalService.getDataScopeType(1L)).thenReturn(DataScopeTypeEnum.ALL);
-        when(recordMapper.selectList(any())).thenReturn(accessibleRecords, hydratedRecords);
+        when(recordMapper.selectList(any())).thenReturn(hydratedRecords);
         OrderMainEntity defaultOrder = new OrderMainEntity();
         defaultOrder.setId(100L);
         defaultOrder.setOrderCode("ORD-001");
         defaultOrder.setPublicOrderCode("YGABC123456");
         defaultOrder.setProvideUdi(1);
         when(orderMainService.listByIds(anyCollection())).thenReturn(List.of(defaultOrder));
-        when(productMapper.selectPage(any(Page.class), any())).thenReturn(productPage);
+        when(productMapper.pageProductDetails(argThat(page -> "countProductDetails".equals(page.countId())),
+                eq(true), isNull(), isNull())).thenReturn(productPage);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);

@@ -1,6 +1,9 @@
 package com.yigongbao.module.production.product.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.record.dto.ProductLedgerExportDTO;
 import org.apache.ibatis.annotations.Mapper;
@@ -21,6 +24,35 @@ import java.util.Map;
  */
 @Mapper
 public interface ProductionProductMapper extends BaseMapper<ProductionProductEntity> {
+
+    String PRODUCT_DETAIL_FILTER = """
+            FROM production_product p
+            JOIN production_record r ON r.id = p.production_record_id AND r.is_deleted = 0
+            <if test="keyword != null">
+                LEFT JOIN order_main om ON om.id = r.order_id AND om.is_deleted = 0
+            """ + ProductionRecordMapper.JOIN_PACKAGE + """
+            </if>
+            WHERE p.is_deleted = 0
+            <if test="!allCenters">
+                AND (r.processing_center_id IS NULL
+                    <if test="centerId != null">
+                        OR EXISTS (SELECT 1 FROM order_main owned
+                                   WHERE owned.id = r.order_id AND owned.center_id = #{centerId})
+                    </if>)
+            </if>
+            <if test="keyword != null">
+                AND (r.record_no LIKE #{keyword} OR r.patient_name LIKE #{keyword}
+                     OR om.public_order_code LIKE #{keyword} OR
+            """ + ProductionRecordMapper.DISPLAY_PACKAGE + " LIKE #{keyword} OR "
+            + ProductionRecordMapper.WAREHOUSE_NAME + " LIKE #{keyword}) </if> ";
+
+    @Select("<script>SELECT p.* " + PRODUCT_DETAIL_FILTER + " ORDER BY p.id DESC</script>")
+    IPage<ProductionProductEntity> pageProductDetails(Page<ProductionProductEntity> page,
+            @Param("allCenters") boolean allCenters, @Param("centerId") Long centerId, @Param("keyword") String keyword);
+
+    @Select("<script>SELECT COUNT(*) " + PRODUCT_DETAIL_FILTER + "</script>")
+    long countProductDetails(@Param("allCenters") boolean allCenters,
+            @Param("centerId") Long centerId, @Param("keyword") String keyword);
 
     /**
      * 查询生产产品台账数据（用于Excel导出）

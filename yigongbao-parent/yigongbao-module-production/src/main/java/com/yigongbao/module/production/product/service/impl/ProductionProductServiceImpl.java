@@ -24,7 +24,6 @@ import com.yigongbao.flow.service.FlowStatusColorResolver;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.order.service.OrderMainService;
-import com.yigongbao.module.system.user.entity.UserEntity;
 import com.yigongbao.module.system.user.mapper.UserMapper;
 import com.yigongbao.module.system.user.service.UserHospitalService;
 import lombok.RequiredArgsConstructor;
@@ -94,7 +93,7 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
      * 分页查询产品明细列表
      * <p>
      * keyword 模糊匹配：订单号、数据包编号、流转卡编号、产品名称、患者姓名
-     * 先按 keyword 过滤流转卡，再分页查产品，最后批量回填流转卡信息
+     * 按流转卡权限和展示字段过滤产品，分页后批量回填流转卡信息
      * 【数据权限】：CENTER 类型只能看本加工中心的产品，ALL 类型可看全部
      *
      * @param dto 查询条件
@@ -102,27 +101,17 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
      */
     @Override
     public IPage<ProductionProductDetailVO> pageProductDetails(ProductionProductPageDTO dto) {
-        // 数据权限过滤：先查询有权限的流转卡ID列表
         Long currentUserId = StpUtil.getLoginIdAsLong();
-        UserEntity currentUser = userMapper.selectById(currentUserId);
         DataScopeTypeEnum scopeType = userHospitalService.getDataScopeType(currentUserId);
-
-        List<Long> allowedRecordIds = getAccessibleRecordIds(currentUser, scopeType);
-        if (allowedRecordIds.isEmpty()) {
-            return new Page<>(dto.getPageNum(), dto.getPageSize());
+        boolean allCenters = scopeType == DataScopeTypeEnum.ALL;
+        if (!allCenters && scopeType != DataScopeTypeEnum.CENTER) {
+            log.warn("产品明细查询不支持的数据权限类型，降级为 CENTER: scopeType={}", scopeType);
         }
-
-        // 分页查产品，限定在有权限的流转卡范围内
-        LambdaQueryWrapper<ProductionProductEntity> wrapper = new LambdaQueryWrapper<ProductionProductEntity>()
-                .in(ProductionProductEntity::getProductionRecordId, allowedRecordIds)
-                .orderByDesc(ProductionProductEntity::getId);
-        if (StrUtil.isNotBlank(dto.getKeyword())) {
-            String keyword = dto.getKeyword();
-            wrapper.apply(ProductionRecordMapper.MATCH_PRODUCT_DETAIL, "%" + keyword + "%");
-        }
-
+        Long centerId = allCenters ? null : userMapper.selectById(currentUserId).getCenterId();
+        String keyword = StrUtil.isBlank(dto.getKeyword()) ? null : "%" + dto.getKeyword() + "%";
         Page<ProductionProductEntity> page = new Page<>(dto.getPageNum(), dto.getPageSize());
-        IPage<ProductionProductEntity> result = page(page, wrapper);
+        page.setCountId("countProductDetails");
+        IPage<ProductionProductEntity> result = baseMapper.pageProductDetails(page, allCenters, centerId, keyword);
         if (result.getRecords().isEmpty()) {
             return result.convert(e -> new ProductionProductDetailVO());
         }
@@ -190,63 +179,5 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
             }
             return vo;
         });
-    }
-
-    /**
-     * 获取当前用户有权访问的流转卡ID列表
-     * CENTER：未分配的全员可见（用于接单），已分配的按订单 center_id 过滤
-     */
-    private List<Long> getAccessibleRecordIds(UserEntity currentUser, DataScopeTypeEnum scopeType) {
-        LambdaQueryWrapper<ProductionRecordEntity> wrapper = new LambdaQueryWrapper<>();
-
-        // 数据权限过滤
-        switch (scopeType) {
-            case CENTER:
-                Long centerId = currentUser.getCenterId();
-                if (centerId != null) {
-                    // 先查本加工中心的订单ID列表
-                    List<Long> centerOrderIds = recordMapper.selectList(
-                        new LambdaQueryWrapper<ProductionRecordEntity>()
-                            .apply("order_id IN (SELECT id FROM order_main WHERE center_id = {0})", centerId)
-                            .select(ProductionRecordEntity::getOrderId))
-                        .stream().map(ProductionRecordEntity::getOrderId).distinct().collect(Collectors.toList());
-
-                    // 未分配 OR 订单属于本加工中心
-                    wrapper.and(w -> {
-                        w.isNull(ProductionRecordEntity::getProcessingCenterId);
-                        if (!centerOrderIds.isEmpty()) {
-                            w.or().in(ProductionRecordEntity::getOrderId, centerOrderIds);
-                        }
-                    });
-                } else {
-                    wrapper.isNull(ProductionRecordEntity::getProcessingCenterId);
-                }
-                break;
-            case ALL:
-                break;
-            default:
-                log.warn("产品明细查询不支持的数据权限类型，降级为 CENTER: scopeType={}", scopeType);
-                if (currentUser.getCenterId() != null) {
-                    List<Long> centerOrderIds = recordMapper.selectList(
-                        new LambdaQueryWrapper<ProductionRecordEntity>()
-                            .apply("order_id IN (SELECT id FROM order_main WHERE center_id = {0})", currentUser.getCenterId())
-                            .select(ProductionRecordEntity::getOrderId))
-                        .stream().map(ProductionRecordEntity::getOrderId).distinct().collect(Collectors.toList());
-
-                    wrapper.and(w -> {
-                        w.isNull(ProductionRecordEntity::getProcessingCenterId);
-                        if (!centerOrderIds.isEmpty()) {
-                            w.or().in(ProductionRecordEntity::getOrderId, centerOrderIds);
-                        }
-                    });
-                } else {
-                    wrapper.isNull(ProductionRecordEntity::getProcessingCenterId);
-                }
-                break;
-        }
-
-        List<ProductionRecordEntity> records = recordMapper.selectList(wrapper.select(ProductionRecordEntity::getId));
-        return records.isEmpty() ? Collections.emptyList() :
-               records.stream().map(ProductionRecordEntity::getId).collect(Collectors.toList());
     }
 }

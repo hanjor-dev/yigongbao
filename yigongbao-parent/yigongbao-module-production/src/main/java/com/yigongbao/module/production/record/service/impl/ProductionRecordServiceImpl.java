@@ -106,6 +106,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
+
 /**
  * 生产流转卡服务实现
  * 负责流转卡的查询、状态流转、设备分配、批号管理，以及 Flow 聚合触发逻辑
@@ -1250,7 +1252,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
 
     @Override
     public FileVO generateFlowCardExcel(Long recordId) {
-        log.info("生成流转卡Excel: recordId={}", recordId);
+        long started = System.nanoTime();
 
         // 直接查询数据库，避免调用 getRecordDetail 导致无限递归
         // 并行执行三个独立查询以提升性能
@@ -1360,12 +1362,15 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         context.setProducts(productInfos);
 
         try {
+            long prepared = System.nanoTime();
             byte[] excelBytes = flowCardExcelBuilder.build(context);
+            long built = System.nanoTime();
             // 获取订单信息，添加患者姓名前缀
             String patientName = (order != null && order.getPatientName() != null) ? order.getPatientName() : "";
             String filename = patientName + "流转卡.xlsx";
             FileVO fileVO = fileService.uploadBytes(
                 excelBytes, filename, com.yigongbao.common.enums.FileBizTypeEnum.INSTRUCTION_FILE.getDictCode());
+            long uploaded = System.nanoTime();
 
             // 保存最近一次生成的文件地址和生成时间；仅用于详情展示和审计，不参与缓存判断。
             java.time.LocalDateTime now = java.time.LocalDateTime.now();
@@ -1375,10 +1380,14 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                     .set(ProductionRecordEntity::getFlowCardFileUrl, fileVO.getFileUrl())
                     .set(ProductionRecordEntity::getFlowCardGenerateTime, now);
             baseMapper.update(null, updateWrapper);
-
-            log.info("流转卡Excel生成并上传成功: recordId={}, recordNo={}, fileUrl={}",
-                recordId, record.getRecordNo(), fileVO.getFileUrl());
-            return OrderFileDisplay.project(fileService, fileVO, order.getOrderCode(), order.getPublicOrderCode());
+            long updated = System.nanoTime();
+            FileVO result = OrderFileDisplay.project(fileService, fileVO, order.getOrderCode(), order.getPublicOrderCode());
+            long finished = System.nanoTime();
+            log.info("流转卡Excel生成完成 recordId={} prepareMs={} buildMs={} uploadMs={} updateMs={} projectMs={} totalMs={}",
+                    recordId, NANOSECONDS.toMillis(prepared - started), NANOSECONDS.toMillis(built - prepared),
+                    NANOSECONDS.toMillis(uploaded - built), NANOSECONDS.toMillis(updated - uploaded),
+                    NANOSECONDS.toMillis(finished - updated), NANOSECONDS.toMillis(finished - started));
+            return result;
         } catch (Exception e) {
             log.error("流转卡Excel生成失败: recordId={}", recordId, e);
             throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR);

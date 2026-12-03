@@ -88,6 +88,7 @@ public class WarehouseServiceImpl implements IWarehouseService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public IPage<WarehouseRecordVO> listWarehouse(ListWarehouseDTO dto) {
         dto.setWarehouseInTimeEnd(toExclusiveEndTime(dto.getWarehouseInTimeEnd()));
         dto.setWarehouseOutTimeEnd(toExclusiveEndTime(dto.getWarehouseOutTimeEnd()));

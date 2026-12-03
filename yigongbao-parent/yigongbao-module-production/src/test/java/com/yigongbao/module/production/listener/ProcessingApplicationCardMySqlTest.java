@@ -121,11 +121,15 @@ public class ProcessingApplicationCardMySqlTest {
                 int expected = keyword.equals(originalName) ? 0 : 1;
                 var detail = new ProductionProductPageDTO();
                 detail.setKeyword(keyword);
-                var productRows = service.pageProductDetails(detail).getRecords();
+                var productPage = service.pageProductDetails(detail);
+                assertEquals(expected, productPage.getTotal());
+                var productRows = productPage.getRecords();
                 assertEquals(expected, productRows.size(), "生产产品明细 " + keyword);
                 var pieces = new ListWarehouseProductDTO();
                 pieces.setKeyword(keyword);
-                var warehouseRows = records.listWarehouseProducts(new Page<>(1, 10), pieces).getRecords();
+                var warehousePage = records.listWarehouseProducts(new Page<>(1, 10), pieces);
+                assertEquals(expected, warehousePage.getTotal());
+                var warehouseRows = warehousePage.getRecords();
                 assertEquals(expected, warehouseRows.size(), "仓储产品 " + keyword);
                 if (expected == 1) {
                     assertEquals(shownName, productRows.getFirst().getProductName());
@@ -175,6 +179,42 @@ public class ProcessingApplicationCardMySqlTest {
             assertEquals((long) count, buckets.getTotal());
             assertEquals((long) count, buckets.getWarehoused());
         }
+    }
+
+    @Test
+    @Transactional
+    void warehousePagesCountCardsAndAggregateOnlyProductsMatchingAllFilters() {
+        insertApplication(id, 2);
+        insertApplication(id + 1, 2);
+        listener.onDesignCompleted(new DesignCompletedEvent(this, id, List.of(id, id + 1)));
+        List<Long> cardIds = jdbc.queryForList("SELECT id FROM production_record WHERE order_id=? ORDER BY id DESC",
+                Long.class, id);
+        jdbc.update("UPDATE production_record SET create_time='2026-01-01' WHERE order_id=?", id);
+        String keyword = "PIECE-" + id;
+        for (long cardId : cardIds) {
+            var pieces = jdbc.queryForList("SELECT id FROM production_product WHERE production_record_id=? ORDER BY id",
+                    Long.class, cardId);
+            jdbc.update("UPDATE production_product SET product_no=?,status='warehoused',warehouse_in_time='2026-01-01' WHERE id=?",
+                    keyword + "-" + pieces.getFirst(), pieces.getFirst());
+            jdbc.update("UPDATE production_product SET status='warehouse_out',warehouse_in_time='2026-02-01' WHERE id=?",
+                    pieces.getLast());
+        }
+        var query = new ListWarehouseDTO();
+        query.setKeyword(keyword);
+        for (int number = 1; number <= 2; number++) {
+            var page = records.listWarehouse(new Page<>(number, 1), query);
+            assertEquals(2, page.getTotal());
+            assertEquals(1, page.getRecords().size());
+            var row = page.getRecords().getFirst();
+            assertEquals(cardIds.get(number - 1), row.getRecordId());
+            assertEquals(1, row.getTotalCount());
+            assertEquals(1, row.getWarehousedCount());
+            assertEquals(0, row.getWarehouseOutCount());
+        }
+        query.setWarehouseInTimeStart(java.time.LocalDateTime.of(2026, 2, 1, 0, 0));
+        var empty = records.listWarehouse(new Page<>(1, 1), query);
+        assertEquals(0, empty.getTotal());
+        assertTrue(empty.getRecords().isEmpty());
     }
 
     @Test
@@ -502,6 +542,7 @@ public class ProcessingApplicationCardMySqlTest {
         @Bean SqlSessionFactory sqlSessionFactory(DataSource dataSource) throws Exception {
             var factory = new MybatisSqlSessionFactoryBean();
             factory.setDataSource(dataSource);
+            factory.setPlugins(new MybatisPlusConfig().mybatisPlusInterceptor());
             factory.setGlobalConfig(new GlobalConfig().setDbConfig(new GlobalConfig.DbConfig().setIdType(IdType.AUTO))
                     .setMetaObjectHandler(new MybatisPlusConfig().metaObjectHandler()));
             return factory.getObject();
