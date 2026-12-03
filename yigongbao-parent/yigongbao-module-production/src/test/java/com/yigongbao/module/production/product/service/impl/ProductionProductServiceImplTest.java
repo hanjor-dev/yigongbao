@@ -11,6 +11,8 @@ import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.module.production.product.dto.ProductionProductPageDTO;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper.ModelFile;
 import com.yigongbao.module.production.product.vo.ProductionProductDetailVO;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
@@ -43,6 +45,7 @@ import static org.mockito.Mockito.*;
 class ProductionProductServiceImplTest {
 
     @Mock private ProductionProductMapper productMapper;
+    @Mock private ProductionProductModelMapper modelMapper;
     @Mock private ProductionRecordMapper recordMapper;
     @Mock private OrderMainService orderMainService;
     @Mock private UserMapper userMapper;
@@ -116,6 +119,27 @@ class ProductionProductServiceImplTest {
     }
 
     @Test
+    void pageProductDetails_returnsOrderedDisplayNamesPerPieceWithLegacyFallback() {
+        var card = record(10L, null);
+        card.setOrderId(100L);
+        var legacy = p(2L, "P-002");
+        legacy.setFileName("legacy.stl");
+        var ids = List.of(1L, 2L, 3L);
+        when(modelMapper.listFilesForProducts(ids)).thenReturn(List.of(
+                new ModelFile(1L, "ORD-001-定位.stl"), new ModelFile(1L, "槽,10.stl"),
+                new ModelFile(1L, "槽,10.stl"), new ModelFile(3L, "截骨.stl")));
+
+        var result = pageProductDetails(List.of(p(1L, "P-001"), legacy, p(3L, "P-003")),
+                List.of(card), List.of(card));
+
+        assertEquals(3, result.getTotal());
+        assertEquals(List.of("YGABC123456-定位.stl", "槽,10.stl", "槽,10.stl"), result.getRecords().get(0).getModelFileNames());
+        assertEquals(List.of("legacy.stl"), result.getRecords().get(1).getModelFileNames());
+        assertEquals(List.of("截骨.stl"), result.getRecords().get(2).getModelFileNames());
+        verify(modelMapper).listFilesForProducts(ids);
+    }
+
+    @Test
     void pageProductDetails_mapsPublicOrderCodeAndResolvesUdiPerCard() {
         ProductionRecordEntity record = record(10L, "printer-a");
         record.setOrderId(100L);
@@ -170,6 +194,7 @@ class ProductionProductServiceImplTest {
         when(recordMapper.selectList(any())).thenReturn(accessibleRecords, hydratedRecords);
         OrderMainEntity defaultOrder = new OrderMainEntity();
         defaultOrder.setId(100L);
+        defaultOrder.setOrderCode("ORD-001");
         defaultOrder.setPublicOrderCode("YGABC123456");
         defaultOrder.setProvideUdi(1);
         when(orderMainService.listByIds(anyCollection())).thenReturn(List.of(defaultOrder));

@@ -229,19 +229,8 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         List<ProductionProductEntity> products = productMapper.selectList(
                 new LambdaQueryWrapper<ProductionProductEntity>()
                         .eq(ProductionProductEntity::getProductionRecordId, record.getId()));
-        Map<Long, List<String>> modelsByProduct = productModelMapper.listFilesForRecord(record.getId()).stream()
-                .collect(Collectors.groupingBy(ModelFile::productId,
-                        Collectors.mapping(ModelFile::fileName, Collectors.toList())));
-        vo.setProducts(products.stream().map(product -> {
-            ProductionProductVO item = toProductVO(product);
-            List<String> models = modelsByProduct.get(product.getId());
-            if (models == null) {
-                models = StrUtil.isBlank(product.getFileName()) ? List.of() : List.of(product.getFileName());
-            }
-            ProductionDisplay.projectNames(item, detailOrder);
-            item.setModelFileNames(models.stream().map(name -> DesignDisplayFiles.fileName(detailOrder, name)).toList());
-            return item;
-        }).toList());
+        vo.setProducts(ProductionDisplay.projectProducts(products.stream().map(this::toProductVO).toList(),
+                productModelMapper.listFilesForRecord(record.getId()), detailOrder));
         if (FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(record.getStatus())) {
             vo.setClaimPausedByPrintCancellation(modificationApplies.hasActivePrintCancellationAt(
                     record.getOrderId(), record.getDetailReadTime()));

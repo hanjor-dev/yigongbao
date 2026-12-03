@@ -22,7 +22,7 @@ public class ProductionColumnConfigVO extends OrderDisplayColumns.Configuration 
     private List<ColumnItemVO> columns;
 
     public void setColumns(List<ColumnItemVO> columns) {
-        this.columns = OrderDisplayColumns.merge(columns, "orderCode", "订单流水号");
+        this.columns = OrderDisplayColumns.merge(columns, "orderCode", "订单编号");
     }
 
     @Data

@@ -10,6 +10,8 @@
 | [12](12_2026-12-02-drawing-viewer-base-url.sql) | 修正图纸阅片器的旧默认地址 | 只更新启用、未删除并精确匹配旧默认值的配置。核对目标环境的实际公开阅片入口；分别从有、无 PC 上传二维码的新图纸用手机扫码，验证仅有数据包模型的订单能打开预期模型。 |
 | [13](13_2026-12-02-file-order-lookup-indexes.sql) | 文件查订单的反查索引 | 检查 `design_package_file.file_id` 和 `production_record.flow_card_file_url` 是否各有可用的首列索引。按目标数据量安排建索引窗口。 |
 | [14](14_2026-12-03-joye-public-order-code.sql) | JOYE 展示号扩容与唯一索引 | 在新版订单服务启动前执行。保留已发旧号，15 位新号在软删除后也保留唯一性。 |
+| [15](15_2026-12-03-production-list-column-widths.sql) | 加宽生产、质检和仓储列表列宽 | 同步系统默认和已保存的用户列宽。历史实例先执行 11 合并订单号列，再执行 15。 |
+| [16](16_2026-12-03-production-order-label-quality-hospital-width.sql) | 生产列表表头改为“订单编号”，质检医院列加宽至 260 px | 同步系统和个人列配置，保留自定义表头和更大的列宽。 |
 
 生产增量使用 `upload-release-sql.ps1 -Mode upgrade -Numbers <本批编号数组> -Target <目标>` 准备所选文件及 SHA256，依照[发布手册](../deploy/native/RELEASE_RUNBOOK.md)区分上传、核对和执行。无编号维修脚本须按其具体用途单独处理。
 

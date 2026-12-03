@@ -31,7 +31,7 @@ class OrderColumnPreferencesTest {
     private final ConfigService defaults = mock(ConfigService.class);
 
     @ParameterizedTest
-    @CsvSource({"order,orderCode,订单编号", "design,orderCode,订单编号", "production,orderCode,订单流水号",
+    @CsvSource({"order,orderCode,订单编号", "design,orderCode,订单编号", "production,orderCode,订单编号",
             "quality,orderCode,订单号", "warehouse,orderNo,订单号"})
     void defaultsLegacyUpgradeAndPersonalRoundTrip(String module, String key, String label) throws Exception {
         Object service;

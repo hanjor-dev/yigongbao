@@ -64,13 +64,33 @@ class ProductionMergedProductsTest(unittest.TestCase):
                        (82,40,302,'乙.stl','演练成品','N-02',2.50,'pending');
         """)
 
-    def repair(self, settings="SET @merge_apply=1, @merge_order='synthetic-order';"):
+    def repair(self, settings=""):
         return self.sql(settings + "\n" + REPAIR.read_text(encoding="utf-8"))
+
+    def test_client_statements_after_dml_do_not_change_receipt(self):
+        script = REPAIR.read_text(encoding="utf-8")
+        # Model a SQL client executing a harmless statement after each write.
+        import re
+        script, writes = re.subn(r"(?ms)^(?:INSERT INTO production_product_model|UPDATE production_(?:product|record) [pr] JOIN)\b[^;]*;",
+                                 lambda match: match[0] + "\nDO 0;", script)
+        self.assertEqual(6, writes)
+        self.assertEqual(("APPLIED","2","1","0","0","1","1"), self.sql(script)[-1])
+        self.assertEqual([("81","N-01","3.75")], self.active())
+
+    def test_mismatched_saved_model_still_rolls_back(self):
+        before = self.snapshot()
+        self.sql("CREATE TRIGGER wrong_model BEFORE INSERT ON production_product_model "
+                 "FOR EACH ROW SET NEW.file_name='different.stl'")
+        try:
+            self.assertEqual("ROLLED_BACK_VERIFY_COUNTS", self.repair()[-1][0])
+            self.assertEqual(before, self.snapshot())
+        finally:
+            self.sql("DROP TRIGGER wrong_model")
 
     def repair_with_review(self, inputs):
         # Same connection as the operator using SOURCE, entering decisions, then SOURCE again.
         script = REPAIR.read_text(encoding="utf-8")
-        return self.sql("SET @merge_order='synthetic-order';\n" + script + "\n" + inputs +
+        return self.sql("SET @merge_order='synthetic-order', @merge_apply=0;\n" + script + "\n" + inputs +
                         "\nSET @merge_apply=1;\n" + script)
 
     def models(self):
@@ -88,9 +108,8 @@ class ProductionMergedProductsTest(unittest.TestCase):
 
     def test_preview_order_scope_and_idempotent_merge_of_numbered_models(self):
         before = self.snapshot()
-        self.repair("")
-        self.repair("SET @merge_apply=1;")
-        self.repair("SET @merge_apply=1, @merge_order='other-order';")
+        self.assertEqual("PREVIEW", self.repair("SET @merge_apply=0;")[-1][0])
+        self.repair("SET @merge_order='other-order';")
         self.assertEqual(before, self.snapshot())
         self.repair()
         self.assertEqual([("81", "N-01", "3.75")], self.active())
@@ -131,22 +150,21 @@ class ProductionMergedProductsTest(unittest.TestCase):
                     WHERE production_record_id={offset+40};
             """)
         self.sql("UPDATE design_product_file SET update_time='2024-05-01' WHERE design_product_id=2020")
-        settings = "SET @merge_order=NULL,@merge_apply=1,@merge_apply_all=1;"
-        result = self.repair(settings)
+        result = self.repair()
         self.assertEqual(('APPLIED','4','2','0','1','2','2'), result[-1])
         self.assertEqual([('40','6010','1','1'), ('1040','6030','1','1'), ('2040','6030','2','2')],
                          self.sql("SELECT id,status,total_product_count,qualified_count FROM production_record ORDER BY id"))
         self.assertEqual(['81','1081','2081','2082'], [row[0] for row in self.active()])
         self.assertEqual(['N-01','N-02','N-01-1000','N-02-1000'], [row[6] for row in self.models()])
         after = self.snapshot()
-        self.assertEqual(('NO_ELIGIBLE_CHANGES','0','0','0','1','0','0'), self.repair(settings)[-1])
+        self.assertEqual(('NO_ELIGIBLE_CHANGES','0','0','0','1','0','0'), self.repair()[-1])
         self.assertEqual(after, self.snapshot())
 
     def test_bulk_mode_does_not_apply_session_manual_overrides(self):
         before = self.snapshot()
         script = REPAIR.read_text(encoding="utf-8")
-        result = self.sql(script + "\nINSERT INTO merge_verified_weights VALUES (81,99);\n"
-                          "SET @merge_order=NULL,@merge_apply=1,@merge_apply_all=1;\n" + script)
+        result = self.sql("SET @merge_apply=0;\n" + script +
+                          "\nINSERT INTO merge_verified_weights VALUES (81,99);\n" + script)
         self.assertEqual("NO_WRITE_BULK_HAS_MANUAL_INPUTS", result[-1][0])
         self.assertEqual(before, self.snapshot())
 

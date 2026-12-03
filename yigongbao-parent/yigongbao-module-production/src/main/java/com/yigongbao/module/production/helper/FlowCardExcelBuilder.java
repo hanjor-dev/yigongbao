@@ -7,6 +7,7 @@ import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.ss.util.CellUtil;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
@@ -19,6 +20,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 流转卡 Excel 填充器
@@ -149,7 +151,10 @@ public class FlowCardExcelBuilder {
         }
 
         int firstProductRow = 16;
-        Row templateRow = sheet.getRow(firstProductRow);
+        Row templateRow = CellUtil.getRow(firstProductRow, sheet);
+        CellUtil.setCellStyleProperties(CellUtil.getCell(templateRow, 3), Map.of(
+                CellUtil.ALIGNMENT, HorizontalAlignment.CENTER,
+                CellUtil.VERTICAL_ALIGNMENT, VerticalAlignment.CENTER));
         int additionalRows = products.stream().mapToInt(p -> p.descriptionFiles().size()).sum() - 1;
         if (additionalRows > 0 && sheet.getLastRowNum() > firstProductRow) {
             sheet.shiftRows(firstProductRow + 1, sheet.getLastRowNum(), additionalRows);
@@ -170,7 +175,7 @@ public class FlowCardExcelBuilder {
                 if (row == null) {
                     row = sheet.createRow(nextRow);
                 }
-                if (templateRow != null && nextRow != firstProductRow) {
+                if (nextRow != firstProductRow) {
                     copyRowStyle(templateRow, row);
                 }
                 setCellValue(sheet, nextRow, 5, formatProductDescription(fileName));

@@ -23,21 +23,15 @@
 
 ### 历史多模型生产件与加工申请核验
 
-生产环境已经执行旧版 `repair-production-missing-models.sql` 时，发布新版后端前先执行步骤 9。使用[合并成品历史修复脚本](repair-production-merged-products.sql)统一处理原始历史件和旧脚本补录的件，无需再执行补件脚本。
+生产环境已经执行旧版 `repair-production-missing-models.sql` 时，发布新版后端前先执行步骤 9。使用[合并成品历史修复脚本](../../update_deploy_sql/repair-production-merged-products.sql)统一处理原始历史件和旧脚本补录的件，无需再执行补件脚本。
 
-从仓库根目录启动 mysql 客户端，选中目标业务库。全库批量修复使用未填人工映射的新连接。先预演，核对回执的 `ready_cards`（可直接修复的卡数）及 `cards_awaiting_review`（暂缓数）。
+备份并暂停设计、生产及库存写入后，在 DataGrip 新连接中选中目标业务库，直接执行整份脚本即可批量提交所有 `READY` 卡。从仓库根目录启动 mysql 客户端时可执行下面的命令。
 
 ```sql
-SET @merge_order=NULL, @merge_apply=0;
 SOURCE update_deploy_sql/repair-production-merged-products.sql
 ```
 
-备份并暂停设计、生产及库存写入后，使用下面两行一次提交所有 `READY` 卡。待入库或已出库的卡，若设计配套明确、全部旧件的合格状态和计数一致、拟保留件有原编号和质检时间，脚本自动按成品重算件数及合格数。已出库卡还会核对实际出库时间都在拟保留件上。归属不明的卡自动跳过，回执的 `repaired_cards` 为本次提交的卡数。重复执行会识别已有明细。
-
-```sql
-SET @merge_order=NULL, @merge_apply=1, @merge_apply_all=1;
-SOURCE update_deploy_sql/repair-production-merged-products.sql
-```
+待入库或已出库的卡，若设计配套明确、全部旧件的合格状态和计数一致、拟保留件有原编号和质检时间，脚本自动按成品重算件数及合格数。已出库卡还会核对实际出库时间都在拟保留件上。归属不明的卡自动跳过，回执的 `repaired_cards` 为本次提交的卡数。重复执行会识别已有明细。仅需预演时，在同一连接中先执行 `SET @merge_apply=0;`，此设置仅对随后一次执行有效。
 
 | 预演结果 | 执行人需核对的内容 |
 |---|---|

@@ -22,6 +22,17 @@ public interface ProductionProductModelMapper {
         """)
     List<ModelFile> listFilesForRecord(@Param("recordId") Long recordId);
 
+    @Select("""
+        <script>
+        SELECT production_product_id AS productId, file_name AS fileName
+        FROM production_product_model
+        WHERE production_product_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY production_product_id, sort_order, print_file_id
+        </script>
+        """)
+    List<ModelFile> listFilesForProducts(@Param("ids") List<Long> ids);
+
     /** 按设计文件顺序冻结一件成品的全部模型，旧生产件追溯列仅在历史迁移时填写。 */
     @Insert("""
         <script>

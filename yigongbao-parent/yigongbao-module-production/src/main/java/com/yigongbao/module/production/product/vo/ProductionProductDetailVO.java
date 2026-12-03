@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 生产产品明细 VO（分页列表，含流转卡和订单冗余信息）
@@ -23,6 +24,8 @@ public class ProductionProductDetailVO {
     private String productName;
     /** 打印文件名 */
     private String fileName;
+    /** 该件产品按设计顺序排列的打印文件名 */
+    private List<String> modelFileNames = List.of();
     /** 打印设备编码 */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     private String printDeviceCode;

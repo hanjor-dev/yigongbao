@@ -112,7 +112,7 @@ public class ProcessingApplicationCardMySqlTest {
         when(scope.getDataScopeType(1L)).thenReturn(DataScopeTypeEnum.ALL);
         var orderService = mock(OrderMainService.class);
         when(orderService.listByIds(anyCollection())).thenReturn(List.of(orders.selectById(id)));
-        var service = new ProductionProductServiceImpl(records, orderService, packages, mock(UserMapper.class),
+        var service = new ProductionProductServiceImpl(records, models, orderService, packages, mock(UserMapper.class),
                 scope, mock(FlowStatusColorResolver.class));
         ReflectionTestUtils.setField(service, "baseMapper", products);
         try (var login = mockStatic(StpUtil.class)) {

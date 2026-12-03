@@ -15,6 +15,8 @@ import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.module.production.product.dto.ProductionProductPageDTO;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper.ModelFile;
 import com.yigongbao.module.production.product.service.IProductionProductService;
 import com.yigongbao.module.production.product.vo.ProductionProductDetailVO;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
@@ -49,6 +51,7 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
         implements IProductionProductService {
 
     private final ProductionRecordMapper recordMapper;
+    private final ProductionProductModelMapper modelMapper;
     private final OrderMainService orderMainService;
     private final com.yigongbao.module.design.mapper.DesignPackageMapper designPackageMapper;
     private final UserMapper userMapper;
@@ -142,6 +145,9 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
                         .collect(Collectors.toMap(OrderMainEntity::getId, o -> o, (a, b) -> a));
 
         var packages = ProductionDisplay.packages(designPackageMapper, recordMap.values());
+        List<Long> productIds = result.getRecords().stream().map(ProductionProductEntity::getId).toList();
+        var filesByProduct = modelMapper.listFilesForProducts(productIds).stream()
+                .collect(Collectors.groupingBy(ModelFile::productId, Collectors.mapping(ModelFile::fileName, Collectors.toList())));
 
         // 组装 VO
         return result.convert(p -> {
@@ -163,6 +169,13 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
                 vo.setOrderCode(ProductionDisplay.code(order));
                 vo.setPublicOrderCode(vo.getOrderCode());
                 vo.setFileName(DesignDisplayFiles.fileName(order, p.getFileName()));
+                List<String> files = filesByProduct.get(p.getId());
+                if (files != null) {
+                    vo.setModelFileNames(files.stream().map(name -> DesignDisplayFiles.fileName(order, name))
+                            .filter(StrUtil::isNotBlank).toList());
+                } else if (StrUtil.isNotBlank(vo.getFileName())) {
+                    vo.setModelFileNames(List.of(vo.getFileName()));
+                }
                 vo.setProductName(DesignDisplayFiles.fileName(order, p.getProductName()));
                 vo.setProvideUdi(record.resolveProvideUdi(order));
                 vo.setOrderType(record.getOrderType());

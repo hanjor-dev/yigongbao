@@ -5,9 +5,11 @@ import com.yigongbao.module.design.entity.DesignPackageEntity;
 import com.yigongbao.module.design.helper.DesignDisplayFiles;
 import com.yigongbao.module.design.mapper.DesignPackageMapper;
 import com.yigongbao.module.production.product.vo.ProductionProductVO;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper.ModelFile;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -30,5 +32,23 @@ public final class ProductionDisplay {
         product.setFileName(DesignDisplayFiles.fileName(order, product.getFileName()));
         product.setProductName(DesignDisplayFiles.fileName(order, product.getProductName()));
         return product;
+    }
+
+    public static List<ProductionProductVO> projectProducts(List<ProductionProductVO> products,
+                                                            List<ModelFile> models, OrderMainEntity order) {
+        var namesByProduct = models.stream().collect(Collectors.groupingBy(ModelFile::productId,
+                Collectors.mapping(ModelFile::fileName, Collectors.toList())));
+        for (var product : products) {
+            projectNames(product, order);
+            var names = namesByProduct.get(product.getId());
+            if (names == null) {
+                String name = product.getFileName();
+                product.setModelFileNames(name == null || name.isBlank() ? List.of() : List.of(name));
+            } else {
+                product.setModelFileNames(names.stream().map(name -> DesignDisplayFiles.fileName(order, name))
+                        .filter(name -> name != null && !name.isBlank()).toList());
+            }
+        }
+        return products;
     }
 }

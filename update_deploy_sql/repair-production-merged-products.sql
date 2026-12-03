@@ -1,12 +1,13 @@
 -- MySQL 8.0.16+。在单一 mysql 客户端连接中执行整份文件，遇错退出，禁止 --force。
--- 默认只预演；SET @merge_order='订单流水号'; SOURCE 本文件。输入临时表在同连接的多次预演之间保留。
--- 备份并暂停生产/设计/库存写入后，按单执行：SET @merge_order='订单流水号', @merge_apply=1; SOURCE 本文件。
--- 全库自动修复：新连接中 SET @merge_order=NULL, @merge_apply=1, @merge_apply_all=1; SOURCE 本文件。
+-- 默认直接写入全库：备份并暂停生产/设计/库存写入，在目标业务库的新连接中运行整份文件即可。
+-- 回执 APPLIED 的 repaired_cards 为已提交卡数；NO_ELIGIBLE_CHANGES 表示本次没有可写入的变更。
+-- 仅修复指定订单时，先 SET @merge_order='订单流水号'; 再执行整份文件。
+-- 可选只读预演：先 SET @merge_apply=0; 再执行整份文件。此开关只对本次执行有效。
 -- 批量执行只处理 READY，跳过需历史清单的卡；输入过人工映射、计数或重量的连接仅支持按单修复。
 -- 合格的待入库/已出库件，如状态、原计数和保留件的质检/出库凭据吻合，直接按成品数归并。
 -- 所有阶段只保留一条有效生产产品；退休旧件只改 is_deleted，原始编号、UDI、质检和出入库历史仍可追溯。
 -- 成品重量：唯一旧件沿用原整件重量，完整分件称重才加总，部分缺重留 NULL；核实整件称重可明确指定。
--- 对所有人工输入，先按预演结果填入同一连接的临时表，再 SOURCE 一次检查，无需修改脚本：
+-- 人工处理暂缓卡：指定订单并用 @merge_apply=0 初始化临时表，再在同一连接填入核实结果并执行脚本。
 -- INSERT INTO merge_manual (old_id,keep_id) VALUES (101,101),(102,101);
 --   多份同款且各文件都有旧件时，列出该设计行的所有旧件，保留件映射到自身；避免按编号排名猜配套。
 -- INSERT INTO merge_verified_weights (keep_id,total_weight) VALUES (101,12.34);
@@ -22,7 +23,7 @@
 --   EXISTING_MODEL_MAP 默认不改动。旧版只写入部分明细时，用完整清单和计数重跑，
 --   已保存的映射必须与清单一致；已有编号/重量快照不得覆盖，只允许追加缺失的模型。
 -- 取消先前的人工输入可手工 DELETE 对应临时表行；断开连接自动清空。客户端报错须 ROLLBACK 并断开重开。
-SET @merge_apply=COALESCE(@merge_apply,0), @merge_order=NULLIF(TRIM(@merge_order),'');
+SET @merge_apply=COALESCE(@merge_apply,1), @merge_order=NULLIF(TRIM(@merge_order),'');
 
 CREATE TEMPORARY TABLE IF NOT EXISTS merge_manual (old_id BIGINT PRIMARY KEY,keep_id BIGINT NOT NULL);
 CREATE TEMPORARY TABLE IF NOT EXISTS merge_verified_weights (
@@ -35,7 +36,7 @@ CREATE TEMPORARY TABLE IF NOT EXISTS merge_verified_models (
     file_name VARCHAR(256) NOT NULL,sort_order INT NOT NULL CHECK(sort_order>=0),old_id BIGINT NULL,
     PRIMARY KEY(card_id,keep_id,file_id), UNIQUE KEY (old_id), UNIQUE KEY(card_id,keep_id,sort_order));
 
-SET @merge_bulk=COALESCE(@merge_apply_all,0)=1 AND @merge_order IS NULL;
+SET @merge_bulk=COALESCE(@merge_apply_all,1)=1 AND @merge_order IS NULL;
 SET @has_manual_inputs=EXISTS(SELECT 1 FROM merge_manual) OR EXISTS(SELECT 1 FROM merge_verified_models)
                     OR EXISTS(SELECT 1 FROM merge_review_cards) OR EXISTS(SELECT 1 FROM merge_verified_weights);
 SET @merge_lock=CONCAT('merge-models:',SHA1(DATABASE()));
@@ -307,50 +308,47 @@ INSERT INTO production_product_model
     (production_product_id,design_product_id,print_file_id,file_name,sort_order,legacy_product_id,legacy_product_no,legacy_weight)
 SELECT keep_id,design_id,file_id,file_name,sort_order,old_id,product_no,weight FROM merge_work
 WHERE @merge_write=1 AND pre_mapped=0;
-SET @mapped_rows=ROW_COUNT();
 
 UPDATE production_product p JOIN merge_results s ON s.keep_id=p.id
 JOIN merge_cards c ON c.card_id=s.card_id AND c.decision='READY'
 SET p.weight=s.total_weight WHERE @merge_write=1 AND p.is_deleted=0 AND NOT(p.weight <=> s.total_weight);
 UPDATE production_product p JOIN merge_work w ON w.old_id=p.id
 SET p.is_deleted=1 WHERE @merge_write=1 AND w.old_id<>w.keep_id AND p.is_deleted=0;
-SET @retired_rows=ROW_COUNT();
 UPDATE production_record r JOIN merge_cards c ON c.card_id=r.id
 SET r.total_product_count=c.finished_count,r.qualified_count=c.new_passed,r.unqualified_count=c.new_failed,
     r.content_update_time=CURRENT_TIMESTAMP,r.flow_card_file_url=NULL,r.flow_card_generate_time=NULL
 WHERE @merge_write=1 AND c.decision='READY';
-SET @reconciled_cards=ROW_COUNT();
 UPDATE production_product p JOIN merge_weight_changes w ON w.keep_id=p.id
 SET p.weight=w.total_weight WHERE @merge_write=1 AND p.is_deleted=0;
-SET @reweighed=ROW_COUNT();
 UPDATE production_record r JOIN merge_weight_changes w ON w.card_id=r.id
 SET r.content_update_time=CURRENT_TIMESTAMP,r.flow_card_file_url=NULL,r.flow_card_generate_time=NULL
 WHERE @merge_write=1;
 
-SELECT COALESCE(SUM(NOT pre_mapped),0),COALESCE(SUM(old_id<>keep_id AND was_deleted=0),0)
-INTO @expected_models,@expected_retired FROM merge_work;
-SELECT COUNT(*) INTO @bad_members FROM merge_work w
+-- 按执行前快照及写后实际状态计数，避免客户端在两条语句之间查询元数据而改变 ROW_COUNT()。
+SELECT COUNT(IF(w.pre_mapped=0 AND m.production_product_id IS NOT NULL,1,NULL)),
+       COUNT(IF(w.old_id<>w.keep_id AND w.was_deleted=0 AND p.is_deleted=1,1,NULL)),
+       COUNT(IF(m.production_product_id IS NULL OR m.design_product_id<>w.design_id OR m.sort_order<>w.sort_order
+          OR NOT(m.file_name <=> BINARY w.file_name) OR NOT(m.legacy_product_id <=> w.old_id)
+          OR NOT(m.legacy_product_no <=> BINARY w.product_no) OR NOT(m.legacy_weight <=> w.weight)
+          OR (w.old_id IS NOT NULL AND NOT(p.is_deleted <=> (w.old_id<>w.keep_id))),1,NULL))
+INTO @mapped_rows,@retired_rows,@bad_members FROM merge_work w
 LEFT JOIN production_product_model m ON m.production_product_id=w.keep_id AND m.print_file_id=w.file_id
-LEFT JOIN production_product p ON p.id=w.old_id
-WHERE m.production_product_id IS NULL OR m.design_product_id<>w.design_id OR m.sort_order<>w.sort_order
-   OR NOT(m.file_name <=> BINARY w.file_name) OR NOT(m.legacy_product_id <=> w.old_id)
-   OR NOT(m.legacy_product_no <=> BINARY w.product_no) OR NOT(m.legacy_weight <=> w.weight)
-   OR (w.old_id IS NOT NULL AND NOT(p.is_deleted <=> (w.old_id<>w.keep_id)));
+LEFT JOIN production_product p ON p.id=w.old_id;
 SELECT COUNT(*) INTO @bad_weights FROM merge_results s JOIN merge_cards c ON c.card_id=s.card_id
 LEFT JOIN production_product p ON p.id=s.keep_id
 WHERE c.decision='READY' AND (p.id IS NULL OR p.is_deleted<>0 OR NOT(p.weight <=> s.total_weight)
     OR NOT(p.product_no <=> BINARY s.keep_number) OR NOT(p.status <=> BINARY s.keep_status));
-SELECT COUNT(*) INTO @bad_cards FROM merge_cards c JOIN production_record r ON r.id=c.card_id
-WHERE c.decision='READY' AND (r.total_product_count<>c.finished_count OR r.qualified_count<>c.new_passed
+SELECT COUNT(*) INTO @bad_cards FROM merge_cards c LEFT JOIN production_record r ON r.id=c.card_id
+WHERE c.decision='READY' AND (r.id IS NULL OR r.flow_card_file_url IS NOT NULL OR r.flow_card_generate_time IS NOT NULL
+    OR r.total_product_count<>c.finished_count OR r.qualified_count<>c.new_passed
     OR r.unqualified_count<>c.new_failed OR (SELECT COUNT(*) FROM production_product p
       WHERE p.production_record_id=r.id AND p.is_deleted=0)<>c.finished_count);
 
 SELECT COUNT(*),COUNT(IF(p.id IS NULL OR p.is_deleted<>0 OR NOT(p.weight <=> w.total_weight),1,NULL))
-INTO @expected_reweighed,@bad_reweighed FROM merge_weight_changes w LEFT JOIN production_product p ON p.id=w.keep_id;
+INTO @reweighed,@bad_reweighed FROM merge_weight_changes w LEFT JOIN production_product p ON p.id=w.keep_id;
 SELECT COUNT(IF(decision='READY',1,NULL)),COUNT(IF(decision NOT IN ('READY','EXISTING_MODEL_MAP','NO_MERGED_PRODUCT'),1,NULL))
 INTO @ready_cards,@awaiting_review FROM merge_cards;
-SET @finish=IF(@merge_write=1 AND @reweighed=@expected_reweighed AND @bad_reweighed=0
-               AND @mapped_rows=@expected_models AND @retired_rows=@expected_retired
+SET @finish=IF(@merge_write=1 AND @bad_reweighed=0
                AND @bad_cards=0 AND @bad_members=0 AND @bad_weights=0,'COMMIT','ROLLBACK');
 PREPARE finish_merge FROM @finish;
 EXECUTE finish_merge;
@@ -358,7 +356,7 @@ DEALLOCATE PREPARE finish_merge;
 SELECT CASE WHEN @merge_apply=0 THEN 'PREVIEW' WHEN @merge_bulk AND @has_manual_inputs THEN 'NO_WRITE_BULK_HAS_MANUAL_INPUTS'
             WHEN COALESCE(@merge_write,0)<>1 THEN 'NO_WRITE_CHECK_ORDER_AND_LOCK'
             WHEN @finish='ROLLBACK' THEN 'ROLLED_BACK_VERIFY_COUNTS'
-            WHEN @mapped_rows=0 AND @reweighed=0 AND @retired_rows=0 AND @reconciled_cards=0 THEN 'NO_ELIGIBLE_CHANGES'
+            WHEN @ready_cards=0 AND @reweighed=0 THEN 'NO_ELIGIBLE_CHANGES'
             ELSE 'APPLIED' END AS result,
        IF(@finish='COMMIT',@mapped_rows,0) AS saved_models,IF(@finish='COMMIT',@retired_rows,0) AS retired_product_rows,
        IF(@finish='COMMIT',@reweighed,0) AS confirmed_weights,
@@ -369,4 +367,4 @@ DROP TEMPORARY TABLE merge_work,merge_weight_changes,merge_cards,merge_map_check
     merge_results,merge_sets,merge_manifest_checks,merge_design_checks,merge_members,merge_plan,merge_auto,merge_anchors,merge_existing,
     merge_pieces,merge_targets,merge_design,merge_scope;
 DROP TEMPORARY TABLE IF EXISTS production_product_model;
-SET @merge_apply=0, @merge_apply_all=0;
+SET @merge_apply=NULL, @merge_apply_all=NULL;

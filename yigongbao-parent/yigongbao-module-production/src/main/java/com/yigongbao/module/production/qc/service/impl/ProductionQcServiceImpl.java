@@ -24,6 +24,7 @@ import com.yigongbao.module.production.enums.ProductStatusEnum;
 import com.yigongbao.module.production.enums.QcResultEnum;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
 import com.yigongbao.module.production.product.vo.ProductionProductVO;
 import com.yigongbao.module.production.qc.dto.BatchUpdateUdiDTO;
 import com.yigongbao.module.production.qc.dto.ProductionQcPageDTO;
@@ -65,6 +66,7 @@ import java.util.stream.Collectors;
 public class ProductionQcServiceImpl implements IProductionQcService {
 
     private final ProductionProductMapper productMapper;
+    private final ProductionProductModelMapper productModelMapper;
     private final ProductionRecordMapper recordMapper;
     private final CodeGeneratorService codeGeneratorService;
     private final IProductionRecordService recordService;
@@ -228,12 +230,12 @@ public class ProductionQcServiceImpl implements IProductionQcService {
     public List<ProductionProductVO> listProductsByRecordId(Long recordId) {
         var card = recordMapper.selectById(recordId);
         var order = card == null ? null : orderMainMapper.selectById(card.getOrderId());
-        return productMapper.selectList(new LambdaQueryWrapper<ProductionProductEntity>()
+        var products = productMapper.selectList(new LambdaQueryWrapper<ProductionProductEntity>()
                         .eq(ProductionProductEntity::getProductionRecordId, recordId)
                         .orderByAsc(ProductionProductEntity::getId))
                 .stream()
-                .map(p -> ProductionDisplay.projectNames(BeanUtil.copyProperties(p, ProductionProductVO.class), order))
-                .collect(Collectors.toList());
+                .map(p -> BeanUtil.copyProperties(p, ProductionProductVO.class)).toList();
+        return ProductionDisplay.projectProducts(products, productModelMapper.listFilesForRecord(recordId), order);
     }
 
     /** 分页查询质检流转卡列表；未指定状态时默认查询质检中的流转卡 */

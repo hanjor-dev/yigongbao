@@ -22,6 +22,7 @@ import com.yigongbao.flow.service.FlowStatusColorResolver;
 import com.yigongbao.module.production.enums.ProductStatusEnum;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
 import com.yigongbao.module.production.product.vo.ProductionProductVO;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
@@ -66,6 +67,7 @@ public class WarehouseServiceImpl implements IWarehouseService {
 
     private final com.yigongbao.module.design.mapper.DesignPackageMapper designPackageMapper;
     private final ProductionProductMapper productMapper;
+    private final ProductionProductModelMapper productModelMapper;
     private final ProductionRecordMapper recordMapper;
     private final IProductionRecordService recordService;
     private final UserService userService;
@@ -228,9 +230,9 @@ public class WarehouseServiceImpl implements IWarehouseService {
         vo.setCancelledCount((int) products.stream()
             .filter(p -> ProductStatusEnum.CANCELLED.getCode().equals(p.getStatus())).count());
 
-        vo.setProducts(products.stream()
-            .map(p -> ProductionDisplay.projectNames(BeanUtil.copyProperties(p, ProductionProductVO.class), order))
-            .collect(Collectors.toList()));
+        vo.setProducts(ProductionDisplay.projectProducts(products.stream()
+                .map(p -> BeanUtil.copyProperties(p, ProductionProductVO.class)).toList(),
+                productModelMapper.listFilesForRecord(recordId), order));
 
         return vo;
     }

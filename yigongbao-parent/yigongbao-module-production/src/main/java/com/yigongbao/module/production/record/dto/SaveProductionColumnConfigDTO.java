@@ -21,7 +21,7 @@ public class SaveProductionColumnConfigDTO extends OrderDisplayColumns.Extensibl
     private List<ColumnItemDTO> columns;
 
     public void setColumns(List<ColumnItemDTO> columns) {
-        this.columns = OrderDisplayColumns.merge(columns, "orderCode", "订单流水号");
+        this.columns = OrderDisplayColumns.merge(columns, "orderCode", "订单编号");
     }
 
     @Data
