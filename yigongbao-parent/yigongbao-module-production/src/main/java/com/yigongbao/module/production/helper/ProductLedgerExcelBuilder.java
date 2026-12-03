@@ -172,7 +172,8 @@ public class ProductLedgerExcelBuilder {
         setStringCell(row, 1, data.get("order_code"), dataStyle);
         setStringCell(row, 2, formatPrintDate(data.get("print_start_time")), dataStyle);
         setStringCell(row, 3, data.get("product_no"), dataStyle);
-        setStringCell(row, 5, data.get("product_name"), dataStyle);
+        setStringCell(row, 5, com.yigongbao.common.util.OrderDisplayCodes.fileName((String) data.get("product_name"),
+                (String) data.get("real_order_code"), (String) data.get("order_code")), dataStyle);
         setStringCell(row, 6, data.get("spec_name"), dataStyle);
         setStringCell(row, 7,
                 combineMaterial(data.get("color_name"), data.get("material_name")), dataStyle);
@@ -208,7 +209,9 @@ public class ProductLedgerExcelBuilder {
     private void setModelFileName(Row row, Map<String, Object> data, CellStyle style) {
         Object modelFileName = data.get("model_file_name");
         Object fileName = modelFileName != null ? modelFileName : data.get("file_name");
-        setStringCell(row, FILE_NAME_COLUMN_INDEX, formatFileName(fileName), style);
+        String displayName = com.yigongbao.common.util.OrderDisplayCodes.fileName((String) fileName,
+                (String) data.get("real_order_code"), (String) data.get("order_code"));
+        setStringCell(row, FILE_NAME_COLUMN_INDEX, formatFileName(displayName), style);
     }
 
     private CellStyle createWarningStyle(Workbook workbook) {

@@ -189,7 +189,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
                 DesignProductVO.ProductFileVO fvo = new DesignProductVO.ProductFileVO();
                 fvo.setId(f.getId());
                 fvo.setPackageFileId(f.getPackageFileId());
-                fvo.setPackageFileName(f.getPackageFileName());
+                fvo.setPackageFileName(com.yigongbao.module.design.helper.DesignDisplayFiles.fileName(context.order(), f.getPackageFileName()));
                 return fvo;
             }).toList());
             return vo;
@@ -419,7 +419,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
                 .set(DesignPackageEntity::getRemark, null));
     }
 
-    private record PrintInfoContext(DesignPackageEntity pkg, String batchStatus, boolean editable, boolean physical) {}
+    private record PrintInfoContext(OrderMainEntity order, DesignPackageEntity pkg, String batchStatus, boolean editable, boolean physical) {}
 
     private PrintInfoContext checkPrintInfoAccess(Long orderId, Long packageId, Long batchId, boolean mutation) {
         if (mutation) orderMainMapper.selectByIdForUpdate(orderId);
@@ -457,7 +457,7 @@ public class DesignPrintInfoServiceImpl implements DesignPrintInfoService {
         }
         if (!mutation && qualifications.isPrintCancellationHistory(order, pkg)) editable = false;
         if (mutation && !editable) throw new BusinessException(ErrorCodeEnum.DESIGN_ORDER_STATUS_NOT_ALLOWED);
-        return new PrintInfoContext(pkg, batchStatus, editable && !processing,
+        return new PrintInfoContext(order, pkg, batchStatus, editable && !processing,
                 com.yigongbao.common.constant.PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery()));
     }
 

@@ -27,6 +27,40 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntity> {
+    String PACKAGE_SUFFIX = "REGEXP_REPLACE(dp.package_code, '^.*-', '')";
+    String DISPLAY_PACKAGE = "CASE WHEN NULLIF(TRIM(om.public_order_code), '') IS NULL THEN NULL "
+            + "WHEN " + PACKAGE_SUFFIX + " REGEXP '^[0-9]{1,9}$' "
+            + "AND dp.package_code IN (CONCAT(om.order_code, '-', " + PACKAGE_SUFFIX + "), "
+            + "CONCAT(om.public_order_code, '-', " + PACKAGE_SUFFIX + ")) "
+            + "THEN CONCAT(om.public_order_code, '-', " + PACKAGE_SUFFIX + ") "
+            + "WHEN dp.package_seq BETWEEN 0 AND 999999999 THEN CONCAT(om.public_order_code, '-', dp.package_seq) END";
+    // Match the literal token and the same numeric/alphanumeric boundaries as OrderDisplayCodes.fileName.
+    String ADJACENT = "CASE WHEN om.order_code REGEXP '^[0-9]+$' THEN '[0-9]' ELSE '[A-Za-z0-9]' END";
+    String BACKSLASH = "CHAR(92 USING utf8mb4)";
+    String QUOTED_ORDER_CODE = "CONCAT(" + BACKSLASH + ", 'Q', REPLACE(om.order_code, CONCAT(" + BACKSLASH
+            + ", 'E'), CONCAT(" + BACKSLASH + ", 'E', " + BACKSLASH + ", " + BACKSLASH + ", 'E', " + BACKSLASH
+            + ", 'Q')), " + BACKSLASH + ", 'E')";
+    String PRODUCT_PATTERN = "CONCAT('(?-i)(?<!', " + ADJACENT + ", ')', " + QUOTED_ORDER_CODE
+            + ", '(?!', " + ADJACENT + ", ')')";
+    String PUBLIC_REPLACEMENT = "REPLACE(REPLACE(COALESCE(om.public_order_code,''), " + BACKSLASH
+            + ", CONCAT(" + BACKSLASH + ", " + BACKSLASH + ")), '$', CONCAT(" + BACKSLASH + ", '$'))";
+    String DISPLAY_PRODUCT_NAME = "CASE WHEN NULLIF(TRIM(om.order_code),'') IS NULL "
+            + "OR NULLIF(TRIM(om.public_order_code),'') IS NULL THEN NULL "
+            + "ELSE REGEXP_REPLACE(p.product_name, " + PRODUCT_PATTERN + " COLLATE utf8mb4_unicode_ci, "
+            + PUBLIC_REPLACEMENT + " COLLATE utf8mb4_unicode_ci) END";
+    String WAREHOUSE_NAME = "<![CDATA[" + DISPLAY_PRODUCT_NAME + "]]>";
+    String JOIN_PACKAGE = " LEFT JOIN design_package dp ON dp.id=r.design_package_id "
+            + "AND dp.order_id=r.order_id AND dp.is_deleted=0 ";
+    String MATCH_PRODUCT_DETAIL = "EXISTS (SELECT 1 FROM production_record r LEFT JOIN order_main om ON om.id=r.order_id "
+            + "AND om.is_deleted=0 " + JOIN_PACKAGE + "WHERE r.id=production_product.production_record_id AND r.is_deleted=0 "
+            + "AND (r.record_no LIKE {0} OR r.patient_name LIKE {0} OR om.public_order_code LIKE {0} OR " + DISPLAY_PACKAGE
+            + " LIKE {0} OR (om.id IS NOT NULL AND " + DISPLAY_PRODUCT_NAME.replace("p.product_name", "production_product.product_name")
+            + " LIKE {0})))";
+    String MATCH_PUBLIC_CODES = "EXISTS (SELECT 1 FROM order_main om LEFT JOIN design_package dp "
+            + "ON dp.order_id=om.id AND dp.is_deleted=0 "
+            + "WHERE om.id=production_record.order_id AND om.is_deleted=0 AND (om.public_order_code LIKE {0} "
+            + "OR (dp.id=production_record.design_package_id AND " + DISPLAY_PACKAGE + " LIKE {0})))";
+
     String DETAIL_CARD = "SELECT r.*, CAST(CURRENT_TIMESTAMP(6) AS DATETIME(6)) AS detail_read_time "
             + "FROM production_record r WHERE r.is_deleted=0 AND ";
 
@@ -96,10 +130,14 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
           </if>
           AND ${ew.sqlSegment}
           <if test="query.keyword != null and query.keyword != ''">
-            AND (r.order_code LIKE CONCAT('%', #{query.keyword}, '%')
-              OR r.design_package_code LIKE CONCAT('%', #{query.keyword}, '%')
+            AND (EXISTS (SELECT 1 FROM order_main om
+                   LEFT JOIN design_package dp ON dp.order_id=om.id AND dp.is_deleted=0
+                   WHERE om.id=r.order_id AND om.is_deleted=0 AND (om.public_order_code LIKE CONCAT('%', #{query.keyword}, '%')
+                   OR (dp.id=r.design_package_id AND """ + " " + DISPLAY_PACKAGE + " " + """
+                    LIKE CONCAT('%', #{query.keyword}, '%'))))
               OR r.patient_name LIKE CONCAT('%', #{query.keyword}, '%'))
           </if>
+          <if test="query.recordNo != null and query.recordNo != ''">AND r.record_no LIKE CONCAT('%', #{query.recordNo}, '%')</if>
           <if test="query.orderCreateTimeStart != null">
             AND EXISTS (SELECT 1 FROM order_main om1 WHERE om1.id = r.order_id AND om1.is_deleted = 0
                         AND om1.create_time &gt;= #{query.orderCreateTimeStart})
@@ -125,9 +163,9 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
         WHERE p.is_deleted = 0
           <if test="query.keyword != null and query.keyword != ''">
             AND (r.record_no LIKE CONCAT('%', #{query.keyword}, '%')
-              OR r.order_code LIKE CONCAT('%', #{query.keyword}, '%')
               OR om.public_order_code LIKE CONCAT('%', #{query.keyword}, '%')
-              OR p.product_name LIKE CONCAT('%', #{query.keyword}, '%')
+              OR """ + " " + WAREHOUSE_NAME + " " + """
+                 LIKE CONCAT('%', #{query.keyword}, '%')
               OR p.product_no LIKE CONCAT('%', #{query.keyword}, '%'))
           </if>
           <if test="query.warehouseInTimeStart != null">AND p.warehouse_in_time &gt;= #{query.warehouseInTimeStart}</if>
@@ -143,12 +181,12 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
     ProductionRecordEntity selectByIdForUpdate(@Param("id") Long id);
 
     @Select("<script>" +
-            "SELECT r.id AS recordId, r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
+            "SELECT r.id AS recordId, r.record_no AS recordNo, om.public_order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
             CARD_PROVIDE_UDI + ", " +
             "r.hospital_name AS hospitalName, r.hospital_dept_name AS hospitalDeptName, " +
             "r.doctor_name AS doctorName, r.patient_name AS patientName, " +
             "r.is_urgent AS isUrgent, r.is_postal AS isPostal, r.expected_delivery_date AS expectedDeliveryDate, " +
-            "r.processing_center_name AS processingCenterName, r.design_package_code AS designPackageCode, " +
+            "r.processing_center_name AS processingCenterName, " + DISPLAY_PACKAGE + " AS designPackageCode, " +
             "r.production_batch_no AS productionBatchNo, r.material_batch_no AS materialBatchNo, r.status, " +
             "COUNT(p.id) AS totalCount, " +
             "SUM(CASE WHEN p.status = 'pending_warehouse_in' THEN 1 ELSE 0 END) AS pendingWarehouseInCount, " +
@@ -158,12 +196,12 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
             "FROM production_record r " +
             "INNER JOIN production_product p ON r.id = p.production_record_id AND p.is_deleted = 0 " +
             "LEFT JOIN order_main om ON r.order_id = om.id AND om.is_deleted = 0 " +
+            JOIN_PACKAGE +
             "WHERE r.is_deleted = 0 " +
             "<if test='dto.keyword != null and dto.keyword != \"\"'>" +
             "AND (r.record_no LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR r.order_code LIKE CONCAT('%', #{dto.keyword}, '%') " +
             "OR om.public_order_code LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR p.product_name LIKE CONCAT('%', #{dto.keyword}, '%') " +
+            "OR " + WAREHOUSE_NAME + " LIKE CONCAT('%', #{dto.keyword}, '%') " +
             "OR p.product_no LIKE CONCAT('%', #{dto.keyword}, '%')) " +
             "</if>" +
             "<if test='dto.status != null'>AND r.status = #{dto.status}</if>" +
@@ -173,15 +211,15 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
             "<if test='dto.warehouseOutTimeEnd != null'>AND p.warehouse_out_time &lt; #{dto.warehouseOutTimeEnd}</if>" +
             "GROUP BY r.id, r.record_no, r.order_code, r.order_type, om.public_order_code, om.provide_udi, r.hospital_name, r.hospital_dept_name, " +
             "r.doctor_name, r.patient_name, r.is_urgent, r.is_postal, r.expected_delivery_date, " +
-            "r.processing_center_name, r.design_package_code, r.production_batch_no, r.material_batch_no, r.status " +
+            "r.processing_center_name, dp.package_code, dp.package_seq, om.order_code, r.production_batch_no, r.material_batch_no, r.status " +
             "ORDER BY r.create_time DESC" +
             "</script>")
     IPage<WarehouseRecordVO> listWarehouse(Page<WarehouseRecordVO> page, @Param("dto") ListWarehouseDTO dto);
 
     @Select("<script>" +
-            "SELECT p.id AS productId, p.product_no AS productNo, p.product_name AS productName, " +
+            "SELECT p.id AS productId, p.product_no AS productNo, " + WAREHOUSE_NAME + " AS productName, " +
             "p.spec_name AS specName, p.material_name AS materialName, p.color_name AS colorName, p.status, " +
-            "r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
+            "r.record_no AS recordNo, om.public_order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
             CARD_PROVIDE_UDI + ", r.hospital_name AS hospitalName, r.patient_name AS patientName, " +
             "p.warehouse_in_time AS warehouseInTime, p.warehouse_in_remark AS warehouseInRemark, " +
             "p.warehouse_out_time AS warehouseOutTime, p.warehouse_out_remark AS warehouseOutRemark " +
@@ -191,9 +229,8 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
             "WHERE p.is_deleted = 0 " +
             "<if test='dto.keyword != null and dto.keyword != \"\"'>" +
             "AND (p.product_no LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR p.product_name LIKE CONCAT('%', #{dto.keyword}, '%') " +
+            "OR " + WAREHOUSE_NAME + " LIKE CONCAT('%', #{dto.keyword}, '%') " +
             "OR r.record_no LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR r.order_code LIKE CONCAT('%', #{dto.keyword}, '%') " +
             "OR om.public_order_code LIKE CONCAT('%', #{dto.keyword}, '%')) " +
             "</if>" +
             "<if test='dto.status != null and dto.status != \"\"'>AND p.status = #{dto.status}</if>" +

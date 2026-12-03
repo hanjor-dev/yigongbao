@@ -4,6 +4,7 @@ import java.util.Objects;
 import com.yigongbao.module.design.helper.PackageProductionQualifications;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import cn.hutool.core.collection.CollUtil;
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.constant.CodeRuleConstants;
@@ -134,11 +135,12 @@ public class DesignFileServiceImpl implements DesignFileService {
         // 4. 校验文件名格式并提取数据包编号
         // 规则：文件名（去扩展名）必须为 {订单编号}-{数字}，如 202607030001-1
         String baseName = fileName.substring(0, fileName.lastIndexOf('.'));
-        String expectedPrefix = order.getOrderCode() + "-";
+        if (StrUtil.isBlank(order.getPublicOrderCode())) throw new BusinessException("无法取得该订单的展示编号");
+        String expectedPrefix = order.getPublicOrderCode() + "-";
         String seqPart = baseName.startsWith(expectedPrefix)
                 ? baseName.substring(expectedPrefix.length()) : "";
         if (seqPart.isEmpty() || !seqPart.matches("\\d{1,9}")) {
-            log.warn("数据包文件名格式不符合规则: fileName={}, orderCode={}", fileName, order.getOrderCode());
+            log.warn("数据包文件名格式不符合规则: fileName={}, orderCode={}", fileName, order.getPublicOrderCode());
             throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NAME_INVALID);
         }
         String packageCode = baseName;
@@ -146,7 +148,8 @@ public class DesignFileServiceImpl implements DesignFileService {
 
         // 5. 校验数据包编号唯一性
         boolean codeExists = packageService.lambdaQuery()
-                .eq(DesignPackageEntity::getPackageCode, packageCode)
+                .eq(DesignPackageEntity::getOrderId, orderId)
+                .eq(DesignPackageEntity::getPackageSeq, packageSeq)
                 .exists();
         if (codeExists) {
             log.warn("数据包编号已存在: packageCode={}", packageCode);
@@ -193,7 +196,8 @@ public class DesignFileServiceImpl implements DesignFileService {
             // 9. 上传压缩包文件（第二次读取临时文件，流式上传）
             FileVO fileVO;
             try (java.io.FileInputStream fis = new java.io.FileInputStream(tempFile)) {
-                fileVO = fileService.uploadStream(fis, tempFile.length(), fileName,
+                fileVO = fileService.uploadTransactionalFile(new com.yigongbao.module.basic.file.util.InputStreamMultipartFile(
+                                fis, tempFile.length(), fileName),
                         FileBizTypeEnum.PRINT_PACKAGE.getDictCode());
             } catch (IOException e) {
                 log.error("读取临时文件失败", e);
@@ -213,14 +217,18 @@ public class DesignFileServiceImpl implements DesignFileService {
             packageEntity.setFileSize(fileVO.getFileSize());
             packageEntity.setFileCount(archiveFiles.size());
             packageEntity.setUploadTime(LocalDateTime.now());
-            packageService.save(packageEntity);
+            try {
+                packageService.save(packageEntity);
+            } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+                throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_CODE_EXISTS);
+            }
 
             // 11. 逐文件上传内部文件到 OSS，并保存包内文件记录
             List<DesignPackageFileEntity> fileEntities = new ArrayList<>();
             int sortOrder = 1;
             for (ArchiveFileInfo archiveFile : archiveFiles) {
                 // 将包内文件独立上传到 OSS，获取独立访问 URL
-                FileVO innerFileVO = fileService.uploadBytes(
+                FileVO innerFileVO = fileService.uploadTransactionalBytes(
                         archiveFile.getFileContent(),
                         archiveFile.getFileName(),
                         FileBizTypeEnum.PACKAGE_FILE.getDictCode());
@@ -456,7 +464,7 @@ public class DesignFileServiceImpl implements DesignFileService {
         Set<Long> filledFileIds = new HashSet<>(productFileService.getFilledPackageFileIds(medicalIds));
         summaries.values().forEach(summary -> filledFileIds.addAll(summary.filledFiles()));
 
-        var downloadUrls = packageDownloadUrls(packages, allFiles);
+        var downloadUrls = packageDownloadUrls(order, packages, allFiles);
         // 5. 构建返回结果
         List<DesignPackageVO> result = packages.stream()
                 .map(pkg -> {
@@ -543,19 +551,20 @@ public class DesignFileServiceImpl implements DesignFileService {
                         .eq(DesignPackageFileEntity::getPackageId, packageId)
                         .orderByAsc(DesignPackageFileEntity::getSortOrder));
 
-        // 3. 构建 VO
+        var order = orderMainService.getById(orderId);
         return files.stream()
                 .map(f -> {
                     DesignPackageFileVO vo = new DesignPackageFileVO();
                     vo.setId(f.getId());
                     vo.setPackageId(f.getPackageId());
-                    vo.setFileName(f.getFileName());
+                    vo.setFileName(DesignDisplayFiles.fileName(order, f.getFileName()));
                     vo.setFileExt(f.getFileExt());
-                    vo.setFilePath(f.getFilePath());
+                    vo.setFilePath(DesignDisplayFiles.fileName(order, f.getFilePath()));
                     vo.setFileSize(f.getFileSize());
                     vo.setSortOrder(f.getSortOrder());
-                    vo.setFileUrl(f.getFileUrl());
-                    vo.setDownloadUrl(fileService.generateDownloadUrl(f.getFileUrl(), f.getFileName()));
+                    vo.setFileUrl(DesignDisplayFiles.url(fileService, order, f.getFileUrl(), f.getFileId(), vo.getFileName()));
+                    vo.setDownloadUrl(DesignDisplayFiles.downloadUrl(fileService, order, f.getFileUrl(),
+                    fileService.generateDownloadUrl(f.getFileUrl(), vo.getFileName()), f.getFileId(), vo.getFileName()));
                     return vo;
                 })
                 .collect(Collectors.toList());
@@ -575,7 +584,8 @@ public class DesignFileServiceImpl implements DesignFileService {
         // 1. 校验工单状态和操作权限
         // 经典案例保护：经典案例订单不允许关联新的STL模型文件
         orderMainService.checkNotClassicCase(orderId, "关联STL模型");
-        checkIsAssignedDesigner(checkDesignAttachmentMutation(orderId));
+        var order = checkDesignAttachmentMutation(orderId);
+        checkIsAssignedDesigner(order);
 
         // 2. 批量校验文件是否存在（类型和大小已在上传时由 FileService/Provider 校验）
         List<FileVO> fileVOs = fileService.listByIds(fileIds);
@@ -641,7 +651,7 @@ public class DesignFileServiceImpl implements DesignFileService {
             }
 
             List<DesignModelVO> results = modelEntities.stream()
-                    .map(entity -> buildModelVO(entity, fileMap.get(entity.getFileId())))
+                    .map(entity -> buildModelVO(entity, DesignDisplayFiles.project(fileService, order, fileMap.get(entity.getFileId()))))
                     .collect(Collectors.toList());
 
             log.info("批量关联可视化模型: orderId={}, count={}", orderId, results.size());
@@ -656,7 +666,8 @@ public class DesignFileServiceImpl implements DesignFileService {
     @Transactional(rollbackFor = Exception.class)
     public void updateVisualModelRemark(Long orderId, String remark) {
         orderMainService.checkNotClassicCase(orderId, "修改可视化模型备注");
-        checkIsAssignedDesigner(checkDesignAttachmentMutation(orderId));
+        var order = checkDesignAttachmentMutation(orderId);
+        checkIsAssignedDesigner(order);
         saveVisualModelRemark(orderId, remark);
     }
 
@@ -673,7 +684,8 @@ public class DesignFileServiceImpl implements DesignFileService {
         // 1. 校验工单状态和操作权限
         // 经典案例保护：经典案例订单不允许删除STL模型文件
         orderMainService.checkNotClassicCase(orderId, "删除STL模型");
-        checkIsAssignedDesigner(checkDesignAttachmentMutation(orderId));
+        var order = checkDesignAttachmentMutation(orderId);
+        checkIsAssignedDesigner(order);
 
         // 2. 查询模型
         DesignModelEntity modelEntity = modelService.getById(modelId);
@@ -706,13 +718,14 @@ public class DesignFileServiceImpl implements DesignFileService {
         List<String> fileIds = models.stream()
                 .map(DesignModelEntity::getFileId)
                 .collect(Collectors.toList());
+        var order = orderMainService.getById(orderId);
         List<FileVO> fileVOs = fileService.listByIds(fileIds);
         Map<String, FileVO> fileMap = fileVOs.stream()
                 .collect(Collectors.toMap(FileVO::getId, f -> f, (a, b) -> a));
 
         // 3. 构建 VO
         return models.stream()
-                .map(entity -> buildModelVO(entity, fileMap.get(entity.getFileId())))
+                .map(entity -> buildModelVO(entity, DesignDisplayFiles.project(fileService, order, fileMap.get(entity.getFileId()))))
                 .collect(Collectors.toList());
     }
 
@@ -727,7 +740,8 @@ public class DesignFileServiceImpl implements DesignFileService {
         // 1. 校验工单状态和操作权限
         // 经典案例保护：经典案例订单不允许关联新的设计报告文件
         orderMainService.checkNotClassicCase(orderId, "关联设计报告");
-        checkIsAssignedDesigner(checkDesignAttachmentMutation(orderId));
+        var order = checkDesignAttachmentMutation(orderId);
+        checkIsAssignedDesigner(order);
 
         // 2. 批量校验文件是否存在、类型和现有关联
         List<String> requestedFileIds = fileIds.stream().distinct().toList();
@@ -759,8 +773,8 @@ public class DesignFileServiceImpl implements DesignFileService {
         try {
             List<FileVO> results = new ArrayList<>();
             for (String newFileId : newFileIds) {
-                results.add(fileService.linkFile(
-                        newFileId, FileBizTypeEnum.DESIGN_REPORT.getDictCode(), orderId));
+                results.add(DesignDisplayFiles.project(fileService, order, fileService.linkFile(
+                        newFileId, FileBizTypeEnum.DESIGN_REPORT.getDictCode(), orderId)));
             }
             log.info("批量关联设计报告: orderId={}, count={}", orderId, results.size());
             return results;
@@ -776,7 +790,8 @@ public class DesignFileServiceImpl implements DesignFileService {
         // 1. 校验工单状态和操作权限
         // 经典案例保护：经典案例订单不允许删除设计报告文件
         orderMainService.checkNotClassicCase(orderId, "删除设计报告");
-        checkIsAssignedDesigner(checkDesignAttachmentMutation(orderId));
+        var order = checkDesignAttachmentMutation(orderId);
+        checkIsAssignedDesigner(order);
 
         // 2. 校验文件归属
         FileVO fileVO = fileService.getById(fileId);
@@ -794,7 +809,9 @@ public class DesignFileServiceImpl implements DesignFileService {
     @Override
     public List<FileVO> getReports(Long orderId) {
         List<FileVO> reports = fileService.listByBiz(FileBizTypeEnum.DESIGN_REPORT.getDictCode(), orderId);
-        return CollUtil.isEmpty(reports) ? Collections.emptyList() : reports;
+        if (CollUtil.isEmpty(reports)) return Collections.emptyList();
+        var order = orderMainService.getById(orderId);
+        return reports.stream().map(f -> DesignDisplayFiles.project(fileService, order, f)).filter(Objects::nonNull).toList();
     }
 
     // ==================== 私有方法 ====================
@@ -900,14 +917,14 @@ public class DesignFileServiceImpl implements DesignFileService {
         OrderMainEntity order = orderMainService.getById(entity.getOrderId());
         var batch = entity.getBatchId() == null ? null : batchService.getById(entity.getBatchId());
         return buildPackageVO(entity, files, Collections.emptySet(), order, batch, 0,
-                packageDownloadUrls(List.of(entity), files));
+                packageDownloadUrls(order, List.of(entity), files));
     }
 
-    private Map<FileDownloadUrlByUrlRequest, String> packageDownloadUrls(List<DesignPackageEntity> packages,
+    private Map<FileDownloadUrlByUrlRequest, String> packageDownloadUrls(OrderMainEntity order, List<DesignPackageEntity> packages,
                                                                           List<DesignPackageFileEntity> files) {
         List<FileDownloadUrlByUrlRequest> requests = new ArrayList<>(packages.size() + files.size());
-        packages.forEach(pkg -> requests.add(new FileDownloadUrlByUrlRequest(pkg.getFileUrl(), pkg.getFileName())));
-        files.forEach(file -> requests.add(new FileDownloadUrlByUrlRequest(file.getFileUrl(), file.getFileName())));
+        packages.forEach(pkg -> requests.add(new FileDownloadUrlByUrlRequest(pkg.getFileUrl(), DesignDisplayFiles.packageName(order, pkg))));
+        files.forEach(file -> requests.add(new FileDownloadUrlByUrlRequest(file.getFileUrl(), DesignDisplayFiles.fileName(order, file.getFileName()))));
         List<String> urls = fileService.generateDownloadUrls(requests);
         Map<FileDownloadUrlByUrlRequest, String> result = new HashMap<>();
         for (int i = 0; i < urls.size(); i++) {
@@ -933,14 +950,15 @@ public class DesignFileServiceImpl implements DesignFileService {
                 : batch != null && (DesignPackageBatchStatus.UPLOADING.name().equals(batch.getStatus())
                         || DesignPackageBatchStatus.PRINT_INFO_EDITING.name().equals(batch.getStatus()));
         setPackageEditable(vo, editable);
-        vo.setOrderCode(entity.getOrderCode());
+        vo.setOrderCode(order == null ? null : order.getPublicOrderCode());
         vo.setPublicOrderCode(order == null ? null : order.getPublicOrderCode());
-        vo.setPackageCode(entity.getPackageCode());
+        vo.setPackageCode(DesignDisplayFiles.packageCode(order, entity));
         vo.setPackageSeq(entity.getPackageSeq());
         vo.setFileId(entity.getFileId());
-        vo.setFileName(entity.getFileName());
-        vo.setFileUrl(entity.getFileUrl());
-        vo.setDownloadUrl(downloadUrls.get(new FileDownloadUrlByUrlRequest(entity.getFileUrl(), entity.getFileName())));
+        vo.setFileName(DesignDisplayFiles.packageName(order, entity));
+        vo.setFileUrl(DesignDisplayFiles.url(fileService, order, entity.getFileUrl(), entity.getFileId(), vo.getFileName()));
+        vo.setDownloadUrl(DesignDisplayFiles.downloadUrl(fileService, order, entity.getFileUrl(),
+                    downloadUrls.get(new FileDownloadUrlByUrlRequest(entity.getFileUrl(), vo.getFileName())), entity.getFileId(), vo.getFileName()));
         vo.setFileSize(entity.getFileSize());
         vo.setFileCount(entity.getFileCount());
         vo.setUploadTime(entity.getUploadTime());
@@ -953,15 +971,16 @@ public class DesignFileServiceImpl implements DesignFileService {
             DesignPackageFileVO fileVO = new DesignPackageFileVO();
             fileVO.setId(file.getId());
             fileVO.setPackageId(file.getPackageId());
-            fileVO.setFileName(file.getFileName());
+            fileVO.setFileName(DesignDisplayFiles.fileName(order, file.getFileName()));
             fileVO.setFileExt(file.getFileExt());
-            fileVO.setFilePath(file.getFilePath());
+            fileVO.setFilePath(DesignDisplayFiles.fileName(order, file.getFilePath()));
             fileVO.setFileSize(file.getFileSize());
             fileVO.setSortOrder(file.getSortOrder());
             fileVO.setHasPrintInfo(filledFileIds.contains(file.getId()));
             fileVO.setSelectableForPrint(Boolean.TRUE.equals(vo.getCanEditPrintInfo()) && !fileVO.getHasPrintInfo());
-            fileVO.setFileUrl(file.getFileUrl());
-            fileVO.setDownloadUrl(downloadUrls.get(new FileDownloadUrlByUrlRequest(file.getFileUrl(), file.getFileName())));
+            fileVO.setFileUrl(DesignDisplayFiles.url(fileService, order, file.getFileUrl(), file.getFileId(), fileVO.getFileName()));
+            fileVO.setDownloadUrl(DesignDisplayFiles.downloadUrl(fileService, order, file.getFileUrl(),
+                    downloadUrls.get(new FileDownloadUrlByUrlRequest(file.getFileUrl(), fileVO.getFileName())), file.getFileId(), fileVO.getFileName()));
             fileVOs.add(fileVO);
         }
         vo.setFiles(fileVOs);

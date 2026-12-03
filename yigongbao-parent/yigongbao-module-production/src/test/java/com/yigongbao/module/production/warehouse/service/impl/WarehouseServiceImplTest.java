@@ -56,13 +56,17 @@ class WarehouseServiceImplTest {
         order.setProvideUdi(1);
         var medical = record(10L, FlowStatusEnum.WAREHOUSED, 100L);
         medical.setOrderType(1);
+        medical.setOrderCode("REAL-009");
+        order.setPublicOrderCode("PUBLIC-009");
         var processing = record(20L, FlowStatusEnum.WAREHOUSED, 100L);
         processing.setOrderType(2);
         when(recordMapper.selectById(10L)).thenReturn(medical);
         when(recordMapper.selectById(20L)).thenReturn(processing);
         when(orderMainMapper.selectById(100L)).thenReturn(order);
 
-        assertEquals(1, warehouseService.getWarehouseDetail(10L).getProvideUdi());
+        var detail = warehouseService.getWarehouseDetail(10L);
+        assertEquals("PUBLIC-009", detail.getOrderCode());
+        assertEquals(1, detail.getProvideUdi());
         assertEquals(0, warehouseService.getWarehouseDetail(20L).getProvideUdi());
     }
 

@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.vo.order;
 
+import com.yigongbao.common.util.OrderDisplayColumns;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -13,7 +14,7 @@ import java.util.List;
  * @date 2026-04-06
  */
 @Data
-public class OrderColumnConfigVO implements Serializable {
+public class OrderColumnConfigVO extends OrderDisplayColumns.Configuration implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
@@ -30,11 +31,15 @@ public class OrderColumnConfigVO implements Serializable {
      */
     private List<ColumnItemVO> columns;
 
+    public void setColumns(List<ColumnItemVO> columns) {
+        this.columns = OrderDisplayColumns.merge(columns, "orderCode", "订单编号");
+    }
+
     /**
      * 列配置项 VO
      */
     @Data
-    public static class ColumnItemVO implements Serializable {
+    public static class ColumnItemVO extends OrderDisplayColumns.Extensible implements Serializable, OrderDisplayColumns.Column {
 
         private static final long serialVersionUID = 1L;
 

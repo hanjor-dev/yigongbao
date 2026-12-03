@@ -25,6 +25,9 @@ public class DocItemVO {
     /** 系统生成的模板文件访问URL */
     private String templateFileUrl;
 
+    /** 模板是否为 XLSX 工作簿，旧文件缺少类型信息时为空。 */
+    private Boolean templateWorkbook;
+
     /** 带原始文件名响应头的短时效下载地址 */
     private String templateDownloadUrl;
 

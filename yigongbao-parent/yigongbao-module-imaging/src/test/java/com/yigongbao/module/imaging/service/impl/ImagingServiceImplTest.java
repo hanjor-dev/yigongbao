@@ -57,6 +57,22 @@ class ImagingServiceImplTest {
     @Mock
     private FileService fileService;
 
+    @Mock
+    private com.yigongbao.module.order.service.OrderMainService orders;
+
+    @org.junit.jupiter.api.BeforeEach
+    void owningOrder() {
+        var order = new com.yigongbao.common.entity.OrderMainEntity();
+        order.setId(1L);
+        order.setOrderCode("ORD001");
+        order.setPublicOrderCode("PUBLIC001");
+        when(orders.getById(1L)).thenReturn(order);
+        var pkg = new DesignPackageEntity();
+        pkg.setId(1L);
+        pkg.setOrderId(1L);
+        when(designPackageService.getById(anyLong())).thenReturn(pkg);
+    }
+
     @InjectMocks
     private ImagingServiceImpl imagingService;
 
@@ -199,7 +215,7 @@ class ImagingServiceImplTest {
             DesignPackageEntity pkg = new DesignPackageEntity();
             pkg.setId(10L);
             pkg.setOrderId(orderId);
-            pkg.setPackageCode("ORD001-1");
+            pkg.setPackageCode("ORD001-01");
 
             DesignPackageFileEntity file = new DesignPackageFileEntity();
             file.setId(101L);
@@ -219,7 +235,7 @@ class ImagingServiceImplTest {
             // then
             assertEquals(1, result.size());
             assertEquals(10L, result.get(0).getPackageId());
-            assertEquals("ORD001-1", result.get(0).getPackageCode());
+            assertEquals("PUBLIC001-01", result.get(0).getPackageCode());
             assertEquals(1, result.get(0).getFiles().size());
         }
 

@@ -258,7 +258,7 @@ public class OrderCancelApplyServiceImpl extends ServiceImpl<OrderCancelApplyMap
 
         OrderMainEntity order = orderMainService.getById(apply.getOrderId());
         ensureCanView(apply, order);
-        return buildCancelApplyVO(apply);
+        return buildCancelApplyVO(apply, order);
     }
 
     @Override
@@ -268,7 +268,7 @@ public class OrderCancelApplyServiceImpl extends ServiceImpl<OrderCancelApplyMap
 
         IPage<OrderCancelApplyEntity> result = baseMapper.selectPendingPage(page, dto);
 
-        return result.convert(this::buildCancelApplyVO);
+        return convertPage(result);
     }
 
     @Override
@@ -286,7 +286,7 @@ public class OrderCancelApplyServiceImpl extends ServiceImpl<OrderCancelApplyMap
 
         IPage<OrderCancelApplyEntity> result = baseMapper.selectMyPage(page, dto, currentUserId);
 
-        return result.convert(this::buildCancelApplyVO);
+        return convertPage(result);
     }
 
     @Override
@@ -307,7 +307,7 @@ public class OrderCancelApplyServiceImpl extends ServiceImpl<OrderCancelApplyMap
         List<OrderCancelApplyEntity> applies = list(qw);
 
         return applies.stream()
-                .map(this::buildCancelApplyVO)
+                .map(apply -> buildCancelApplyVO(apply, order))
                 .collect(Collectors.toList());
     }
 
@@ -317,7 +317,16 @@ public class OrderCancelApplyServiceImpl extends ServiceImpl<OrderCancelApplyMap
      * @param entity 取消申请实体
      * @return 取消申请VO
      */
-    private CancelApplyVO buildCancelApplyVO(OrderCancelApplyEntity entity) {
+    private IPage<CancelApplyVO> convertPage(IPage<OrderCancelApplyEntity> page) {
+        var ids = page.getRecords().stream().map(OrderCancelApplyEntity::getOrderId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return page.convert(entity -> buildCancelApplyVO(entity, null));
+        var orders = orderMainService.listByIds(ids).stream()
+                .collect(Collectors.toMap(OrderMainEntity::getId, java.util.function.Function.identity()));
+        return page.convert(entity -> buildCancelApplyVO(entity, orders.get(entity.getOrderId())));
+    }
+
+    private CancelApplyVO buildCancelApplyVO(OrderCancelApplyEntity entity, OrderMainEntity order) {
         if (entity == null) {
             return null;
         }
@@ -325,11 +334,9 @@ public class OrderCancelApplyServiceImpl extends ServiceImpl<OrderCancelApplyMap
         String applyByName = getUserRealName(entity.getApplyBy());
         String auditByName = entity.getAuditBy() != null ? getUserRealName(entity.getAuditBy()) : null;
 
-        OrderMainEntity order = orderMainService.getById(entity.getOrderId());
-        String orderCode = order != null ? order.getOrderCode() : null;
         String publicOrderCode = order != null ? order.getPublicOrderCode() : null;
 
-        return cancelApplyConvert.toVO(entity, applyByName, auditByName, orderCode, publicOrderCode);
+        return cancelApplyConvert.toVO(entity, applyByName, auditByName, publicOrderCode);
     }
 
     /**

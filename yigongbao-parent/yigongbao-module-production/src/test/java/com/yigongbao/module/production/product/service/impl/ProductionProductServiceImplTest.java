@@ -129,6 +129,7 @@ class ProductionProductServiceImplTest {
                 List.of(p(1L, 10L, "P-001"), p(2L, 20L, "P-002")),
                 List.of(record, processingCard), List.of(record, processingCard));
 
+        assertEquals("YGABC123456", result.getRecords().get(0).getOrderCode());
         assertEquals("YGABC123456", result.getRecords().get(0).getPublicOrderCode());
         assertEquals(1, result.getRecords().get(0).getProvideUdi());
         assertEquals(0, result.getRecords().get(1).getProvideUdi());

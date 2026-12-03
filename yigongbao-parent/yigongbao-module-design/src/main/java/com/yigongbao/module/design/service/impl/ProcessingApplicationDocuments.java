@@ -1,4 +1,6 @@
 package com.yigongbao.module.design.service.impl;
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
+import com.yigongbao.common.entity.OrderMainEntity;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.Locale;
@@ -51,9 +53,13 @@ class ProcessingApplicationDocuments {
                                                ProcessingApplicationSnapshot snapshot) {
         var existing = current(app);
         if (existing != null) return existing;
-        byte[] bytes = excel.build(snapshot);
+        if (snapshot.header().orderCode() == null || snapshot.header().orderCode().isBlank()) {
+            throw new BusinessException("无法取得加工申请单的订单展示编号");
+        }
         String patient = snapshot.header().productName();
         String prefix = patient == null || patient.isBlank() ? packageCode : patient.strip();
+        if (prefix == null || prefix.isBlank()) throw new BusinessException("无法取得加工申请单的文件名");
+        byte[] bytes = excel.build(snapshot);
         String filename = prefix.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_") + "-加工申请单.xlsx";
         return register(app, files.uploadTransactionalBytes(bytes, filename, BIZ_TYPE), "GENERATED",
                 ProcessingApplicationExcelBuilder.TEMPLATE_VERSION, null);
@@ -67,14 +73,14 @@ class ProcessingApplicationDocuments {
         return register(app, files.uploadTransactionalFile(file, BIZ_TYPE), "MANUAL", "MANUAL", operator);
     }
 
-    List<ProcessingApplicationDocumentVO> history(ProcessingApplicationEntity app) {
+    List<ProcessingApplicationDocumentVO> history(OrderMainEntity order, ProcessingApplicationEntity app) {
         var versions = mapper.selectList(new LambdaQueryWrapper<ProcessingApplicationDocumentEntity>()
                 .eq(ProcessingApplicationDocumentEntity::getApplicationId, app.getId())
                 .orderByDesc(ProcessingApplicationDocumentEntity::getRevision));
         if (versions.isEmpty()) return List.of();
         var byId = files.listByIds(versions.stream().map(ProcessingApplicationDocumentEntity::getFileId).distinct().toList())
                 .stream().collect(Collectors.toMap(FileVO::getId, Function.identity()));
-        return versions.stream().map(doc -> view(doc, byId.get(doc.getFileId()))).toList();
+        return versions.stream().map(doc -> view(doc, DesignDisplayFiles.project(files, order, byId.get(doc.getFileId())))).toList();
     }
 
     private ProcessingApplicationDocumentEntity register(ProcessingApplicationEntity app, FileVO upload,
@@ -94,9 +100,9 @@ class ProcessingApplicationDocuments {
         return doc;
     }
 
-    ProcessingApplicationDocumentVO view(ProcessingApplicationDocumentEntity doc) {
+    ProcessingApplicationDocumentVO view(OrderMainEntity order, ProcessingApplicationDocumentEntity doc) {
         if (doc == null) return null;
-        return view(doc, files.getById(doc.getFileId()));
+        return view(doc, DesignDisplayFiles.project(files, order, files.getById(doc.getFileId())));
     }
 
     private ProcessingApplicationDocumentVO view(ProcessingApplicationDocumentEntity doc, FileVO file) {
@@ -105,15 +111,18 @@ class ProcessingApplicationDocuments {
                 file.getFileUrl(), file.getDownloadUrl(), doc.getSource(), doc.getGeneratedAt(), doc.getOperatorName(), doc.getConfirmedAt() != null);
     }
 
-    ProcessingApplicationDocumentVO confirm(ProcessingApplicationDocumentEntity doc) {
+    ProcessingApplicationDocumentVO confirm(OrderMainEntity order, ProcessingApplicationDocumentEntity doc) {
         if (doc.getConfirmedAt() == null) {
             doc.setConfirmedAt(LocalDateTime.now());
             if (mapper.updateById(doc) != 1) throw new BusinessException("加工申请单版本已变化，请刷新");
         }
-        return view(doc);
+        return view(order, doc);
     }
 
-    void download(ProcessingApplicationDocumentEntity doc, HttpServletResponse response) throws IOException {
-        files.download(doc.getFileId(), response);
+    void download(OrderMainEntity order, ProcessingApplicationDocumentEntity doc, HttpServletResponse response) throws IOException {
+        var file = files.getById(doc.getFileId());
+        String name = file == null ? null : DesignDisplayFiles.fileName(order, file.getFileName());
+        if (name == null || name.isBlank()) throw new BusinessException("无法取得加工申请单文件名");
+        files.download(doc.getFileId(), name, response);
     }
 }

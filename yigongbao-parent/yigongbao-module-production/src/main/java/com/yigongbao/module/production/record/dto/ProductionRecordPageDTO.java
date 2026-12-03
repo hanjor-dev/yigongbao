@@ -19,6 +19,7 @@ public class ProductionRecordPageDTO {
     private Integer pageSize = 10;
     /** 关键词：模糊匹配订单号、数据包编号、患者姓名 */
     private String keyword;
+    private String recordNo;
     /** 流转卡状态（单值） */
     private Integer status;
     /** 流转卡状态列表（多值 IN，优先于 status） */

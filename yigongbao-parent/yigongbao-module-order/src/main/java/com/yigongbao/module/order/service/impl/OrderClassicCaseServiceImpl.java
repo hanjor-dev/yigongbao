@@ -104,7 +104,7 @@ public class OrderClassicCaseServiceImpl implements IOrderClassicCaseService {
 
         // 发布经典案例标记事件，同步执行文件迁移（非异步）
         // 如果文件迁移失败，事务回滚，订单不会被标记
-        eventPublisher.publishEvent(new ClassicCaseMarkedEvent(this, order.getId(), order.getOrderCode()));
+        eventPublisher.publishEvent(new ClassicCaseMarkedEvent(this, order.getId(), order.getPublicOrderCode()));
 
         log.info("经典案例标记及文件迁移完成: orderId={}, orderCode={}", order.getId(), order.getOrderCode());
     }
@@ -132,7 +132,7 @@ public class OrderClassicCaseServiceImpl implements IOrderClassicCaseService {
 
         // 关键词模糊查询（订单编号、患者姓名、医院名称、机构名称、业务员姓名）
         if (StrUtil.isNotBlank(dto.getKeyword())) {
-            wrapper.and(w -> w.like(OrderMainEntity::getOrderCode, dto.getKeyword())
+            wrapper.and(w -> w.like(OrderMainEntity::getPublicOrderCode, dto.getKeyword())
                     .or().like(OrderMainEntity::getPatientName, dto.getKeyword())
                     .or().like(OrderMainEntity::getHospitalName, dto.getKeyword())
                     .or().like(OrderMainEntity::getOrgName, dto.getKeyword())

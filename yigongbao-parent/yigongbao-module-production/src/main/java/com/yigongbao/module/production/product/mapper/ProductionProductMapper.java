@@ -37,7 +37,7 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "WITH ledger_products AS (" +
             "SELECT " +
             "    pp.id AS production_product_id, " +
-            "    om.order_code AS order_code, " +
+            "    om.public_order_code AS order_code, om.order_code AS real_order_code, " +
             "    pr.print_start_time AS print_start_time, " +
             "    pp.product_no AS product_no, " +
             "    pp.file_name AS file_name, " +
@@ -81,8 +81,7 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "  AND pr.record_no LIKE CONCAT('%', #{dto.recordNo}, '%') " +
             "</if>" +
             "<if test='dto.orderCode != null and dto.orderCode != \"\"'>" +
-            "  AND (pr.order_code LIKE CONCAT('%', #{dto.orderCode}, '%') " +
-            "       OR om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%')) " +
+            "  AND om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%') " +
             "</if>" +
             "<if test='dto.productNo != null and dto.productNo != \"\"'>" +
             "  AND (pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
@@ -138,8 +137,7 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "  AND pr.record_no LIKE CONCAT('%', #{dto.recordNo}, '%') " +
             "</if>" +
             "<if test='dto.orderCode != null and dto.orderCode != \"\"'>" +
-            "  AND (pr.order_code LIKE CONCAT('%', #{dto.orderCode}, '%') " +
-            "       OR om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%')) " +
+            "  AND om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%') " +
             "</if>" +
             "<if test='dto.productNo != null and dto.productNo != \"\"'>" +
             "  AND (pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +

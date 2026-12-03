@@ -1,0 +1,53 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# IDE
+.idea
+.vscode
+*.iml
+*.ipr
+*.iws
+
+# Maven
+**/target/
+!yigongbao-boot/target/yigongbao-boot-*.jar
+
+# 环境配置
+.env
+.env.*
+!.env.test
+
+# 日志
+*.log
+logs/
+
+# 临时文件
+*.tmp
+*.bak
+*.swp
+*~
+
+# 操作系统
+.DS_Store
+Thumbs.db
+
+# 文档
+*.md
+!README.md
+docs/
+
+# Docker
+Dockerfile
+docker-compose*.yml
+.dockerignore
+
+# 测试
+**/test/
+**/*Test.java
+
+# SQL
+sql/
+migration_sql_bak/
+update_deploy_sql/

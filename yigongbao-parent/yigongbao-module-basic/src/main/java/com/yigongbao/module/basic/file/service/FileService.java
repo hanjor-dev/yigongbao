@@ -112,6 +112,16 @@ public interface FileService {
      */
     FileVO getById(String id);
 
+    /** 按业务行记录的原始对象 URL 读取登记信息，兼容文件迁移后已变化的 ID。 */
+    FileVO getMetadataByUrl(String fileUrl);
+
+    /** 面向通用文件查询接口，订单附件只暴露展示名和需要登录的文件地址。 */
+    FileVO getDisplayMetadata(String id);
+
+    List<FileVO> listDisplayMetadata(String bizType, Long bizId);
+
+    void preview(String id, boolean thumbnail, HttpServletResponse response) throws IOException;
+
     /**
      * 根据ID列表批量查询文件
      *
@@ -139,6 +149,15 @@ public interface FileService {
      * 根据历史业务表中的 URL 批量生成下载地址，避免逐条查询 file_detail。
      */
     List<String> generateDownloadUrls(List<FileDownloadUrlByUrlRequest> requests);
+
+    /** Mint an expiring download ticket after the calling business service has authorized the file. */
+    String createDisplayUrl(String fileId, String originalUrl, String displayFilename);
+
+    /** Issue a preview of the original or its stored thumbnail under the same file grant. */
+    String createDisplayPreviewUrl(String fileId, String originalUrl, String displayFilename, boolean thumbnail);
+
+    void downloadDisplayFile(String ticket, HttpServletResponse response) throws IOException;
+
 
     /**
      * 下载文件到响应流

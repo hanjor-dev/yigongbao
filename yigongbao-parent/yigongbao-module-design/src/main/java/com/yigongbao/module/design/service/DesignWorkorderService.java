@@ -60,6 +60,8 @@ public interface DesignWorkorderService {
      */
     void saveColumnConfig(SaveDesignColumnConfigDTO dto);
 
+    void resetColumnConfig();
+
     /**
      * 设计师开始设计
      * <p>

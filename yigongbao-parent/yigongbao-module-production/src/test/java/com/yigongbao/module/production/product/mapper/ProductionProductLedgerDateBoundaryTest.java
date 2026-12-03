@@ -124,11 +124,24 @@ class ProductionProductLedgerDateBoundaryTest {
                 "start_time TIMESTAMP, end_time TIMESTAMP, is_deleted INT)");
     }
 
+    @Test
+    void orderFilterAndCountOnlyMatchTheDisplayedCode() {
+        insertOrder();
+        insertRecord(1, "2026-08-14 15:00:00");
+        var query = new ProductLedgerExportDTO();
+        query.setOrderCode("PUBLIC-007");
+        assertEquals(1L, mapper.countProductLedgerData(query));
+        assertTrue(mapper.listProductLedgerData(query).getFirst().containsValue("PUBLIC-007"));
+        query.setOrderCode("ORDER-1");
+        assertEquals(0L, mapper.countProductLedgerData(query));
+        assertTrue(mapper.listProductLedgerData(query).isEmpty());
+    }
+
     private void insertOrder() {
         jdbcTemplate.update("INSERT INTO order_main " +
-                        "(id, order_code, create_time, hospital_id, center_id, hospital_name, patient_name, " +
+                        "(id, order_code, public_order_code, create_time, hospital_id, center_id, hospital_name, patient_name, " +
                         "patient_gender, patient_age, doctor_name, hospital_dept_name, operator_name, is_deleted) " +
-                        "VALUES (1, 'ORDER-1', TIMESTAMP '2026-08-10 10:00:00', 1, 1, '医院', '患者', " +
+                        "VALUES (1, 'ORDER-1', 'PUBLIC-007', TIMESTAMP '2026-08-10 10:00:00', 1, 1, '医院', '患者', " +
                         "'男', 30, '医生', '科室', '业务员', 0)");
     }
 

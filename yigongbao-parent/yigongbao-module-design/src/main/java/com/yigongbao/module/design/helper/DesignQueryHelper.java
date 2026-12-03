@@ -65,7 +65,7 @@ public class DesignQueryHelper {
         Map<String, SFunction<OrderMainEntity, ?>> map = new HashMap<>();
         map.put("createTime",           OrderMainEntity::getCreateTime);
         map.put("updateTime",           OrderMainEntity::getUpdateTime);
-        map.put("orderCode",            OrderMainEntity::getOrderCode);
+        map.put("orderCode",            OrderMainEntity::getPublicOrderCode);
         map.put("publicOrderCode",      OrderMainEntity::getPublicOrderCode);
         map.put("patientName",          OrderMainEntity::getPatientName);
         map.put("hospitalName",         OrderMainEntity::getHospitalName);
@@ -353,6 +353,7 @@ public class DesignQueryHelper {
                 DesignColumnConfigVO.ColumnItemVO::getField,
                 column -> {
                     DesignColumnConfigVO.ColumnItemVO copy = new DesignColumnConfigVO.ColumnItemVO();
+                    copy.extensions().putAll(column.extensions());
                     copy.setField(column.getField());
                     copy.setLabel(column.getLabel());
                     copy.setVisible(column.getVisible());

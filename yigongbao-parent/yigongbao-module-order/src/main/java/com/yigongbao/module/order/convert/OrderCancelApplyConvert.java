@@ -36,12 +36,12 @@ public class OrderCancelApplyConvert {
      * @param entity 取消申请实体
      * @param applyByName 申请人姓名
      * @param auditByName 审核人姓名
-     * @param orderCode 订单编号
+     * @param publicOrderCode 展示订单编号
      * @return VO对象，entity为null时返回null
      */
     public CancelApplyVO toVO(OrderCancelApplyEntity entity, String applyByName,
-                              String auditByName, String orderCode) {
-        return toVO(entity, applyByName, auditByName, orderCode, null);
+                              String auditByName, String publicOrderCode) {
+        return toVO(entity, applyByName, auditByName, null, publicOrderCode);
     }
 
     public CancelApplyVO toVO(OrderCancelApplyEntity entity, String applyByName,
@@ -50,7 +50,7 @@ public class OrderCancelApplyConvert {
         if (vo != null) {
             vo.setApplyByName(applyByName);
             vo.setAuditByName(auditByName);
-            vo.setOrderCode(orderCode);
+            vo.setOrderCode(publicOrderCode);
             vo.setPublicOrderCode(publicOrderCode);
         }
         return vo;

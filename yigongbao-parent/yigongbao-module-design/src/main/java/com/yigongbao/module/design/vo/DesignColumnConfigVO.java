@@ -1,5 +1,6 @@
 package com.yigongbao.module.design.vo;
 
+import com.yigongbao.common.util.OrderDisplayColumns;
 import lombok.Data;
 
 import java.util.List;
@@ -11,7 +12,7 @@ import java.util.List;
  * @date 2026-04-16
  */
 @Data
-public class DesignColumnConfigVO {
+public class DesignColumnConfigVO extends OrderDisplayColumns.Configuration {
 
     /** 后端列配置结构版本，前端无需参与维护。 */
     private Integer version;
@@ -20,8 +21,12 @@ public class DesignColumnConfigVO {
 
     private List<ColumnItemVO> columns;
 
+    public void setColumns(List<ColumnItemVO> columns) {
+        this.columns = OrderDisplayColumns.merge(columns, "orderCode", "订单编号");
+    }
+
     @Data
-    public static class ColumnItemVO {
+    public static class ColumnItemVO extends OrderDisplayColumns.Extensible implements OrderDisplayColumns.Column {
 
         /** 字段名 */
         private String field;

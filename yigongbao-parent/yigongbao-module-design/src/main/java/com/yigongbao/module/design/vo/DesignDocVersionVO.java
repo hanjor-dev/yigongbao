@@ -31,6 +31,9 @@ public class DesignDocVersionVO {
     /** 系统生成的模板文件访问URL */
     private String templateFileUrl;
 
+    /** 模板是否为 XLSX 工作簿，旧文件缺少类型信息时为空。 */
+    private Boolean templateWorkbook;
+
     /** 带原始文件名响应头的短时效下载地址 */
     private String templateDownloadUrl;
 
@@ -39,6 +42,9 @@ public class DesignDocVersionVO {
 
     /** 设计师上传的修订版文件访问URL（可为空） */
     private String revisedFileUrl;
+
+    /** 修订版是否为 XLSX 工作簿。 */
+    private Boolean revisedWorkbook;
 
     /** 带原始文件名响应头的短时效下载地址 */
     private String revisedDownloadUrl;

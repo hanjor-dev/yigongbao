@@ -59,7 +59,7 @@
         SELECT COUNT(DISTINCT o.id) AS amount, COUNT(*) AS lineCount <include refid="itemRows"/>
     </select>
     <select id="orders" resultType="map">
-        SELECT o.id, o.order_code AS orderCode, o.order_time AS orderTime, o.hospital_name AS hospitalName,
+        SELECT o.id, o.public_order_code AS orderCode, o.order_time AS orderTime, o.hospital_name AS hospitalName,
             o.hospital_dept_name AS hospitalDeptName, o.doctor_name AS doctorName, o.order_type AS orderType,
             o.is_urgent AS isUrgent <include refid="filtered"/>
         ORDER BY o.order_time DESC, o.id DESC LIMIT #{s.limit} OFFSET #{s.offset}

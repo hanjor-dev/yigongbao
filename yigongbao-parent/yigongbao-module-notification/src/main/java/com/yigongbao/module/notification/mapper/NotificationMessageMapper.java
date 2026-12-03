@@ -6,9 +6,9 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
-import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 
 /**
@@ -19,6 +19,23 @@ import java.util.Map;
  */
 @Mapper
 public interface NotificationMessageMapper extends BaseMapper<NotificationMessageEntity> {
+
+    record OrderReference(Long bizId, String realCode, String publicCode) {}
+
+    @Select("""
+            <script>
+            SELECT b.id AS bizId, o.order_code AS realCode, o.public_order_code AS publicCode
+            FROM
+            <choose>
+              <when test="type == 'MODIFY_APPLY'">order_modification_apply b JOIN order_main o ON o.id=b.order_id</when>
+              <when test="type == 'CANCEL_APPLY'">order_cancel_apply b JOIN order_main o ON o.id=b.order_id</when>
+              <when test="type == 'PRODUCTION_CARD'">production_record b JOIN order_main o ON o.id=b.order_id</when>
+              <otherwise>order_main b JOIN order_main o ON o.id=b.id</otherwise>
+            </choose>
+            WHERE b.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<OrderReference> findOrderReferences(@Param("type") String type, @Param("ids") Set<Long> ids);
 
     @Select("SELECT category, COUNT(*) AS count FROM notification_message WHERE receiver_id = #{receiverId} AND is_read = 0 AND is_deleted = 0 GROUP BY category")
     List<Map<String, Object>> selectUnreadCountByCategory(@Param("receiverId") Long receiverId);

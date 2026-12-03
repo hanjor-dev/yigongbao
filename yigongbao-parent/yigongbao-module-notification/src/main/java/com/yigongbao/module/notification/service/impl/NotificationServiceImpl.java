@@ -1,11 +1,14 @@
 package com.yigongbao.module.notification.service.impl;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.yigongbao.common.enums.DataScopeTypeEnum;
+import com.yigongbao.common.util.OrderDisplayCodes;
 import com.yigongbao.module.notification.dto.MessageQueryDTO;
 import com.yigongbao.module.notification.dto.NotificationContext;
 import com.yigongbao.module.notification.dto.NotificationDTO;
@@ -162,6 +165,7 @@ public class NotificationServiceImpl extends ServiceImpl<NotificationMessageMapp
         List<NotificationMessageEntity> entities = userIds.stream()
                 .map(uid -> buildEntity(uid, dto))
                 .collect(Collectors.toList());
+        projectOrderMessages(entities);
         saveBatch(entities);
 
         // 事务提交后推送（异步执行，失败不影响消息保存）
@@ -187,7 +191,9 @@ public class NotificationServiceImpl extends ServiceImpl<NotificationMessageMapp
                 .eq(query.getIsConfirmed() != null, NotificationMessageEntity::getIsConfirmed, query.getIsConfirmed())
                 .eq(query.getMessageType() != null, NotificationMessageEntity::getMessageType, query.getMessageType())
                 .orderByDesc(NotificationMessageEntity::getCreateTime);
-        return page(new Page<>(query.getPageNum(), query.getPageSize()), wrapper).convert(this::toVO);
+        IPage<NotificationMessageEntity> messages = page(new Page<>(query.getPageNum(), query.getPageSize()), wrapper);
+        projectOrderMessages(messages.getRecords());
+        return messages.convert(this::toVO);
     }
 
     /**
@@ -276,6 +282,7 @@ public class NotificationServiceImpl extends ServiceImpl<NotificationMessageMapp
                 .eq(NotificationMessageEntity::getIsConfirmed, 0)
                 .eq(NotificationMessageEntity::getIsDeleted, 0));
         if (!pending.isEmpty()) {
+            projectOrderMessages(pending);
             pending.forEach(msg -> pushService.pushToUser(userId, msg));
             log.info("补推离线通知: userId={}, count={}", userId, pending.size());
         }
@@ -303,9 +310,73 @@ public class NotificationServiceImpl extends ServiceImpl<NotificationMessageMapp
         return entity;
     }
 
-    /**
-     * 实体转 VO，字段名完全对应，直接 copyProperties
-     */
+    private static final Set<String> ORDER_TYPES = Set.of("ORDER", "MODIFY_APPLY", "CANCEL_APPLY", "PRODUCTION_CARD");
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private void projectOrderMessages(List<NotificationMessageEntity> messages) {
+        var groups = messages.stream()
+                .filter(message -> message.getBizType() != null && ORDER_TYPES.contains(message.getBizType()))
+                .collect(Collectors.groupingBy(NotificationMessageEntity::getBizType));
+        groups.forEach((type, group) -> {
+            Set<Long> ids = group.stream().map(NotificationMessageEntity::getBizId)
+                    .filter(Objects::nonNull).collect(Collectors.toSet());
+            Map<Long, NotificationMessageMapper.OrderReference> refs = new HashMap<>();
+            if (!ids.isEmpty()) notificationMessageMapper.findOrderReferences(type, ids)
+                    .forEach(ref -> refs.put(ref.bizId(), ref));
+            for (NotificationMessageEntity message : group) {
+                var ref = refs.get(message.getBizId());
+                message.setContent(displayContent(message.getContent(), ref));
+                if (ref != null) {
+                    if (message.getTitle() != null) message.setTitle(displayText(message.getTitle(), ref));
+                    if (message.getBizData() != null) message.setBizData(displayBizData(message.getBizData(), ref));
+                } else {
+                    message.setBizData(null);
+                }
+            }
+        });
+    }
+
+    private static String displayBizData(String data, NotificationMessageMapper.OrderReference reference) {
+        try {
+            if (!(JSON.readTree(data) instanceof com.fasterxml.jackson.databind.node.ObjectNode object)) return null;
+            boolean hasOrder = object.remove("publicOrderCode") != null;
+            if (hasOrder || object.has("orderCode")) object.put("orderCode", reference.publicCode());
+            if (object.has("orderNo")) object.put("orderNo", reference.publicCode());
+            return object.toString();
+        } catch (JsonProcessingException malformed) {
+            return null;
+        }
+    }
+
+    static String displayContent(String content, NotificationMessageMapper.OrderReference reference) {
+        try {
+            var body = JSON.readTree(content);
+            if (body == null || !body.path("fields").isArray() || reference == null) return "{\"fields\":[]}";
+            var result = JSON.createObjectNode();
+            var fields = result.putArray("fields");
+            boolean hasOrder = false;
+            for (var field : body.get("fields")) {
+                String key = field.path("key").asText();
+                if ("publicOrderCode".equals(key) || "orderCode".equals(key)) {
+                    if (!hasOrder) fields.addObject().put("key", "orderCode").put("label", "订单号")
+                            .put("value", Objects.toString(reference.publicCode(), ""));
+                    hasOrder = true;
+                } else if (field.isObject()) {
+                    fields.addObject().put("key", key).put("label", field.path("label").asText())
+                            .put("value", displayText(field.path("value").asText(), reference));
+                }
+            }
+            result.put("remark", displayText(body.path("remark").asText(""), reference));
+            return result.toString();
+        } catch (JsonProcessingException | IllegalArgumentException e) {
+            return "{\"fields\":[]}";
+        }
+    }
+
+    private static String displayText(String text, NotificationMessageMapper.OrderReference ref) {
+        return OrderDisplayCodes.fileName(text, ref.realCode(), ref.publicCode());
+    }
+
     private MessageVO toVO(NotificationMessageEntity e) {
         MessageVO vo = new MessageVO();
         BeanUtils.copyProperties(e, vo);

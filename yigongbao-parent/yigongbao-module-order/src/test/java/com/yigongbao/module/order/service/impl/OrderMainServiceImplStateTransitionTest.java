@@ -752,7 +752,10 @@ class OrderMainServiceImplStateTransitionTest {
         var savedOrder = ArgumentCaptor.forClass(OrderMainEntity.class);
         verify(service).save(savedOrder.capture());
         doReturn(savedOrder.getValue()).when(service).getById(orderId);
-        assertThat(service.getOrderDetail(orderId).getProvideUdi()).isEqualTo(expected);
+        var detail = service.getOrderDetail(orderId);
+        assertThat(detail.getProvideUdi()).isEqualTo(expected);
+        assertThat(detail.getOrderCode()).isEqualTo("YG23456789AB");
+        assertThat(savedOrder.getValue().getOrderCode()).isEqualTo("ORD-100");
         verify(service).save(argThat(order ->
                 "ORD-100".equals(order.getOrderCode()) && Integer.valueOf(expected).equals(order.getProvideUdi())
                         && "YG23456789AB".equals(order.getPublicOrderCode())

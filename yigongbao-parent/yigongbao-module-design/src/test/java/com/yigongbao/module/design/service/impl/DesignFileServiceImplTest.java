@@ -122,6 +122,7 @@ class DesignFileServiceImplTest {
         designingOrder = new OrderMainEntity();
         designingOrder.setId(orderId);
         designingOrder.setOrderCode("202604150001");
+        designingOrder.setPublicOrderCode("YGABC123456");
         designingOrder.setOrderType(1);
         designingOrder.setNeedsPhysicalDelivery(1);
         designingOrder.setOrgId(71L);
@@ -256,6 +257,24 @@ class DesignFileServiceImplTest {
     class UploadPackageTest {
 
         @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.ValueSource(strings = {"YGABC123456-1.zip", "YGABC123456-01.zip"})
+        void refusesAnExistingNumericSequenceBeforeUploading(String name) throws Exception {
+            when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+            doNothing().when(designQueryHelper).checkIsAssignedDesigner(designingOrder);
+            when(fileService.parseAllowedExtensions(any(), any())).thenReturn(Set.of(".zip"));
+            var query = mock(com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper.class, RETURNS_SELF);
+            doReturn(query).when(query).eq(any(), any());
+            when(packageService.lambdaQuery()).thenReturn(query);
+            when(query.exists()).thenReturn(true);
+            var file = new MockMultipartFile("file", name, "application/zip", createTestZip(List.of("part.stl")));
+            var error = assertThrows(BusinessException.class, () -> designFileService.uploadPackage(orderId, null, file));
+            assertEquals(ErrorCodeEnum.DESIGN_PACKAGE_CODE_EXISTS.getCode(), error.getCode());
+            verify(query).eq(any(), eq(orderId));
+            verify(query).eq(any(), eq(1));
+            verify(fileService, never()).uploadTransactionalFile(any(), any());
+        }
+
+        @org.junit.jupiter.params.ParameterizedTest
         @org.junit.jupiter.params.provider.CsvSource({"1,1", "2,1", "2,0", "1,2"})
         void newlyUploadedPackageHasNoAssociatedDocuments(int orderType, int delivery) throws Exception {
             designingOrder.setOrderType(orderType);
@@ -268,18 +287,20 @@ class DesignFileServiceImplTest {
             when(packageService.lambdaQuery()).thenReturn(query);
             var stored = new FileVO();
             stored.setId("archive");
-            when(fileService.uploadStream(any(), anyLong(), anyString(), anyString())).thenReturn(stored);
-            when(fileService.uploadBytes(any(), anyString(), anyString())).thenReturn(stored);
+            when(fileService.uploadTransactionalFile(any(), anyString())).thenReturn(stored);
+            when(fileService.uploadTransactionalBytes(any(), anyString(), anyString())).thenReturn(stored);
             doAnswer(invocation -> {
                 var saved = invocation.<DesignPackageEntity>getArgument(0);
                 saved.setId(17L);
                 return true;
             }).when(packageService).save(any());
-            var file = new MockMultipartFile("file", "202604150001-1.zip", "application/zip", createTestZip(List.of("part.stl")));
+            var file = new MockMultipartFile("file", "YGABC123456-01.zip", "application/zip", createTestZip(List.of("part.stl")));
 
             var uploaded = designFileService.uploadPackage(orderId, null, file);
 
             assertEquals(17L, uploaded.getId());
+            assertEquals("YGABC123456-01", uploaded.getPackageCode());
+            assertEquals("YGABC123456", uploaded.getOrderCode());
             assertNull(uploaded.getProductionType());
         }
 
@@ -786,6 +807,7 @@ class DesignFileServiceImplTest {
 
         @Test
         void generatesArchiveAndInnerFileDownloadLinksInOneLookupAcrossPackages() {
+            when(orderMainService.getById(orderId)).thenReturn(designingOrder);
             var first = new DesignPackageEntity();
             first.setId(7L);
             first.setFileUrl("archive-a");
@@ -824,13 +846,14 @@ class DesignFileServiceImplTest {
         }
 
         @Test
-        @DisplayName("数据包返回虚拟单号并保留原订单流水号")
+        @DisplayName("数据包显示所属订单虚拟号并保留包序号前导零")
         void packageListContainsPublicOrderCode() {
             designingOrder.setPublicOrderCode("YGABC123456");
             DesignPackageEntity entity = new DesignPackageEntity();
             entity.setId(10L);
             entity.setOrderId(orderId);
-            entity.setOrderCode("ORD-001");
+            entity.setOrderCode("202604150001");
+            entity.setPackageCode("202604150001-001");
             entity.setPackageSeq(1);
             when(orderMainService.getById(orderId)).thenReturn(designingOrder);
             when(packageService.list(any(Wrapper.class))).thenReturn(List.of(entity));
@@ -840,7 +863,8 @@ class DesignFileServiceImplTest {
 
             List<DesignPackageVO> result = designFileService.listPackagesForOrderDetail(orderId);
 
-            assertEquals("ORD-001", result.get(0).getOrderCode());
+            assertEquals("YGABC123456", result.get(0).getOrderCode());
+            assertEquals("YGABC123456-001", result.get(0).getPackageCode());
             assertEquals("YGABC123456", result.get(0).getPublicOrderCode());
         }
     }

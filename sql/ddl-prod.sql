@@ -1400,7 +1400,8 @@ CREATE TABLE design_package_file (
     is_deleted      TINYINT         DEFAULT 0 COMMENT '是否删除（0=否，1=是）',
 
     PRIMARY KEY (id),
-    KEY idx_design_package_file_package_id (package_id)
+    KEY idx_design_package_file_package_id (package_id),
+    KEY idx_design_package_file_file_id (file_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='数据包内文件表';
 
 
@@ -1863,6 +1864,7 @@ CREATE TABLE production_record (
     KEY idx_status (status),
     KEY idx_print_device_status (print_device_id, status, is_deleted),
     KEY idx_production_batch_no (production_batch_no),
+    KEY idx_production_flow_card_url (flow_card_file_url),
     KEY idx_processing_center_id (processing_center_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='生产流转卡表';
 CREATE UNIQUE INDEX uk_record_no ON production_record ((CASE WHEN is_deleted = 0 THEN record_no ELSE NULL END));

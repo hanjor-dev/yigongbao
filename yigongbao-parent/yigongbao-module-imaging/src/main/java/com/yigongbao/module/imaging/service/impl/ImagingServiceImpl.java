@@ -2,6 +2,9 @@ package com.yigongbao.module.imaging.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.io.FileUtil;
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
+import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.module.order.service.OrderMainService;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.constant.DictCodeConstants;
@@ -66,6 +69,7 @@ public class ImagingServiceImpl implements ImagingService {
 
     /** 文件服务（basic 模块）：通过文件ID批量查询文件详情 */
     private final FileService fileService;
+    private final OrderMainService orderMainService;
 
     // ==================== 公开接口实现 ====================
 
@@ -96,16 +100,18 @@ public class ImagingServiceImpl implements ImagingService {
                 .collect(Collectors.toMap(FileVO::getId, f -> f));
 
         // 3. 组装 VO：将 orderFile 和 fileVO 合并为返回视图
+        var order = orderMainService.getById(orderId);
         return orderFiles.stream().map(of -> {
             DcmPackageVO vo = new DcmPackageVO();
             FileVO fileVO = fileMap.get(of.getFileId());
             vo.setFileId(of.getFileId());
-            vo.setPackageNo(of.getPackageNo());
+            vo.setPackageNo(DesignDisplayFiles.fileName(order, of.getPackageNo()));
             vo.setUploadTime(of.getCreateTime());
-            if (fileVO != null) {
-                vo.setFileName(fileVO.getFileName());
-                vo.setFileUrl(fileVO.getFileUrl());
-                vo.setDownloadUrl(fileVO.getDownloadUrl());
+            var view = DesignDisplayFiles.project(fileService, order, fileVO);
+            if (view != null) {
+                vo.setFileName(view.getFileName());
+                vo.setFileUrl(view.getFileUrl());
+                vo.setDownloadUrl(view.getDownloadUrl());
                 vo.setFileSize(fileVO.getFileSize());
             }
             return vo;
@@ -139,8 +145,10 @@ public class ImagingServiceImpl implements ImagingService {
                 .collect(Collectors.toList()));
 
         // 3. 将每个文件记录转换为 VO，内存中按文件名（去扩展名）匹配颜色
+        var pkg = designPackageService.getById(packageId);
+        var order = pkg == null ? null : orderMainService.getById(pkg.getOrderId());
         return files.stream()
-                .map(f -> toPackageModelFileVO(f, colorMap))
+                .map(f -> toPackageModelFileVO(order, f, colorMap))
                 .collect(Collectors.toList());
     }
 
@@ -185,13 +193,14 @@ public class ImagingServiceImpl implements ImagingService {
                 .collect(Collectors.groupingBy(DesignPackageFileEntity::getPackageId));
 
         // 5. 按原包顺序组装分组 VO
+        var order = orderMainService.getById(orderId);
         return packages.stream().map(pkg -> {
             PackageModelGroupVO group = new PackageModelGroupVO();
             group.setPackageId(pkg.getId());
-            group.setPackageCode(pkg.getPackageCode());
+            group.setPackageCode(DesignDisplayFiles.packageCode(order, pkg));
             List<DesignPackageFileEntity> pkgFiles = filesByPackage.getOrDefault(pkg.getId(), List.of());
             group.setFiles(pkgFiles.stream()
-                    .map(f -> toPackageModelFileVO(f, colorMap))
+                    .map(f -> toPackageModelFileVO(order, f, colorMap))
                     .collect(Collectors.toList()));
             return group;
         }).collect(Collectors.toList());
@@ -232,15 +241,17 @@ public class ImagingServiceImpl implements ImagingService {
         Map<String, PartColorEntity> colorMap = batchQueryColors(fileNames);
 
         // 4. 逐条组装 VO，颜色透明度按文件名去扩展名精确匹配
+        var order = orderMainService.getById(orderId);
         return models.stream().map(m -> {
             ModelVO vo = new ModelVO();
             vo.setModelId(m.getId());
             vo.setFileId(m.getFileId());
             FileVO fileVO = fileMap.get(m.getFileId());
-            if (fileVO != null) {
-                vo.setFileName(fileVO.getFileName());
-                vo.setFileUrl(fileVO.getFileUrl());
-                vo.setDownloadUrl(fileVO.getDownloadUrl());
+            var view = DesignDisplayFiles.project(fileService, order, fileVO);
+            if (view != null) {
+                vo.setFileName(view.getFileName());
+                vo.setFileUrl(view.getFileUrl());
+                vo.setDownloadUrl(view.getDownloadUrl());
                 vo.setFileSize(fileVO.getFileSize());
                 // 颜色匹配：文件名去扩展名后与 part_colors.part_detail 精确比对
                 String nameWithoutExt = FileUtil.mainName(fileVO.getFileName());
@@ -294,15 +305,16 @@ public class ImagingServiceImpl implements ImagingService {
      * @param colorMap partDetail → PartColorEntity 的颜色映射
      * @return 填充完整的 PackageModelFileVO
      */
-    private PackageModelFileVO toPackageModelFileVO(DesignPackageFileEntity f,
+    private PackageModelFileVO toPackageModelFileVO(OrderMainEntity order, DesignPackageFileEntity f,
                                                      Map<String, PartColorEntity> colorMap) {
         PackageModelFileVO vo = new PackageModelFileVO();
         vo.setPackageFileId(f.getId());
-        vo.setFileName(f.getFileName());
+        vo.setFileName(DesignDisplayFiles.fileName(order, f.getFileName()));
         vo.setFileExt(f.getFileExt());
-        vo.setFilePath(f.getFilePath());
-        vo.setFileUrl(f.getFileUrl());
-        vo.setDownloadUrl(fileService.generateDownloadUrl(f.getFileUrl(), f.getFileName()));
+        vo.setFilePath(DesignDisplayFiles.fileName(order, f.getFilePath()));
+        vo.setFileUrl(DesignDisplayFiles.url(fileService, order, f.getFileUrl(), f.getFileId(), vo.getFileName()));
+        vo.setDownloadUrl(DesignDisplayFiles.downloadUrl(fileService, order, f.getFileUrl(),
+                fileService.generateDownloadUrl(f.getFileUrl(), vo.getFileName()), f.getFileId(), vo.getFileName()));
         vo.setFileSize(f.getFileSize());
         // 使用 Hutool FileUtil.mainName() 去扩展名后，精确匹配颜色配置
         String nameWithoutExt = FileUtil.mainName(f.getFileName());

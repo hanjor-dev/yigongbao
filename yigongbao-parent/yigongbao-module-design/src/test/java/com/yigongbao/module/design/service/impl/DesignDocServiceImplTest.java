@@ -129,7 +129,7 @@ class DesignDocServiceImplTest {
     private FileVO mockFileVO;
 
     @BeforeEach
-    void setUp() throws IOException {
+    void setUp() throws Exception {
         var qualification = new com.yigongbao.module.design.helper.PackageProductionQualifications(
                 mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations, modifications);
         org.springframework.test.util.ReflectionTestUtils.setField(docService, "qualifications", qualification);
@@ -147,21 +147,27 @@ class DesignDocServiceImplTest {
         qrFileVO.setId("qr-file-001");
         qrFileVO.setFileUrl("http://storage/test-qr.png");
         when(fileService.listByBiz(eq("10.21"), anyLong())).thenReturn(List.of(qrFileVO));
-        doReturn(new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A})
-                .when(fileService).downloadToBytes("qr-file-001");
+        String payload = java.util.Base64.getEncoder().encodeToString("{\"paths\":\"/api/imaging/v1/stl-list\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String target = "http://view.yigongbao.com.cn:8080/#/aiView?kv=" + payload + "&orderId=" + ORDER_ID;
+        var original = new java.io.ByteArrayOutputStream();
+        com.google.zxing.client.j2se.MatrixToImageWriter.writeToStream(
+                new com.google.zxing.qrcode.QRCodeWriter().encode(target, com.google.zxing.BarcodeFormat.QR_CODE, 256, 256), "PNG", original);
+        doReturn(original.toByteArray()).when(fileService).downloadToBytes("qr-file-001");
         order = new OrderMainEntity();
         order.setId(ORDER_ID);
         order.setOrderType(1);
         order.setStatus(FlowStatusEnum.DESIGN_IN_PROGRESS.getValue());
         order.setDesignerId(USER_ID);
         order.setOrderCode("ORD-001");
+        order.setPublicOrderCode("PUBLIC-01");
         order.setPatientName("零五");
         when(designQueryHelper.checkDesignPhase(ORDER_ID)).thenReturn(order);
 
         pkg = new DesignPackageEntity();
         pkg.setId(PACKAGE_ID);
         pkg.setOrderId(ORDER_ID);
-        pkg.setPackageCode("PKG-001");
+        pkg.setPackageCode("ORD-001-001");
+        pkg.setPackageSeq(1);
         pkg.setUpdateTime(LocalDateTime.now().minusDays(1));
         when(packageService.getOne(any(LambdaQueryWrapper.class), eq(false))).thenReturn(pkg);
 
@@ -265,6 +271,13 @@ class DesignDocServiceImplTest {
         drawing.setPackageId(PACKAGE_ID);
         drawing.setVersion("A/1");
         drawing.setVersionSeq(1);
+        drawing.setSourceType(StatusConstants.SOURCE_TYPE_AUTO);
+        drawing.setRevisedFileId("old-revision");
+        drawing.setRevisedFileUrl("https://storage/revision");
+        FileVO revision = new FileVO();
+        revision.setId("old-revision");
+        revision.setFileType("application/pdf");
+        when(fileService.listByIds(List.of("old-revision"))).thenReturn(List.of(revision));
         drawing.setTemplateFileId("drawing-1");
         drawing.setTemplateFileUrl("http://storage/drawing.xlsx");
         drawing.setIsConfirmed(1);
@@ -279,6 +292,42 @@ class DesignDocServiceImplTest {
             assertEquals(1, versions.size());
             assertEquals("A/1", versions.get(0).getVersion());
             assertEquals("drawing-1", versions.get(0).getTemplateFileId());
+            assertEquals(Boolean.TRUE, versions.get(0).getTemplateWorkbook());
+            assertEquals(Boolean.FALSE, versions.get(0).getRevisedWorkbook());
+        }
+    }
+
+    @Test
+    void listDrawingVersionsKeepsTheOtherDocumentWhenOneRegistrationIsMissing() {
+        String template = "https://storage/ORD-001/template.xlsx";
+        String revision = "https://storage/ORD-001/revision.pdf";
+        var drawing = drawing(PACKAGE_ID, "17.1", 5L, 1);
+        drawing.setTemplateFileId("obsolete");
+        drawing.setTemplateFileUrl(template);
+        drawing.setRevisedFileId(null);
+        drawing.setRevisedFileUrl(revision);
+        var file = new FileVO();
+        file.setId("registered-revision");
+        file.setFileName("ORD-001-revision.pdf");
+        file.setFileType("application/pdf");
+        when(orderMainService.getById(ORDER_ID)).thenReturn(order);
+        when(packageService.getById(PACKAGE_ID)).thenReturn(pkg);
+        when(drawingService.listVersions(PACKAGE_ID)).thenReturn(List.of(drawing));
+        when(fileService.getMetadataByUrl(revision)).thenReturn(file);
+        when(fileService.listByIds(List.of(file.getId()))).thenReturn(List.of(file));
+        when(fileService.createDisplayPreviewUrl(file.getId(), revision, "PUBLIC-01-revision.pdf", false))
+                .thenReturn("/preview/revision");
+        when(fileService.createDisplayUrl(file.getId(), revision, "PUBLIC-01-revision.pdf"))
+                .thenReturn("/download/revision");
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(USER_ID);
+            var version = docService.listDrawingVersions(ORDER_ID, PACKAGE_ID).get(0);
+            assertNull(version.getTemplateFileUrl());
+            assertNull(version.getTemplateFileId());
+            assertEquals(file.getId(), version.getRevisedFileId());
+            assertEquals("/preview/revision", version.getRevisedFileUrl());
+            assertEquals("/download/revision", version.getRevisedDownloadUrl());
+            assertEquals(Boolean.FALSE, version.getRevisedWorkbook());
         }
     }
 
@@ -423,6 +472,7 @@ class DesignDocServiceImplTest {
                 assertNotNull(result);
                 assertEquals("A/1", result.getVersion());
                 assertEquals("file-001", result.getFileId());
+                assertEquals(Boolean.TRUE, result.getTemplateWorkbook());
                 assertEquals(0, result.getIsConfirmed());
                 verify(instructionService).save(argThat(e -> Integer.valueOf(0).equals(e.getIsConfirmed())));
             }
@@ -596,7 +646,7 @@ class DesignDocServiceImplTest {
                 when(productService.list(any(LambdaQueryWrapper.class))).thenReturn(List.of(new DesignProductEntity()));
                 when(productFileService.listByProductIds(any())).thenReturn(List.of(buildProductFile()));
                 when(screenshotService.listFileIdsByPackageFileIds(any())).thenReturn(Collections.emptyMap());
-                when(drawingBuilder.build(any())).thenReturn(new byte[]{4, 5, 6});
+                when(drawingBuilder.build(any())).thenCallRealMethod();
                 when(fileService.uploadBytes(any(), any(), any())).thenReturn(mockFileVO);
                 when(drawingService.save(any())).thenReturn(true);
 
@@ -612,8 +662,45 @@ class DesignDocServiceImplTest {
                         "FRONTEND_FILE".equals(ctx.getQrSource())
                                 && ctx.getQrBytes() != null
                                 && ctx.getQrBytes().length > 0));
+                var context = org.mockito.ArgumentCaptor.forClass(DrawingExcelBuilder.BuildContext.class);
+                verify(drawingBuilder).build(context.capture());
+                assertEquals("PUBLIC-01", context.getValue().getOrderCode());
+                assertEquals("PUBLIC-01-001", context.getValue().getPackageCode());
+                assertDrawingViewerTarget();
                 verify(fileService).downloadToBytes("qr-file-001");
             }
+        }
+
+        @Test
+        void unreadableUploadedQrCannotTriggerRepeatedRegenerationOrReplaceConfirmedState() throws Exception {
+            when(orderMainService.getById(ORDER_ID)).thenReturn(order);
+            when(productService.count(any())).thenReturn(1L);
+            var existing = new DesignDrawingEntity();
+            existing.setVersionSeq(1);
+            existing.setVersion("A/1");
+            existing.setGenerateTime(LocalDateTime.now());
+            existing.setTemplateFileId("cached");
+            existing.setIsConfirmed(0);
+            when(drawingService.getLatestVersion(PACKAGE_ID)).thenReturn(existing);
+            when(packageService.getById(PACKAGE_ID)).thenReturn(pkg);
+            when(designProductMapper.getLatestUpdateTime(PACKAGE_ID)).thenReturn(existing.getGenerateTime().minusDays(1));
+            when(fileService.downloadToBytes("qr-file-001")).thenReturn(new byte[]{1, 2, 3});
+            assertEquals("cached", docService.getDrawingPreviewUrl(ORDER_ID, PACKAGE_ID).getFileId());
+            assertEquals("cached", docService.getDrawingPreviewUrl(ORDER_ID, PACKAGE_ID).getFileId());
+            verify(drawingBuilder, never()).build(any());
+            verify(drawingService, never()).updateById(any());
+        }
+
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.ValueSource(strings = {"", "relative/#/aiView", "order:42"})
+        void refusesToGenerateDrawingWhenNoValidViewerTargetIsAvailable(String configuration) throws Exception {
+            when(orderMainService.getById(ORDER_ID)).thenReturn(order);
+            when(productService.count(any())).thenReturn(1L);
+            when(configService.getConfigValue(SystemConfigKeyEnum.IMAGING_VIEWER_BASE_URL.getKey())).thenReturn(configuration);
+            when(fileService.downloadToBytes("qr-file-001")).thenReturn(new byte[]{1, 2, 3});
+            assertTrue(assertThrows(BusinessException.class, () -> docService.getDrawingPreviewUrl(ORDER_ID, PACKAGE_ID)).getMessage().contains("阅片器"));
+            verify(drawingBuilder, never()).build(any());
+            verify(fileService, never()).uploadBytes(any(), any(), any());
         }
 
         @Test
@@ -631,7 +718,7 @@ class DesignDocServiceImplTest {
                         .thenReturn(List.of(new DesignProductEntity()));
                 when(productFileService.listByProductIds(any())).thenReturn(Collections.emptyList());
                 when(screenshotService.listFileIdsByPackageFileIds(any())).thenReturn(Collections.emptyMap());
-                when(drawingBuilder.build(any())).thenReturn(new byte[]{4, 5, 6});
+                when(drawingBuilder.build(any())).thenCallRealMethod();
                 when(fileService.uploadBytes(any(), any(), any())).thenReturn(mockFileVO);
                 when(drawingService.save(any())).thenReturn(true);
 
@@ -642,8 +729,38 @@ class DesignDocServiceImplTest {
                         "BACKEND_FALLBACK".equals(ctx.getQrSource())
                                 && ctx.getQrBytes() != null
                                 && ctx.getQrBytes().length > 0));
+                assertDrawingViewerTarget();
                 verify(drawingService).save(argThat(e -> e.getQrFileId() == null));
                 verify(fileService, never()).downloadToBytes(anyString());
+            }
+        }
+
+        private void assertDrawingViewerTarget() throws Exception {
+            var bytes = ArgumentCaptor.forClass(byte[].class);
+            verify(fileService).uploadBytes(bytes.capture(), anyString(), anyString());
+            try (var workbook = new org.apache.poi.xssf.usermodel.XSSFWorkbook(
+                    new java.io.ByteArrayInputStream(bytes.getValue()))) {
+                var qr = workbook.getSheetAt(0).getDrawingPatriarch().getShapes().stream()
+                        .filter(org.apache.poi.xssf.usermodel.XSSFPicture.class::isInstance)
+                        .map(org.apache.poi.xssf.usermodel.XSSFPicture.class::cast)
+                        .filter(pic -> pic.getClientAnchor().getCol1() == 12 && pic.getClientAnchor().getRow1() == 0)
+                        .findFirst().orElseThrow();
+                var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(qr.getPictureData().getData()));
+                var bitmap = new com.google.zxing.BinaryBitmap(new com.google.zxing.common.HybridBinarizer(
+                        new com.google.zxing.client.j2se.BufferedImageLuminanceSource(image)));
+                String link = new com.google.zxing.qrcode.QRCodeReader().decode(bitmap).getText();
+                assertTrue(link.startsWith("http://viewer/#/aiView?kv="));
+                assertTrue(link.endsWith("&orderId=" + ORDER_ID));
+                String kv = link.substring(link.indexOf("?kv=") + 4, link.indexOf("&orderId="));
+                var payload = new com.fasterxml.jackson.databind.ObjectMapper().readTree(java.util.Base64.getDecoder().decode(kv));
+                for (String route : List.of("dcm", "stl", "mark")) {
+                    var request = payload.path("paths").path(route + "Path");
+                    assertEquals("/api/imaging/v1/" + route, request.path("path").asText());
+                    assertEquals("post", request.path("type").asText());
+                    if (!"mark".equals(route)) assertEquals(ORDER_ID.longValue(), request.path("params").path("orderId").asLong());
+                    else assertTrue(request.path("params").isObject() && request.path("params").isEmpty());
+                }
+                assertEquals("", payload.at("/token/Authorization").textValue());
             }
         }
 
@@ -770,6 +887,9 @@ class DesignDocServiceImplTest {
                 latest.setSourceType(com.yigongbao.common.constant.StatusConstants.SOURCE_TYPE_MANUAL);
                 latest.setGenerateTime(generateTime);
                 latest.setTemplateFileId("manual-file");
+                FileVO metadata = new FileVO();
+                metadata.setFileExt("PDF");
+                when(fileService.listByIds(List.of("manual-file"))).thenReturn(List.of(metadata));
                 latest.setQrFileId("old-qr-file");
 
                 when(orderMainService.getById(ORDER_ID)).thenReturn(order);
@@ -782,6 +902,7 @@ class DesignDocServiceImplTest {
                 DocItemVO result = docService.getDrawingPreviewUrl(ORDER_ID, PACKAGE_ID);
 
                 assertEquals("manual-file", result.getFileId());
+                assertEquals(Boolean.FALSE, result.getTemplateWorkbook());
                 verify(drawingBuilder, never()).build(any());
                 verify(drawingService, never()).updateById(any());
                 verify(drawingService, never()).save(any());

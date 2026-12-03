@@ -40,7 +40,7 @@ class TransactionalFileUploadTest {
 
     @BeforeEach
     void useLibraryUploaderWithIsolatedStorage() {
-        service = new FileServiceImpl(storageService, recorder, properties, mock(FileUploadConfigProvider.class), null);
+        service = new FileServiceImpl(storageService, recorder, properties, mock(FileUploadConfigProvider.class), null, null);
         when(properties.getMaxFileSize()).thenReturn(1024L);
         FileWrapper wrapper = mock();
         when(wrapper.getName()).thenReturn("申请单.xlsx");

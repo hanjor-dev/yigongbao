@@ -153,6 +153,7 @@ class DesignWorkorderServiceImplTest {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(id);
         order.setOrderCode("ORD-" + id);
+        order.setPublicOrderCode("PUBLIC-" + id);
         order.setStatus(10);
         order.setPhase(20);
         order.setOrderType(1);
@@ -502,7 +503,7 @@ class DesignWorkorderServiceImplTest {
 
             assertNotNull(vo);
             assertEquals(10L, vo.getId());
-            assertEquals("ORD-10", vo.getOrderCode());
+            assertEquals("PUBLIC-10", vo.getOrderCode());
             assertEquals(0, vo.getProvideUdi());
             assertEquals("设计师备注内容", vo.getDesignerRemark());
         }

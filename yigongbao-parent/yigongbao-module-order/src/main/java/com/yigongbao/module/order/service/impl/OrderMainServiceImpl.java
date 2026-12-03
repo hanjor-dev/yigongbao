@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.module.basic.file.service.OrderFileDisplay;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -284,8 +285,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             // 追加其他过滤条件
             // orderCode 参数：多字段模糊搜索（含重建项目名称）
             if (StrUtil.isNotBlank(dto.getOrderCode())) {
-                wrapper.and(w -> w.like(OrderMainEntity::getOrderCode, dto.getOrderCode())
-                        .or().like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode())
+                wrapper.and(w -> w.like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode())
                         .or().like(OrderMainEntity::getOrgName, dto.getOrderCode())
                         .or().like(OrderMainEntity::getOperatorName, dto.getOrderCode())
                         .or().like(OrderMainEntity::getHospitalName, dto.getOrderCode())
@@ -377,6 +377,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             throw new IllegalArgumentException("订单及订单ID不能为空");
         }
         OrderListVO vo = orderQueryHelper.toOrderListVO(order);
+        // The backup manifest preserves the original snapshot and revision contract.
+        vo.setOrderCode(order.getOrderCode());
         orderQueryHelper.fillRebuildProjectList(java.util.List.of(vo));
         orderConvert.fillAuditInfo(order, vo);
         return vo;
@@ -448,7 +450,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 查询当前可执行的动作列表，用于前端按钮展示
         vo.setAvailableActions(flowFacade.getAvailableActions(entity.getId()));
         // 查询订单关联的影像文件列表
-        fillOrderFiles(vo, id);
+        fillOrderFiles(vo, id, entity.getOrderCode());
         // 填充审核信息
         orderConvert.fillAuditInfo(entity, vo);
         return vo;
@@ -480,7 +482,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 查询当前可执行的动作列表，用于前端按钮展示
         vo.setAvailableActions(flowFacade.getAvailableActions(order.getId()));
         // 查询订单关联的影像文件列表
-        fillOrderFiles(vo, orderId);
+        fillOrderFiles(vo, orderId, order.getOrderCode());
         return vo;
     }
 
@@ -536,7 +538,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 排除不可变更字段后复制属性
         entity.setProvideUdi(OrderDataValidator.resolveProvideUdi(
                 entity.getOrderType(), dto.getProvideUdi(), entity.getProvideUdi()));
-        BeanUtils.copyProperties(dto, entity, "provideUdi", "id", "orderCode", "phase", "status", "createTime", "updateTime", "createBy", "updateBy", "version");
+        BeanUtils.copyProperties(dto, entity, "provideUdi", "id", "orderCode", "publicOrderCode", "phase", "status", "createTime", "updateTime", "createBy", "updateBy", "version");
         // hospitalId 变更时同步更新地区冗余字段
         if (dto.getHospitalId() != null) {
             Long currentUserId = getCurrentUserId();
@@ -1364,7 +1366,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
      * @param vo 订单详情 VO
      * @param orderId 订单ID
      */
-    private void fillOrderFiles(OrderDetailVO vo, Long orderId) {
+    private void fillOrderFiles(OrderDetailVO vo, Long orderId, String realCode) {
         // 查询订单关联的所有文件记录
         List<OrderFileEntity> orderFiles = orderFileMapper.selectList(
                 new LambdaQueryWrapper<OrderFileEntity>()
@@ -1386,6 +1388,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             if (fileVO == null) {
                 continue;
             }
+            fileVO = OrderFileDisplay.project(fileService, fileVO, realCode, vo.getPublicOrderCode());
             OrderDetailVO.OrderFileVO file = toOrderFileVO(orderFile, fileVO);
             if (FileBizTypeEnum.IMAGE_DATA.getDictCode().equals(orderFile.getFileCategory())) {
                 imageDataFiles.add(file);
@@ -1445,6 +1448,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
     private OrderDetailVO toOrderDetailVO(OrderMainEntity entity) {
         OrderDetailVO vo = new OrderDetailVO();
         BeanUtils.copyProperties(entity, vo);
+        vo.setOrderCode(entity.getPublicOrderCode());
         // 补充展示名称字段（通过 OrderQueryHelper 统一翻译，与列表 VO 保持一致）
         orderQueryHelper.fillDisplayNames(entity, vo);
         return vo;
@@ -1488,6 +1492,9 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             throw new BusinessException(ErrorCodeEnum.UNAUTHORIZED);
         }
         try {
+            UserEntity current = userService.getById(currentUserId);
+            if (current != null) config.retainExtensions(current.getOrderColumnSettings(),
+                source -> objectMapper.readValue(source, OrderColumnConfigVO.class));
             config = orderQueryHelper.mergeWithDefault(config, orderQueryHelper.getSystemDefaultColumnConfig());
             config.setVersion(com.yigongbao.common.constant.ColumnConfigConstants.CURRENT_VERSION);
             // 序列化为 JSON 字符串
@@ -1512,10 +1519,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         if (currentUserId == null) {
             throw new BusinessException(ErrorCodeEnum.UNAUTHORIZED);
         }
-        UserEntity user = new UserEntity();
-        user.setId(currentUserId);
-        user.setOrderColumnSettings(null);
-        userService.updateById(user);
+        userService.update(new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<UserEntity>()
+                .eq(UserEntity::getId, currentUserId).set(UserEntity::getOrderColumnSettings, null));
     }
 
     /**

@@ -57,4 +57,10 @@ class WarehouseColumnConfigControllerTest {
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(warehouseService);
     }
+    @Test
+    void resetClearsCurrentUserPreference() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/production/warehouse/column-config"))
+                .andExpect(status().isOk());
+        verify(warehouseService).resetColumnConfig();
+    }
 }

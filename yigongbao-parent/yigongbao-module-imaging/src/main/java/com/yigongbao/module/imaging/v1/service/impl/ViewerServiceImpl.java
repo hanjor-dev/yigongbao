@@ -2,6 +2,8 @@ package com.yigongbao.module.imaging.v1.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.io.FileUtil;
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
+import com.yigongbao.module.order.service.OrderMainService;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.constant.DictCodeConstants;
@@ -57,6 +59,7 @@ public class ViewerServiceImpl implements ViewerService {
     private final DesignPackageFileService designPackageFileService;
     private final PartColorMapper partColorMapper;
     private final FileService fileService;
+    private final OrderMainService orderMainService;
     private final DesignScreenshotService screenshotService;
     private final DesignModelService designModelService;
 
@@ -113,10 +116,12 @@ public class ViewerServiceImpl implements ViewerService {
                 .collect(Collectors.toList());
         Map<String, FileVO> fileMap = fileService.listByIds(fileIds).stream()
                 .collect(Collectors.toMap(FileVO::getId, f -> f));
+        var order = orderMainService.getById(orderId);
         return orderFiles.stream()
                 .map(of -> fileMap.get(of.getFileId()))
                 .filter(f -> f != null && StrUtil.isNotBlank(f.getFileUrl()))
-                .map(FileVO::getFileUrl)
+                .map(f -> DesignDisplayFiles.url(fileService, order, f.getFileUrl(), f.getId(), DesignDisplayFiles.fileName(order, f.getFileName())))
+                .filter(java.util.Objects::nonNull)
                 .collect(Collectors.toList());
     }
 
@@ -145,16 +150,17 @@ public class ViewerServiceImpl implements ViewerService {
         Map<Long, List<DesignPackageFileEntity>> filesByPackage = allFiles.stream()
                 .collect(Collectors.groupingBy(DesignPackageFileEntity::getPackageId));
 
+        var order = orderMainService.getById(orderId);
         List<ViewerStlVO.StlGroupVO> groups = packages.stream().map(pkg -> {
             ViewerStlVO.StlGroupVO group = new ViewerStlVO.StlGroupVO();
-            group.setGroupId(pkg.getPackageCode());
-            group.setGroupName(FileUtil.mainName(pkg.getFileName()));
+            group.setGroupId(DesignDisplayFiles.packageCode(order, pkg));
+            group.setGroupName(group.getGroupId());
             List<DesignPackageFileEntity> pkgFiles = filesByPackage.getOrDefault(pkg.getId(), List.of());
             group.setStls(pkgFiles.stream().map(f -> {
                 ViewerStlVO.StlItemVO item = new ViewerStlVO.StlItemVO();
                 item.setId(f.getId().toString());
-                item.setStlName(f.getFileName());
-                item.setUrl(f.getFileUrl());
+                item.setStlName(DesignDisplayFiles.fileName(order, f.getFileName()));
+                item.setUrl(DesignDisplayFiles.url(fileService, order, f.getFileUrl(), f.getFileId(), item.getStlName()));
                 PartColorEntity color = colorMap.get(FileUtil.mainName(f.getFileName()));
                 if (color != null) {
                     item.setColor(color.getColorCode());
@@ -187,14 +193,15 @@ public class ViewerServiceImpl implements ViewerService {
         }
         Map<String, FileVO> fileMap = fileService.listByIds(fileIds).stream()
                 .collect(Collectors.toMap(FileVO::getId, f -> f));
+        var order = orderMainService.getById(orderId);
         return models.stream()
                 .filter(m -> StrUtil.isNotBlank(m.getFileId()))
                 .map(m -> fileMap.get(m.getFileId()))
                 .filter(f -> f != null && StrUtil.isNotBlank(f.getFileUrl()))
                 .map(f -> {
                     StlFileVO vo = new StlFileVO();
-                    vo.setStlName(f.getFileName());
-                    vo.setUrl(f.getFileUrl());
+                    vo.setStlName(DesignDisplayFiles.fileName(order, f.getFileName()));
+                    vo.setUrl(DesignDisplayFiles.url(fileService, order, f.getFileUrl(), f.getId(), vo.getStlName()));
                     return vo;
                 })
                 .collect(Collectors.toList());
@@ -206,17 +213,20 @@ public class ViewerServiceImpl implements ViewerService {
             log.warn("groupId 或 modelFileId 为空，无法关联截图");
             throw new BusinessException(ErrorCodeEnum.MISSING_PARAMETER, "groupId, modelFileId");
         }
-        // 通过 groupId(packageCode) 查询 packageId（packageCode 全局唯一）
-        DesignPackageEntity pkg = designPackageService.getOne(
-                new LambdaQueryWrapper<DesignPackageEntity>()
-                        .eq(DesignPackageEntity::getPackageCode, groupId)
-                        .last("LIMIT 1"));
-        if (pkg == null) {
-            log.warn("数据包不存在, groupId={}", groupId);
+        long id;
+        try {
+            id = Long.parseLong(modelFileId);
+        } catch (NumberFormatException invalid) {
             throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND);
         }
-        // 复用现有的截图服务（关联到 packageId + packageFileId）
-        screenshotService.saveScreenshot(pkg.getId(), Long.valueOf(modelFileId), file);
+        var model = designPackageFileService.getById(id);
+        var pkg = model == null ? null : designPackageService.getById(model.getPackageId());
+        if (pkg == null) throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND);
+        var order = orderMainService.getById(pkg.getOrderId());
+        if (order == null || !(groupId.equals(pkg.getPackageCode()) || groupId.equals(DesignDisplayFiles.packageCode(order, pkg)))) {
+            throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND);
+        }
+        screenshotService.saveScreenshot(pkg.getId(), id, file);
         log.info("保存标注截图: packageId={}, packageFileId={}, fileName={}",
             pkg.getId(), modelFileId, file.getOriginalFilename());
     }

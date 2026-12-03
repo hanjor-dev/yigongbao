@@ -340,83 +340,35 @@ sudo mysql --protocol=SOCKET -u root -p -D yigongbao -e "SELECT COUNT(*) AS tabl
 
 与源数据核对表数、关键行数，检查存储过程、视图和事件的 `DEFINER` 是否在新实例有效。按第 3 步用 `runtime.env` 中的现有账号和密码验收，不在这里创建或替换账号。验证失败先停下。旧容器数据保持原样。
 
-### 从发布目录依次执行待应用的 SQL
+### 按仓库编号执行生产增量 SQL
 
-**恢复最新备份就是业务库初始化。** 备份单独保存在回退目录中，不放进下面的 SQL 队列。旧 `ddl.sql` 和 `init.sql` 不参与生产恢复，也不要对已恢复的业务库再次跑建库种子脚本。
+[当前发布 SQL 清单](../../update_deploy_sql/README.md)列出 09 至 13 的适用条件。生产使用停写后取得的恢复点和目标库已执行记录，只选择本次所需增量。2026-11-29 的发布记录列出了当时已执行的 01 至 08，可用于比对。新演练库从[当前结构和种子](REHEARSAL_RUNBOOK.md)初始化。
 
-1. 在构建机新建 `yigongbao-release-sql/`，只放本次核准、源库尚未执行且目标版本需要执行的 SQL。用三个数字加连字符表示依赖顺序，例如 `010-backup-module.sql`、`020-model-remark.sql`。文件数和名称由发布决定，这两个只是示例。不要把整个历史 migration 目录或汇总脚本的子脚本一起复制进去。
-2. 审查每份 SQL 是针对业务库 `yigongbao` 的变更，检查是否有 `USE`、写死的库名前缀、全局操作或外部依赖。需要先预览、复核数据再另行启用写入的维修脚本，不放进这批自动执行队列。
-3. 在该目录的父目录用 PowerShell 上传。每次发布使用一个全新上传目录；同名远端目录如已存在，先核对并另选新目录，避免混入上次脚本。
+在停写前核对待执行编号、目标库结构和回填结果。在构建机仅上传本批次所选的编号，并保存输出的 SHA256。在此停写阶段只安排具备前置条件的增量；11 号在可归一化列配置的新服务和客户端发布后单独成批，旧写入方全部退出后再开放配置保存。
 
 ```powershell
-$target = Read-Host '已核实的生产 SSH 目标，格式 用户@主机'
-scp -r ./yigongbao-release-sql "${target}:~/"
-if ($LASTEXITCODE -ne 0) { throw 'SQL upload failed' }
+$numbers = ((Read-Host '输入本批已核准的增量编号，以逗号分隔') -split ',').Trim()
+./deploy/native/upload-release-sql.ps1 -Target $target -Mode upgrade -Numbers $numbers
 ```
 
-在服务器把上传内容复制到本次发布专用的 root 目录。这里的 `BACKUP` 是第 2 步创建、第 6 步填写的回退目录路径。若本次没有待执行脚本，仅建立空的 `sql/`，跳过下面的复制。
+在第 6 步恢复最新备份并比对关键行数后，保持 Java 停止。以下在生产 SSH Bash 逐块执行。将上传好的批次保存在本次回退目录，目录已存在时停止并核对，避免混入旧批次。
 
 ```bash
-sudo install -d -o root -g root -m 0700 "$BACKUP/sql"
-sudo bash -c 'umask 077; cp -R -P "$1/." "$2/sql/"' bash "$HOME/yigongbao-release-sql" "$BACKUP"
+read -r -p '上传输出的目录名（仅 yigongbao-sql- 开头的最后一段）: ' batch
+[[ "$batch" =~ ^yigongbao-sql-[0-9a-f]{32}$ ]] &&
+sudo mkdir -m 0700 "$BACKUP/sql" &&
+sudo cp -r "$HOME/$batch/." "$BACKUP/sql/" &&
+sudo bash "$BACKUP/sql/run-release-sql.sh" upgrade plan yigongbao
 ```
 
-先以 `plan` 模式核对文件名、顺序和 SHA256，并与已审查的发布包比对。确认原生库已从最新备份恢复、源库与目标库身份已核实、应用仍停止写入后，把首行的 `plan` 改为 `apply`，原样执行整个代码块。每次提示输入原生 MySQL root 新强密码。编号必须唯一。第一份失败即停止，单个文件中的 MySQL DDL 仍可能已提交。
+逐项比对输出和本地记录。通过后在交互终端执行，每次提示输入**原生实例**的 root 原密码。
 
 ```bash
-sudo bash -s -- plan "$BACKUP" <<'BASH'
-set -euo pipefail
-export LC_ALL=C
-umask 077
-mode=$1
-release_dir=$2
-case "$mode" in plan|apply) ;; *) exit 2 ;; esac
-cd "$release_dir/sql"
-shopt -s nullglob dotglob
-files=(*)
-if (("${#files[@]}" == 0)); then
-  echo '本次没有待执行 SQL'
-  exit 0
-fi
-declare -A seen
-for file in "${files[@]}"; do
-  if [[ ! -f "$file" || -L "$file" || ! "$file" =~ ^[0-9]{3}-[A-Za-z0-9][A-Za-z0-9._-]*\.sql$ ]]; then
-    printf '无效的发布文件：%s\n' "$file" >&2
-    exit 1
-  fi
-  prefix=${file%%-*}
-  if [[ ${seen[$prefix]+used} ]]; then
-    printf '重复编号：%s\n' "$prefix" >&2
-    exit 1
-  fi
-  seen[$prefix]=1
-  sha256sum -- "$file"
-done
-[[ "$mode" == apply ]] || exit 0
-
-mysql_cmd=(mysql --protocol=SOCKET -u root -p --default-character-set=utf8mb4 -D yigongbao)
-"${mysql_cmd[@]}" -e 'SELECT DATABASE(), @@hostname, @@port;'
-log_dir="$release_dir/migration-run"
-if ! mkdir -m 0700 "$log_dir"; then
-  echo '此发布已有执行记录，先核对状态，禁止直接重跑' >&2
-  exit 1
-fi
-for file in "${files[@]}"; do
-  sha256sum -- "$file" >> "$log_dir/checksums.txt"
-  printf 'START\t%s\t%s\n' "$(date -Is)" "$file" >> "$log_dir/status.tsv"
-  if "${mysql_cmd[@]}" < "$file" > "$log_dir/$file.log" 2>&1; then
-    printf 'OK\t%s\t%s\n' "$(date -Is)" "$file" >> "$log_dir/status.tsv"
-    printf '完成：%s\n' "$file"
-  else
-    printf 'FAIL\t%s\t%s\n' "$(date -Is)" "$file" >> "$log_dir/status.tsv"
-    printf '执行中止，查看：%s\n' "$log_dir/$file.log" >&2
-    exit 1
-  fi
-done
-BASH
+sudo bash "$BACKUP/sql/run-release-sql.sh" upgrade apply yigongbao
+sudo cat "$BACKUP/sql/migration-run/status.tsv"
 ```
 
-检查 `$BACKUP/migration-run/status.tsv` 和每份 SQL 的日志，再做本次发布规定的结构、行数和业务校验。退出码为 0 只代表 SQL 执行成功，脚本若返回 `NEEDS_REVIEW` 等业务状态，仍要处理。例如 COS 回填出现该状态时，应核对真实 Bucket 并保持 COS 删除关闭。失败时保留日志，查清已提交改动，再决定恢复整份备份还是制作单独的后续变更批次。不要删除执行记录后盲目重跑。
+每个文件单独记录 START、OK 或 FAIL，首个错误即中止。逐份检查同目录的日志和脚本输出，验证新增结构、权限和业务状态。出现 `NEEDS_REVIEW` 时核对真实 COS Bucket，继续关闭删除。DDL 可能已部分提交；失败时保留批次和日志，根据已有变更修复或恢复到新空库后重新演练，禁止直接重跑。
 
 **再恢复原生 Redis 7.4.9**。先确认 `/etc/redis-yigongbao/redis.conf` 中是 `appendonly no`，让首次启动从 RDB 加载；目标目录若已有 RDB 或 AOF，先查明来源，不能覆盖。检查版本、校验和与文件头后再恢复。
 

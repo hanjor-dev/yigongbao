@@ -32,11 +32,12 @@ class ProductLedgerExcelBuilderTest {
     @Test
     void buildWritesExactTwentyTwoColumnLedgerContract() throws Exception {
         Map<String, Object> data = emptyLedgerData();
-        data.put("order_code", "ORD-20260807-001");
+        data.put("order_code", "PUBLIC-007");
+        data.put("real_order_code", "ORD-20260807-001");
         data.put("order_create_time", LocalDateTime.of(2026, 1, 1, 9, 0));
         data.put("print_start_time", LocalDateTime.of(2026, 8, 7, 14, 35, 20));
         data.put("product_no", "P-001");
-        data.put("file_name", "patient.v2.stl");
+        data.put("file_name", "ORD-20260807-001-patient.v2.stl");
         data.put("product_name", "导板");
         data.put("spec_name", "L");
         data.put("color_name", "  白色 ");
@@ -71,10 +72,10 @@ class ProductLedgerExcelBuilderTest {
             assertEquals(2, sheet.getLastRowNum() + 1, "一万条以内不应添加额外标题行");
             assertEquals(CellType.NUMERIC, dataRow.getCell(0).getCellType());
             assertEquals(1d, dataRow.getCell(0).getNumericCellValue());
-            assertEquals("ORD-20260807-001", dataRow.getCell(1).getStringCellValue());
+            assertEquals("PUBLIC-007", dataRow.getCell(1).getStringCellValue());
             assertEquals("2026年8月7日", dataRow.getCell(2).getStringCellValue());
             assertEquals("P-001", dataRow.getCell(3).getStringCellValue());
-            assertEquals("patient.v2", dataRow.getCell(4).getStringCellValue());
+            assertEquals("PUBLIC-007-patient.v2", dataRow.getCell(4).getStringCellValue());
             assertEquals("导板", dataRow.getCell(5).getStringCellValue());
             assertEquals("L", dataRow.getCell(6).getStringCellValue());
             assertEquals("白色树脂", dataRow.getCell(7).getStringCellValue());

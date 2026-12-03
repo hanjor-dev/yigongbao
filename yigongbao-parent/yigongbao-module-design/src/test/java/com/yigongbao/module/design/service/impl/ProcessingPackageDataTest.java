@@ -31,6 +31,8 @@ class ProcessingPackageDataTest {
     void issuedLegacyPackageRetainsProductProgressAlongsideUnissuedAndArchivedPackages() {
         var order = new OrderMainEntity();
         order.setId(1L);
+        order.setOrderCode("ORD");
+        order.setPublicOrderCode("PUBLIC");
         var issued = pkg(10L);
         var unissued = pkg(11L);
         var archived = pkg(12L);
@@ -56,7 +58,7 @@ class ProcessingPackageDataTest {
         assertTrue(summaries.get(10L).locked());
         assertEquals(1, summaries.get(10L).count());
         assertEquals(Set.of(66L), summaries.get(10L).filledFiles());
-        assertEquals("包 ORD-11：请先填写并保存加工申请单", summaries.get(11L).issue());
+        assertEquals("包 PUBLIC-11：请先填写并保存加工申请单", summaries.get(11L).issue());
         assertFalse(summaries.get(11L).locked());
         assertTrue(summaries.get(12L).complete());
         verifyNoInteractions(docs, files, formats);
@@ -66,23 +68,25 @@ class ProcessingPackageDataTest {
     void activeDraftProgressUsesCurrentHeaderAndReportsPackageSpecificRequirements() {
         var order = new OrderMainEntity();
         order.setId(1L);
+        order.setOrderCode("ORD");
+        order.setPublicOrderCode("PUBLIC");
         order.setHospitalName("新医院");
         var stale = new ProcessingApplicationEntity();
         stale.setPackageId(4L);
         stale.setId(14L);
         stale.setStatus("DRAFT");
-        stale.setHeaderSnapshot("{}");
+        stale.setHeaderSnapshot("{\"orderCode\":\"ORD\"}");
         var current = new ProcessingApplicationEntity();
         current.setPackageId(5L);
         current.setId(15L);
         current.setStatus("DRAFT");
-        current.setHeaderSnapshot("{\"hospitalName\":\"新医院\"}");
+        current.setHeaderSnapshot("{\"orderCode\":\"PUBLIC\",\"hospitalName\":\"新医院\"}");
         when(apps.selectList(any())).thenReturn(List.of(stale, current));
 
         var summaries = data.summaries(order, List.of(pkg(4L), pkg(5L)), Map.of(), false);
 
         assertTrue(summaries.get(4L).issue().contains("表头已变化"));
-        assertEquals("包 ORD-5：请填写加工明细", summaries.get(5L).issue());
+        assertEquals("包 PUBLIC-5：请填写加工明细", summaries.get(5L).issue());
         verify(formats).auxiliaryExtensions();
         verify(apps).selectList(any());
         verify(items).selectList(any());
@@ -92,13 +96,15 @@ class ProcessingPackageDataTest {
     void validDraftCanBeDisplayedBeforeConfirmationAndStaleDeliveryHidesIt() {
         var order = new OrderMainEntity();
         order.setId(1L);
+        order.setOrderCode("ORD");
+        order.setPublicOrderCode("PUBLIC");
         order.setExpectedDeliveryDate(java.time.LocalDateTime.of(2026, 11, 30, 14, 0));
         var app = new ProcessingApplicationEntity();
         app.setPackageId(4L);
         app.setId(14L);
         app.setRevision(2);
         app.setStatus("DRAFT");
-        app.setHeaderSnapshot("{}");
+        app.setHeaderSnapshot("{\"orderCode\":\"ORD\"}");
         app.setDeliveryTime(order.getExpectedDeliveryDate());
         var model = new DesignPackageFileEntity();
         model.setId(44L);
@@ -150,6 +156,7 @@ class ProcessingPackageDataTest {
     private static DesignPackageEntity pkg(long id) {
         var pkg = new DesignPackageEntity();
         pkg.setId(id);
+        pkg.setOrderId(1L);
         pkg.setPackageCode("ORD-" + id);
         return pkg;
     }

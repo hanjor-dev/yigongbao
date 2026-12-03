@@ -44,19 +44,17 @@ import com.yigongbao.module.system.config.service.ConfigService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.io.ClassPathResource;
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.imageio.ImageIO;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -128,17 +126,27 @@ public class DesignDocServiceImpl implements DesignDocService {
             var order = checkDesignMutationPhase(orderId, pkg);
             if (PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())
                     && productService.countByPackageId(packageId) == 0) throw new BusinessException(ErrorCodeEnum.PRINT_INFO_REQUIRED);
-            return screenshotService.saveScreenshot(packageId, packageFileId, file);
+            return displayScreenshot(order, screenshotService.saveScreenshot(packageId, packageFileId, file));
         });
     }
 
     @Override
     public ScreenshotVO getScreenshot(Long orderId, Long packageId, Long batchId, Long packageFileId) {
         return callWithBatch(batchId, () -> {
-            checkDesignPhase(orderId);
+            var order = checkDesignPhase(orderId);
             validatePackage(orderId, packageId);
-            return screenshotService.getScreenshot(packageId, packageFileId);
+            return displayScreenshot(order, screenshotService.getScreenshot(packageId, packageFileId));
         });
+    }
+
+    private ScreenshotVO displayScreenshot(OrderMainEntity order, ScreenshotVO view) {
+        if (view == null) return null;
+        view.setFileName(DesignDisplayFiles.fileName(order, view.getFileName()));
+        String originalUrl = view.getFileUrl();
+        view.setFileUrl(DesignDisplayFiles.url(fileService, order, originalUrl, view.getFileId(), view.getFileName()));
+        view.setDownloadUrl(com.yigongbao.module.basic.file.service.OrderFileDisplay.downloadLink(
+                fileService, view.getDownloadUrl(), originalUrl, view.getFileId(), view.getFileName(), order.getOrderCode()));
+        return view;
     }
 
     // ==================== 线下模式：下载接口 ====================
@@ -211,11 +219,11 @@ public class DesignDocServiceImpl implements DesignDocService {
     public DocItemVO getInstructionPreviewUrl(Long orderId, Long packageId) {
         log.info("获取指令单预览URL，orderId={}, packageId={}", orderId, packageId);
         orderMainMapper.selectByIdForUpdate(orderId);
-        checkDesignPhase(orderId);
+        var order = checkDesignPhase(orderId);
         // 按需生成或复用已有版本
         DesignInstructionEntity entity = ensureInstruction(orderId, packageId);
         // 构造返回 VO
-        DocItemVO vo = toInstructionDocItemVO(entity);
+        DocItemVO vo = toInstructionDocItemVO(order, entity);
         log.info("获取指令单预览URL完成，packageId={}, version={}, isConfirmed={}", packageId, entity.getVersion(), entity.getIsConfirmed());
         return vo;
     }
@@ -242,7 +250,7 @@ public class DesignDocServiceImpl implements DesignDocService {
         // 按需生成或复用已有版本
         DesignDrawingEntity entity = ensureDrawing(order, pkg, productCategory);
         // 构造返回 VO
-        DocItemVO vo = toDrawingDocItemVO(entity);
+        DocItemVO vo = toDrawingDocItemVO(order, entity);
         log.info("获取图纸预览URL完成，packageId={}, version={}, isConfirmed={}", packageId, entity.getVersion(), entity.getIsConfirmed());
         return vo;
     }
@@ -255,11 +263,13 @@ public class DesignDocServiceImpl implements DesignDocService {
     @Override
     public List<DesignDocVersionVO> listInstructionVersions(Long orderId, Long packageId) {
         log.info("查询指令单版本列表，orderId={}, packageId={}", orderId, packageId);
-        checkDesignPhase(orderId);
+        var order = checkDesignPhase(orderId);
         validatePackage(orderId, packageId);
-        return instructionService.listVersions(packageId).stream()
-                .map(this::toInstructionVersionVO)
+        var versions = instructionService.listVersions(packageId).stream()
+                .map(entity -> toInstructionVersionVO(order, entity))
                 .collect(Collectors.toList());
+        populateWorkbookTypes(versions);
+        return versions;
     }
 
     /**
@@ -276,9 +286,11 @@ public class DesignDocServiceImpl implements DesignDocService {
         var order = checkDesignPhase(orderId);
         var pkg = validatePackage(orderId, packageId);
         String category = resolveReadCategory(order, pkg, productCategory);
-        return (category == null ? drawingService.listVersions(packageId) : drawingService.listVersions(packageId, category)).stream()
-                .map(this::toDrawingVersionVO)
+        var versions = (category == null ? drawingService.listVersions(packageId) : drawingService.listVersions(packageId, category)).stream()
+                .map(entity -> toDrawingVersionVO(order, entity))
                 .collect(Collectors.toList());
+        populateWorkbookTypes(versions);
+        return versions;
     }
 
     // ==================== 修订版上传 ====================
@@ -597,9 +609,12 @@ public class DesignDocServiceImpl implements DesignDocService {
                         .in(DesignInstructionEntity::getPackageId, packageIds)
                         .orderByDesc(DesignInstructionEntity::getVersionSeq));
         Map<Long, DesignDocVersionVO> result = new java.util.LinkedHashMap<>();
+        var orders = documentOrders(all.stream().map(DesignInstructionEntity::getOrderId).toList());
         for (DesignInstructionEntity entity : all) {
-            result.putIfAbsent(entity.getPackageId(), toInstructionVersionVO(entity));
+            var order = orders.get(entity.getOrderId());
+            result.computeIfAbsent(entity.getPackageId(), key -> toInstructionVersionVO(order, entity));
         }
+        populateWorkbookTypes(result.values());
         return result;
     }
 
@@ -620,9 +635,12 @@ public class DesignDocServiceImpl implements DesignDocService {
                         .in(DesignDrawingEntity::getPackageId, packageIds)
                         .orderByDesc(DesignDrawingEntity::getVersionSeq));
         Map<Long, DesignDocVersionVO> result = new java.util.LinkedHashMap<>();
+        var orders = documentOrders(all.stream().map(DesignDrawingEntity::getOrderId).toList());
         for (DesignDrawingEntity entity : all) {
-            result.putIfAbsent(entity.getPackageId(), toDrawingVersionVO(entity));
+            var order = orders.get(entity.getOrderId());
+            result.computeIfAbsent(entity.getPackageId(), key -> toDrawingVersionVO(order, entity));
         }
+        populateWorkbookTypes(result.values());
         return result;
     }
 
@@ -647,17 +665,20 @@ public class DesignDocServiceImpl implements DesignDocService {
                 .eq(DesignDrawingEntity::getIsDeleted, StatusConstants.NOT_DELETED)
                 .orderByDesc(DesignDrawingEntity::getVersionSeq));
         Map<Long, Map<String, DesignDocVersionVO>> grouped = new java.util.LinkedHashMap<>();
+        var orders = documentOrders(all.stream().map(DesignDrawingEntity::getOrderId).toList());
         for (DesignDrawingEntity entity : all) {
+            var order = orders.get(entity.getOrderId());
             Set<String> categories = currentCategories.getOrDefault(entity.getPackageId(), Collections.emptySet());
             boolean currentCategoryDrawing = categories.isEmpty()
                     ? entity.getProductCategory() == null
                     : categories.contains(entity.getProductCategory());
             if (!currentCategoryDrawing && !historicalPackages.contains(entity.getPackageId())) continue;
             grouped.computeIfAbsent(entity.getPackageId(), k -> new java.util.LinkedHashMap<>())
-                    .putIfAbsent(entity.getProductCategory(), toDrawingVersionVO(entity));
+                    .computeIfAbsent(entity.getProductCategory(), key -> toDrawingVersionVO(order, entity));
         }
         Map<Long, List<DesignDocVersionVO>> result = new java.util.LinkedHashMap<>();
         grouped.forEach((pkg, values) -> result.put(pkg, new ArrayList<>(values.values())));
+        populateWorkbookTypes(result.values().stream().flatMap(Collection::stream).toList());
         return result;
     }
 
@@ -774,39 +795,30 @@ public class DesignDocServiceImpl implements DesignDocService {
         DesignDrawingEntity latest = productCategory == null ? drawingService.getLatestVersion(packageId)
                 : drawingService.getLatestVersion(packageId, productCategory);
 
-        // 当前二维码只影响 AUTO 图纸；没有前端二维码时由生成过程使用后端兜底二维码。
-        FileVO currentQrFile = currentQrFile(orderId);
-
         // 判断打印信息是否在上次生成后发生变化
         boolean dataChanged = (latest != null && Integer.valueOf(1).equals(latest.getSourceStale())) || isPrintInfoChangedSince(packageId, productCategory,
                 latest != null ? latest.getGenerateTime() : null);
 
+        boolean manual = latest != null && StatusConstants.SOURCE_TYPE_MANUAL.equals(latest.getSourceType());
+        if (!dataChanged && latest != null && (manual || Objects.equals(StatusConstants.CONFIRMED, latest.getIsConfirmed()))) {
+            return latest;
+        }
+        ViewerQr currentQrFile = viewerQr(orderId);
         if (latest == null) {
             // 场景1：首次，生成 A/1
             log.info("图纸首次生成，packageId={}", packageId);
             return doGenerateDrawing(order, pkg, productCategory, null, 1, currentQrFile);
         }
 
-        boolean manual = StatusConstants.SOURCE_TYPE_MANUAL.equals(latest.getSourceType());
         boolean qrChanged = !manual
-                && currentQrFile != null
-                && !Objects.equals(currentQrFile.getId(), latest.getQrFileId());
+                && currentQrFile.fileId() != null
+                && !Objects.equals(currentQrFile.fileId(), latest.getQrFileId());
 
         log.info("图纸生成决策，orderId={}, packageId={}, latestDrawingId={}, sourceType={}, "
                         + "currentQrFileId={}, latestQrFileId={}, dataChanged={}, qrChanged={}",
                 orderId, packageId, latest.getId(), latest.getSourceType(),
-                currentQrFile == null ? null : currentQrFile.getId(), latest.getQrFileId(),
+                currentQrFile.fileId(), latest.getQrFileId(),
                 dataChanged, qrChanged);
-
-        // 已确认的自动图纸属于已完成的设计结果。二维码文件是订单级资源，
-        // 页面打开或其他操作导致二维码关联变化时，不应覆盖历史图纸并清空其确认状态。
-        // 未确认图纸仍允许按需刷新二维码快照，保持首次生成/待确认流程不变。
-        if (!dataChanged && qrChanged && !manual
-                && Objects.equals(StatusConstants.CONFIRMED, latest.getIsConfirmed())) {
-            log.info("二维码发生变化但图纸已确认，复用当前图纸，packageId={}, version={}, drawingId={}",
-                    packageId, latest.getVersion(), latest.getId());
-            return latest;
-        }
 
         if (!dataChanged && !qrChanged) {
             // 场景4：打印信息未变，直接复用
@@ -1007,7 +1019,7 @@ public class DesignDocServiceImpl implements DesignDocService {
      */
     protected DesignDrawingEntity doGenerateDrawing(
             OrderMainEntity order, DesignPackageEntity pkg, String productCategory,
-            DesignDrawingEntity toOverride, int versionSeq, FileVO qrFile) {
+            DesignDrawingEntity toOverride, int versionSeq, ViewerQr qrFile) {
 
         Long packageId = pkg.getId();
         String version = "A/" + versionSeq;
@@ -1338,13 +1350,14 @@ public class DesignDocServiceImpl implements DesignDocService {
             OrderMainEntity order, DesignPackageEntity pkg,
             List<InstructionExcelBuilder.ProductRow> rows, String version, LocalDateTime generateTime) {
         InstructionExcelBuilder.BuildContext ctx = new InstructionExcelBuilder.BuildContext();
-        ctx.setOrderCode(order.getOrderCode());
+        ctx.setOrderCode(order.getPublicOrderCode());
         ctx.setPatientName(order.getPatientName());
         ctx.setOrgName(order.getOrgName());
         ctx.setHospitalName(order.getHospitalName());
         ctx.setContactName(order.getOperatorName());
-        ctx.setPackageCode(pkg.getPackageCode());
+        ctx.setPackageCode(DesignDisplayFiles.requiredPackageCode(order, pkg));
         ctx.setVersion(version);
+        rows.forEach(row -> row.setPackageFileName(DesignDisplayFiles.fileName(order, row.getPackageFileName())));
         ctx.setRows(rows);
         ctx.setProductMark(pkg.getProductMark());
         ctx.setPackQuantity(pkg.getPackQuantity());
@@ -1370,83 +1383,99 @@ public class DesignDocServiceImpl implements DesignDocService {
      */
     private DrawingExcelBuilder.BuildContext buildDrawingContext(
             OrderMainEntity order, DesignPackageEntity pkg,
-            List<DrawingExcelBuilder.ProductRow> rows, LocalDateTime generateTime, FileVO qrFile) {
+            List<DrawingExcelBuilder.ProductRow> rows, LocalDateTime generateTime, ViewerQr qrFile) {
         DrawingExcelBuilder.BuildContext ctx = new DrawingExcelBuilder.BuildContext();
-        ctx.setOrderCode(order.getOrderCode());
-        ctx.setPackageCode(pkg.getPackageCode());
+        ctx.setOrderCode(order.getPublicOrderCode());
+        ctx.setPackageCode(DesignDisplayFiles.requiredPackageCode(order, pkg));
         ctx.setRemark(pkg.getRemark());
+        rows.forEach(row -> row.setPackageFileName(DesignDisplayFiles.fileName(order, row.getPackageFileName())));
         ctx.setRows(rows);
         ctx.setDesignerName(order.getDesignerName());
         ctx.setGenerateDate(generateTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")));
-        loadQrBytes(ctx, order.getId(), qrFile);
+        loadQrBytes(ctx, qrFile);
         return ctx;
     }
 
-    /**
-     * 优先读取前端上传的二维码；订单尚未上传时恢复后端二维码作为兜底。
-     */
-    private void loadQrBytes(DrawingExcelBuilder.BuildContext ctx, Long orderId, FileVO qrFile) {
-        if (qrFile != null && qrFile.getId() != null) {
-            try {
-                byte[] bytes = fileService.downloadToBytes(qrFile.getId());
-                if (bytes != null && bytes.length > 0) {
-                    ctx.setQrBytes(bytes);
-                    ctx.setQrFileId(qrFile.getId());
-                    ctx.setQrSource(QR_SOURCE_FRONTEND_FILE);
-                    log.info("图纸二维码读取成功，source={}, orderId={}, qrFileId={}, fileName={}, fileHash={}, bytes={}",
-                            QR_SOURCE_FRONTEND_FILE, orderId, qrFile.getId(), qrFile.getFileName(),
-                            qrFile.getFileHash(), bytes.length);
-                    return;
-                }
-                log.warn("前端二维码文件为空，改用后端兜底二维码，orderId={}, qrFileId={}, fileName={}",
-                        orderId, qrFile.getId(), qrFile.getFileName());
-            } catch (IOException e) {
-                log.warn("读取前端二维码失败，改用后端兜底二维码，orderId={}, qrFileId={}, fileName={}",
-                        orderId, qrFile.getId(), qrFile.getFileName(), e);
-            }
-        } else {
-            log.info("订单未找到前端二维码文件，使用后端兜底二维码，orderId={}, reason=FRONTEND_FILE_NOT_FOUND",
-                    orderId);
-        }
+    private record ViewerQr(String fileId, String target) {}
 
-        try {
-            byte[] fallbackBytes = generateFallbackQrCode(buildViewerQrContent(orderId), 500, 500);
-            ctx.setQrBytes(fallbackBytes);
-            ctx.setQrFileId(null);
-            ctx.setQrSource(QR_SOURCE_BACKEND_FALLBACK);
-            log.info("图纸二维码使用后端兜底生成，source={}, orderId={}, qrFileId=null, bytes={}, "
-                            + "contentType=IMAGING_VIEWER_URL",
-                    QR_SOURCE_BACKEND_FALLBACK, orderId, fallbackBytes.length);
-        } catch (Exception e) {
-            log.error("生成后端兜底二维码失败，orderId={}", orderId, e);
-            throw new BusinessException(ErrorCodeEnum.SERVER_ERROR);
+    private static final String PC_VIEWER_BASE = "http://view.yigongbao.com.cn:8080/#/aiView";
+    private static final String PC_VIEWER_PATHS = "{\"paths\":\"/api/imaging/v1/stl-list\"}";
+    private static final String DRAWING_VIEWER_PATHS = """
+            {"paths":{"dcmPath":{"path":"/api/imaging/v1/dcm","params":{"orderId":%d},"type":"post"},\
+            "stlPath":{"path":"/api/imaging/v1/stl","params":{"orderId":%d},"type":"post"},\
+            "markPath":{"path":"/api/imaging/v1/mark","params":{},"type":"post"}},"token":{"Authorization":""}}\
+            """;
+
+    private ViewerQr viewerQr(Long orderId) {
+        String configured = configService.getConfigValue(SystemConfigKeyEnum.IMAGING_VIEWER_BASE_URL.getKey());
+        String drawingPaths = DRAWING_VIEWER_PATHS.formatted(orderId, orderId);
+        String fallback = viewerTarget(configured, orderId, drawingPaths);
+        var file = currentQrFile(orderId);
+        if (file != null && file.getId() != null) {
+            String pcTarget = viewerTarget(PC_VIEWER_BASE, orderId, PC_VIEWER_PATHS);
+            String configuredPcTarget = viewerTarget(configured, orderId, PC_VIEWER_PATHS);
+            try {
+                String decoded = decodeQr(fileService.downloadToBytes(file.getId()));
+                if (decoded != null && (decoded.equals(pcTarget) || decoded.equals(configuredPcTarget) || decoded.equals(fallback))) {
+                    // 工单分享使用独立上传的可视化模型。图纸展示数据包模型，保留来源 ID 用于版本比较。
+                    String drawingTarget = fallback != null ? fallback : viewerTarget(PC_VIEWER_BASE, orderId, drawingPaths);
+                    return new ViewerQr(file.getId(), drawingTarget);
+                }
+            } catch (IOException | com.google.zxing.ReaderException unreadable) {
+                log.debug("无法识别当前订单的上传二维码，orderId={}", orderId);
+            }
+        }
+        return new ViewerQr(null, fallback);
+    }
+
+    private static String decodeQr(byte[] bytes) throws IOException, com.google.zxing.ReaderException {
+        if (bytes == null || bytes.length == 0 || bytes.length > 5 * 1024 * 1024) return null;
+        try (var stream = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            var readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) return null;
+            var reader = readers.next();
+            try {
+                reader.setInput(stream);
+                if ((long) reader.getWidth(0) * reader.getHeight(0) > 4096L * 4096L) return null;
+                var pixels = new com.google.zxing.client.j2se.BufferedImageLuminanceSource(reader.read(0));
+                return new com.google.zxing.qrcode.QRCodeReader().decode(
+                        new com.google.zxing.BinaryBitmap(new com.google.zxing.common.HybridBinarizer(pixels))).getText();
+            } finally {
+                reader.dispose();
+            }
         }
     }
 
-    private String buildViewerQrContent(Long orderId) {
-        String baseUrl = configService.getConfigValue(SystemConfigKeyEnum.IMAGING_VIEWER_BASE_URL.getKey());
-        if (baseUrl == null || baseUrl.isBlank()) {
-            log.warn("影像查看器配置未设置，使用订单标识作为二维码兜底内容，orderId={}", orderId);
-            return "order:" + orderId;
+    private static String viewerTarget(String base, Long orderId, String paths) {
+        if (base == null || base.isBlank() || orderId == null) return null;
+        try {
+            var uri = java.net.URI.create(base.strip());
+            if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())) || uri.getHost() == null
+                    || uri.getRawUserInfo() != null || uri.getRawQuery() != null || base.contains("?")
+                    || uri.getRawFragment() == null || !uri.getRawFragment().startsWith("/")) return null;
+            String kv = Base64.getEncoder().encodeToString(paths.getBytes(StandardCharsets.UTF_8));
+            return uri + "?kv=" + kv + "&orderId=" + orderId;
+        } catch (IllegalArgumentException invalid) {
+            return null;
         }
-        String json = String.format(
-                "{\"paths\":{\"dcmPath\":{\"path\":\"/api/imaging/v1/dcm\",\"params\":{\"orderId\":%d},\"type\":\"post\"}," +
-                "\"stlPath\":{\"path\":\"/api/imaging/v1/stl\",\"params\":{\"orderId\":%d},\"type\":\"post\"}," +
-                "\"markPath\":{\"path\":\"/api/imaging/v1/mark\",\"params\":{},\"type\":\"post\"}}," +
-                "\"token\":{\"Authorization\":\"\"}}",
-                orderId, orderId);
-        String kv = Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
-        String content = baseUrl + "?kv=" + kv;
-        log.info("后端二维码内容构建完成，orderId={}, viewerBaseUrlConfigured=true, payloadBytes={}, contentLength={}",
-                orderId, json.getBytes(StandardCharsets.UTF_8).length, content.length());
-        return content;
+    }
+
+    private void loadQrBytes(DrawingExcelBuilder.BuildContext ctx, ViewerQr qr) {
+        if (qr.target() == null) throw new BusinessException("请配置可用的影像阅片器链接后生成图纸");
+        try {
+            ctx.setQrBytes(generateFallbackQrCode(qr.target(), 500, 500));
+            ctx.setQrFileId(qr.fileId());
+            ctx.setQrSource(qr.fileId() == null ? QR_SOURCE_BACKEND_FALLBACK : QR_SOURCE_FRONTEND_FILE);
+        } catch (Exception ex) {
+            throw new BusinessException("图纸二维码生成失败", ex);
+        }
     }
 
     private byte[] generateFallbackQrCode(String content, int width, int height) throws Exception {
         Map<EncodeHintType, Object> hints = new HashMap<>();
         hints.put(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.L);
         hints.put(EncodeHintType.CHARACTER_SET, "UTF-8");
-        hints.put(EncodeHintType.MARGIN, 0);
+        hints.put(EncodeHintType.MARGIN, 4);
 
         BitMatrix matrix = new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, width, height, hints);
         BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
@@ -1456,68 +1485,106 @@ public class DesignDocServiceImpl implements DesignDocService {
             }
         }
 
-        try (InputStream logoStream = new ClassPathResource("static/ico.png").getInputStream()) {
-            BufferedImage logo = ImageIO.read(logoStream);
-            int logoSize = (int) (width * 0.25);
-            int logoMargin = 2;
-            int logoX = (width - logoSize) / 2;
-            int logoY = (height - logoSize) / 2;
-            Graphics2D graphics = image.createGraphics();
-            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            graphics.setColor(java.awt.Color.WHITE);
-            graphics.fillRect(logoX - logoMargin, logoY - logoMargin,
-                    logoSize + logoMargin * 2, logoSize + logoMargin * 2);
-            graphics.drawImage(logo, logoX, logoY, logoSize, logoSize, null);
-            graphics.dispose();
-        } catch (Exception e) {
-            log.warn("后端兜底二维码Logo嵌入失败，使用纯色二维码: {}", e.getMessage());
-        }
-
         try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             ImageIO.write(image, "PNG", output);
             return output.toByteArray();
         }
     }
 
+    private Map<Long, OrderMainEntity> documentOrders(List<Long> ids) {
+        var distinctIds = ids.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinctIds.isEmpty()) return Collections.emptyMap();
+        return orderMainService.listByIds(distinctIds).stream()
+                .collect(Collectors.toMap(OrderMainEntity::getId, entity -> entity));
+    }
+
+    /** 只加载本次返回的手工文件，历史列表和多数据包共用一次批量查询。 */
+    private void populateWorkbookTypes(Collection<DesignDocVersionVO> versions) {
+        Set<String> manualFiles = new java.util.LinkedHashSet<>();
+        for (var version : versions) {
+            if (StatusConstants.SOURCE_TYPE_AUTO.equals(version.getSourceType())) version.setTemplateWorkbook(true);
+            else if (version.getTemplateFileId() != null) manualFiles.add(version.getTemplateFileId());
+            if (version.getRevisedFileId() != null) manualFiles.add(version.getRevisedFileId());
+        }
+        if (manualFiles.isEmpty()) return;
+        Map<String, Boolean> types = new HashMap<>();
+        for (var file : fileService.listByIds(List.copyOf(manualFiles))) {
+            types.put(file.getId(), registeredWorkbookType(file));
+        }
+        for (var version : versions) {
+            if (version.getTemplateWorkbook() == null) version.setTemplateWorkbook(types.get(version.getTemplateFileId()));
+            version.setRevisedWorkbook(types.get(version.getRevisedFileId()));
+        }
+    }
+
+    private Boolean isWorkbook(String fileId, String sourceType) {
+        if (StatusConstants.SOURCE_TYPE_AUTO.equals(sourceType)) return true;
+        if (fileId == null || fileId.isBlank()) return null;
+        // 旧版本可能只保留了 URL，缺少文件登记时由客户端兼容处理。
+        FileVO file = fileService.listByIds(List.of(fileId)).stream().findFirst().orElse(null);
+        return file == null ? null : registeredWorkbookType(file);
+    }
+
+    private Boolean registeredWorkbookType(FileVO file) {
+        String extension = file.getFileExt();
+        if (extension == null || extension.isBlank()) {
+            extension = org.springframework.util.StringUtils.getFilenameExtension(file.getFileName());
+        }
+        if (extension != null && !extension.isBlank()) {
+            return "xlsx".equalsIgnoreCase(extension.trim()) || ".xlsx".equalsIgnoreCase(extension.trim());
+        }
+        String mime = file.getFileType();
+        if (mime == null || mime.isBlank()) return null;
+        mime = mime.split(";", 2)[0].trim();
+        if ("application/octet-stream".equalsIgnoreCase(mime) || "application/zip".equalsIgnoreCase(mime)) return null;
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equalsIgnoreCase(mime);
+    }
+
     /** DesignInstructionEntity → DocItemVO */
-    private DocItemVO toInstructionDocItemVO(DesignInstructionEntity entity) {
+    private DocItemVO toInstructionDocItemVO(OrderMainEntity order, DesignInstructionEntity entity) {
         DocItemVO vo = new DocItemVO();
         vo.setId(entity.getId());
         vo.setVersion(entity.getVersion());
-        vo.setFileId(entity.getTemplateFileId());
-        vo.setTemplateFileUrl(entity.getTemplateFileUrl());
-        vo.setTemplateDownloadUrl(fileService.generateDownloadUrl(entity.getTemplateFileUrl(), null));
+        var template = DesignDisplayFiles.document(fileService, order, entity.getTemplateFileUrl(), entity.getTemplateFileId());
+        vo.setFileId(template.fileId());
+        vo.setTemplateWorkbook(isWorkbook(template.fileId(), entity.getSourceType()));
+        vo.setTemplateFileUrl(template.previewUrl());
+        vo.setTemplateDownloadUrl(template.downloadUrl());
         vo.setGenerateTime(entity.getGenerateTime());
         vo.setIsConfirmed(entity.getIsConfirmed());
         return vo;
     }
 
     /** DesignDrawingEntity → DocItemVO */
-    private DocItemVO toDrawingDocItemVO(DesignDrawingEntity entity) {
+    private DocItemVO toDrawingDocItemVO(OrderMainEntity order, DesignDrawingEntity entity) {
         DocItemVO vo = new DocItemVO();
         vo.setId(entity.getId());
         vo.setVersion(entity.getVersion());
-        vo.setFileId(entity.getTemplateFileId());
-        vo.setTemplateFileUrl(entity.getTemplateFileUrl());
-        vo.setTemplateDownloadUrl(fileService.generateDownloadUrl(entity.getTemplateFileUrl(), null));
+        var template = DesignDisplayFiles.document(fileService, order, entity.getTemplateFileUrl(), entity.getTemplateFileId());
+        vo.setFileId(template.fileId());
+        vo.setTemplateWorkbook(isWorkbook(template.fileId(), entity.getSourceType()));
+        vo.setTemplateFileUrl(template.previewUrl());
+        vo.setTemplateDownloadUrl(template.downloadUrl());
         vo.setGenerateTime(entity.getGenerateTime());
         vo.setIsConfirmed(entity.getIsConfirmed());
         vo.setProductCategory(entity.getProductCategory());
         return vo;
     }
 
-    private DesignDocVersionVO toInstructionVersionVO(DesignInstructionEntity entity) {
+    private DesignDocVersionVO toInstructionVersionVO(OrderMainEntity order, DesignInstructionEntity entity) {
         DesignDocVersionVO vo = new DesignDocVersionVO();
         vo.setId(entity.getId());
         vo.setVersion(entity.getVersion());
         vo.setVersionSeq(entity.getVersionSeq());
         vo.setSourceType(entity.getSourceType());
-        vo.setTemplateFileId(entity.getTemplateFileId());
-        vo.setTemplateFileUrl(entity.getTemplateFileUrl());
-        vo.setTemplateDownloadUrl(fileService.generateDownloadUrl(entity.getTemplateFileUrl(), null));
-        vo.setRevisedFileId(entity.getRevisedFileId());
-        vo.setRevisedFileUrl(entity.getRevisedFileUrl());
-        vo.setRevisedDownloadUrl(fileService.generateDownloadUrl(entity.getRevisedFileUrl(), null));
+        var template = DesignDisplayFiles.document(fileService, order, entity.getTemplateFileUrl(), entity.getTemplateFileId());
+        vo.setTemplateFileId(template.fileId());
+        vo.setTemplateFileUrl(template.previewUrl());
+        vo.setTemplateDownloadUrl(template.downloadUrl());
+        var revised = DesignDisplayFiles.document(fileService, order, entity.getRevisedFileUrl(), entity.getRevisedFileId());
+        vo.setRevisedFileId(revised.fileId());
+        vo.setRevisedFileUrl(revised.previewUrl());
+        vo.setRevisedDownloadUrl(revised.downloadUrl());
         vo.setGenerateTime(entity.getGenerateTime());
         vo.setRevisedUploadTime(entity.getRevisedUploadTime());
         vo.setIsConfirmed(entity.getIsConfirmed());
@@ -1525,18 +1592,20 @@ public class DesignDocServiceImpl implements DesignDocService {
         return vo;
     }
 
-    private DesignDocVersionVO toDrawingVersionVO(DesignDrawingEntity entity) {
+    private DesignDocVersionVO toDrawingVersionVO(OrderMainEntity order, DesignDrawingEntity entity) {
         DesignDocVersionVO vo = new DesignDocVersionVO();
         vo.setId(entity.getId());
         vo.setVersion(entity.getVersion());
         vo.setVersionSeq(entity.getVersionSeq());
         vo.setSourceType(entity.getSourceType());
-        vo.setTemplateFileId(entity.getTemplateFileId());
-        vo.setTemplateFileUrl(entity.getTemplateFileUrl());
-        vo.setTemplateDownloadUrl(fileService.generateDownloadUrl(entity.getTemplateFileUrl(), null));
-        vo.setRevisedFileId(entity.getRevisedFileId());
-        vo.setRevisedFileUrl(entity.getRevisedFileUrl());
-        vo.setRevisedDownloadUrl(fileService.generateDownloadUrl(entity.getRevisedFileUrl(), null));
+        var template = DesignDisplayFiles.document(fileService, order, entity.getTemplateFileUrl(), entity.getTemplateFileId());
+        vo.setTemplateFileId(template.fileId());
+        vo.setTemplateFileUrl(template.previewUrl());
+        vo.setTemplateDownloadUrl(template.downloadUrl());
+        var revised = DesignDisplayFiles.document(fileService, order, entity.getRevisedFileUrl(), entity.getRevisedFileId());
+        vo.setRevisedFileId(revised.fileId());
+        vo.setRevisedFileUrl(revised.previewUrl());
+        vo.setRevisedDownloadUrl(revised.downloadUrl());
         vo.setGenerateTime(entity.getGenerateTime());
         vo.setRevisedUploadTime(entity.getRevisedUploadTime());
         vo.setIsConfirmed(entity.getIsConfirmed());

@@ -6,4 +6,5 @@ import lombok.Data;
 @Data
 public class ProductionQcStatisticsQueryDTO {
     private String keyword;
+    private String recordNo;
 }

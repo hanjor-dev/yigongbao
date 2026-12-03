@@ -135,8 +135,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                 .lt(OrderMainEntity::getStatus, FlowStatusEnum.CANCELLED.getValue());
         designQueryHelper.buildDataScopeCondition(wrapper, currentUser, scopeType);
         if (StrUtil.isNotBlank(dto.getOrderCode())) {
-            wrapper.and(w -> w.like(OrderMainEntity::getOrderCode, dto.getOrderCode())
-                    .or().like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode())
+            wrapper.and(w -> w.like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode())
                     .or().like(OrderMainEntity::getOrgName, dto.getOrderCode())
                     .or().like(OrderMainEntity::getOperatorName, dto.getOrderCode())
                     .or().like(OrderMainEntity::getHospitalName, dto.getOrderCode())
@@ -175,8 +174,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 动态筛选条件
         // orderCode 参数：多字段模糊搜索（订单编号/机构名称/业务员姓名/医院名称/患者名字）
         if (StrUtil.isNotBlank(queryDTO.getOrderCode())) {
-            wrapper.and(w -> w.like(OrderMainEntity::getOrderCode, queryDTO.getOrderCode())
-                    .or().like(OrderMainEntity::getPublicOrderCode, queryDTO.getOrderCode())
+            wrapper.and(w -> w.like(OrderMainEntity::getPublicOrderCode, queryDTO.getOrderCode())
                     .or().like(OrderMainEntity::getOrgName, queryDTO.getOrderCode())
                     .or().like(OrderMainEntity::getOperatorName, queryDTO.getOrderCode())
                     .or().like(OrderMainEntity::getHospitalName, queryDTO.getOrderCode())
@@ -248,7 +246,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
         // 基本信息
         vo.setId(order.getId());
-        vo.setOrderCode(order.getOrderCode());
+        vo.setOrderCode(order.getPublicOrderCode());
         vo.setPublicOrderCode(order.getPublicOrderCode());
         vo.setProvideUdi(order.getProvideUdi());
         vo.setStatus(order.getStatus());
@@ -310,7 +308,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 提交校验状态（读取系统配置的设计模式）
         Integer designMode = getDesignMode();
         vo.setDesignMode(designMode);
-        fillOrderImageFiles(vo, orderId);
+        fillOrderImageFiles(vo, order);
         fillDesignFiles(vo, orderId);
         vo.setMedicalPackageAllowed(qualifications.medicalOrderIds(List.of(order)).contains(orderId));
         vo.setProductionTypes(vo.getPackageList().stream()
@@ -371,10 +369,12 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
         // 将列配置序列化为 JSON 写入 design_column_settings 字段
         DesignColumnConfigVO configVO = new DesignColumnConfigVO();
+        configVO.extensions().putAll(dto.extensions());
         if (dto.getColumns() != null) {
             List<DesignColumnConfigVO.ColumnItemVO> columnItems = dto.getColumns().stream()
                     .map(item -> {
                         DesignColumnConfigVO.ColumnItemVO colVO = new DesignColumnConfigVO.ColumnItemVO();
+                        colVO.extensions().putAll(item.extensions());
                         colVO.setField(item.getField());
                         colVO.setLabel(item.getLabel());
                         colVO.setVisible(item.getVisible());
@@ -386,6 +386,8 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                     .collect(Collectors.toList());
             configVO.setColumns(columnItems);
         }
+        configVO.retainExtensions(user.getDesignColumnSettings(),
+                source -> objectMapper.readValue(source, DesignColumnConfigVO.class));
         configVO = designQueryHelper.mergeWithDefault(configVO, designQueryHelper.getSystemDefaultColumnConfig());
         configVO.setVersion(com.yigongbao.common.constant.ColumnConfigConstants.CURRENT_VERSION);
 
@@ -400,6 +402,13 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
             log.error("序列化列配置失败: userId={}", currentUserId, e);
             throw new BusinessException(ErrorCodeEnum.SERVER_ERROR, "列配置保存失败");
         }
+    }
+
+    @Override
+    public void resetColumnConfig() {
+        userService.update(new LambdaUpdateWrapper<UserEntity>()
+                .eq(UserEntity::getId, StpUtil.getLoginIdAsLong())
+                .set(UserEntity::getDesignColumnSettings, null));
     }
 
     /**
@@ -482,7 +491,8 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
      * @param vo      工单详情 VO
      * @param orderId 订单ID
      */
-    private void fillOrderImageFiles(DesignWorkorderDetailVO vo, Long orderId) {
+    private void fillOrderImageFiles(DesignWorkorderDetailVO vo, OrderMainEntity order) {
+        Long orderId = order.getId();
         List<OrderFileEntity> orderFiles = orderFileMapper.selectList(
                 new LambdaQueryWrapper<OrderFileEntity>()
                         .eq(OrderFileEntity::getOrderId, orderId)
@@ -506,7 +516,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
             if (fileVO == null) {
                 continue;
             }
-            OrderDetailVO.OrderFileVO item = toOrderFileVO(orderFile, fileVO);
+            OrderDetailVO.OrderFileVO item = toOrderFileVO(orderFile, com.yigongbao.module.design.helper.DesignDisplayFiles.project(fileService, order, fileVO));
             if (FileBizTypeEnum.IMAGE_DATA.getDictCode().equals(orderFile.getFileCategory())) {
                 imageDataFiles.add(item);
             } else if (FileBizTypeEnum.IMAGE_REPORT.getDictCode().equals(orderFile.getFileCategory())) {
@@ -588,7 +598,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         DesignWorkorderListVO vo = new DesignWorkorderListVO();
         vo.setId(entity.getId());
         vo.setIsUrgent(entity.getIsUrgent());
-        vo.setOrderCode(entity.getOrderCode());
+        vo.setOrderCode(entity.getPublicOrderCode());
         vo.setPublicOrderCode(entity.getPublicOrderCode());
         vo.setProvideUdi(entity.getProvideUdi());
         vo.setStatus(entity.getStatus());
@@ -849,6 +859,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         return logs.stream().map(log -> {
             com.yigongbao.module.design.vo.DesignerAssignmentHistoryVO vo = new com.yigongbao.module.design.vo.DesignerAssignmentHistoryVO();
             cn.hutool.core.bean.BeanUtil.copyProperties(log, vo);
+            vo.setOrderCode(publicOrderCode);
             vo.setPublicOrderCode(publicOrderCode);
             return vo;
         }).collect(Collectors.toList());

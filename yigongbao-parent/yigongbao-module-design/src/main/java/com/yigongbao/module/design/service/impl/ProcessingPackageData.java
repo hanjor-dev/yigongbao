@@ -1,5 +1,6 @@
 package com.yigongbao.module.design.service.impl;
 
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yigongbao.module.design.entity.DesignPackageEntity;
@@ -97,7 +98,7 @@ public class ProcessingPackageData {
         var current = relevant.isEmpty() ? Map.<Long, ProcessingApplicationDocumentEntity>of()
                 : documents.selectCurrent(relevant).stream().collect(Collectors.toMap(
                         ProcessingApplicationDocumentEntity::getApplicationId, Function.identity()));
-        var views = includeDocuments ? documentViews(current) : Map.<Long, ProcessingApplicationDocumentVO>of();
+        var views = includeDocuments ? documentViews(order, current) : Map.<Long, ProcessingApplicationDocumentVO>of();
         var result = new HashMap<>(legacy);
         boolean hasDrafts = apps.stream().anyMatch(app -> !"ARCHIVED".equals(app.getStatus())
                 && !historicalPackages.contains(app.getPackageId()) && !legacy.containsKey(app.getPackageId()));
@@ -111,7 +112,7 @@ public class ProcessingPackageData {
                     .map(ProcessingApplicationServiceImpl::toItem).toList();
             String issue = null;
             if (!frozen) {
-                var code = byPackage.get(app.getPackageId()).getPackageCode();
+                var code = DesignDisplayFiles.packageCode(order, byPackage.get(app.getPackageId()));
                 var models = packageFiles.getOrDefault(app.getPackageId(), List.of()).stream()
                         .map(file -> ProcessingApplicationServiceImpl.toPackageFile(file, extensions)).toList();
                 try {
@@ -128,7 +129,7 @@ public class ProcessingPackageData {
             var document = current.get(app.getId());
             var view = views.get(app.getId());
             if (!frozen) {
-                var prefix = "包 " + byPackage.get(app.getPackageId()).getPackageCode() + "：";
+                var prefix = "包 " + DesignDisplayFiles.packageCode(order, byPackage.get(app.getPackageId())) + "：";
                 if (!Objects.equals(order.getExpectedDeliveryDate(), app.getDeliveryTime())
                         || !Objects.equals(order.getPostalAddress(), app.getPostalAddress())) {
                     if (issue == null) issue = prefix + "订单交付信息已变化，请重新生成加工申请单";
@@ -141,20 +142,20 @@ public class ProcessingPackageData {
                     app.getStatus(), app.getRevision(), formFilled));
         }
         for (var pkg : packages) {
-            result.putIfAbsent(pkg.getId(), new Summary(0, "包 " + pkg.getPackageCode() + "：请先填写并保存加工申请单",
+            result.putIfAbsent(pkg.getId(), new Summary(0, "包 " + DesignDisplayFiles.packageCode(order, pkg) + "：请先填写并保存加工申请单",
                     false, Set.of(), null));
         }
         return result;
     }
 
-    private Map<Long, ProcessingApplicationDocumentVO> documentViews(Map<Long, ProcessingApplicationDocumentEntity> current) {
+    private Map<Long, ProcessingApplicationDocumentVO> documentViews(OrderMainEntity order, Map<Long, ProcessingApplicationDocumentEntity> current) {
         var docs = current.values();
         if (docs.isEmpty()) return Map.of();
         var byFileId = files.listByIds(docs.stream().map(ProcessingApplicationDocumentEntity::getFileId).distinct().toList())
                 .stream().collect(Collectors.toMap(FileVO::getId, Function.identity()));
         Map<Long, ProcessingApplicationDocumentVO> result = new HashMap<>();
         for (var doc : docs) {
-            var file = byFileId.get(doc.getFileId());
+            var file = DesignDisplayFiles.project(files, order, byFileId.get(doc.getFileId()));
             if (file != null) result.put(doc.getApplicationId(), new ProcessingApplicationDocumentVO(
                     doc.getId(), doc.getRevision(), file.getFileName(), file.getFileUrl(), file.getDownloadUrl(),
                     doc.getSource(), doc.getGeneratedAt(), doc.getOperatorName(), doc.getConfirmedAt() != null));

@@ -1,6 +1,7 @@
 package com.yigongbao.module.order.service.impl;
 
 import com.yigongbao.common.enums.OrderTypeEnum;
+import com.yigongbao.common.util.OrderDisplayCodes;
 import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
@@ -512,8 +513,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         LambdaQueryWrapper<OrderModificationApplyEntity> wrapper = new LambdaQueryWrapper<OrderModificationApplyEntity>()
                 .apply(dto.getStatus() != null, EFFECTIVE_STATUS_FILTER, dto.getStatus())
                 .and(StrUtil.isNotBlank(dto.getOrderCode()), w -> w
-                        .like(OrderModificationApplyEntity::getOrderCode, dto.getOrderCode())
-                        .or().apply("order_id IN (SELECT id FROM order_main WHERE public_order_code LIKE CONCAT('%', {0}, '%'))", dto.getOrderCode()))
+                        .apply("order_id IN (SELECT id FROM order_main WHERE is_deleted = 0 AND public_order_code LIKE CONCAT('%', {0}, '%'))", dto.getOrderCode()))
                 .like(StrUtil.isNotBlank(dto.getApplyUserName()), OrderModificationApplyEntity::getApplyUserName, dto.getApplyUserName())
                 .ge(dto.getApplyTimeStart() != null, OrderModificationApplyEntity::getApplyTime, dto.getApplyTimeStart())
                 .le(dto.getApplyTimeEnd() != null, OrderModificationApplyEntity::getApplyTime, dto.getApplyTimeEnd())
@@ -558,10 +558,10 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         ApplyDetailVO vo = new ApplyDetailVO();
         vo.setApplyId(apply.getId());
         vo.setOrderId(apply.getOrderId());
-        vo.setOrderCode(apply.getOrderCode());
         if (order == null && apply.getOrderId() != null) {
             order = orderMainMapper.selectById(apply.getOrderId());
         }
+        vo.setOrderCode(order == null ? null : order.getPublicOrderCode());
         vo.setPublicOrderCode(order == null ? null : order.getPublicOrderCode());
         vo.setApplyUserName(apply.getApplyUserName());
         vo.setApplyTime(apply.getApplyTime());
@@ -573,7 +573,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         try {
             OrderModificationDiff diff = JSONUtil.toBean(apply.getModificationDiff(), OrderModificationDiff.class);
             restoreOrderTypeDisplays(diff);
-            enrichFileDiffNames(diff);
+            enrichFileDiffNames(diff, order);
             vo.setDiff(diff);
         } catch (Exception e) {
             log.error("申请差异JSON解析失败: applyId={}, diff={}", applyId, apply.getModificationDiff(), e);
@@ -598,7 +598,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
     }
 
     /** 将差异中的文件ID转换为文件原始名称，文件不存在时保留ID便于追溯。 */
-    private void enrichFileDiffNames(OrderModificationDiff diff) {
+    private void enrichFileDiffNames(OrderModificationDiff diff, OrderMainEntity order) {
         if (diff == null || fileService == null) {
             return;
         }
@@ -612,7 +612,8 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         Map<String, String> fileNameMap = new HashMap<>();
         for (FileVO file : fileService.listByIds(fileIds)) {
             if (file != null && file.getId() != null && StrUtil.isNotBlank(file.getFileName())) {
-                fileNameMap.put(file.getId(), file.getFileName());
+                fileNameMap.put(file.getId(), order == null ? "附件" : OrderDisplayCodes.fileName(
+                        file.getFileName(), order.getOrderCode(), order.getPublicOrderCode()));
             }
         }
         replaceFileNames(diff.getImageData(), fileNameMap);
@@ -669,8 +670,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
                 .eq(OrderModificationApplyEntity::getApplyUserId, userId)
                 .apply(dto.getStatus() != null, EFFECTIVE_STATUS_FILTER, dto.getStatus())
                 .and(StrUtil.isNotBlank(dto.getOrderCode()), w -> w
-                        .like(OrderModificationApplyEntity::getOrderCode, dto.getOrderCode())
-                        .or().apply("order_id IN (SELECT id FROM order_main WHERE public_order_code LIKE CONCAT('%', {0}, '%'))", dto.getOrderCode()))
+                        .apply("order_id IN (SELECT id FROM order_main WHERE is_deleted = 0 AND public_order_code LIKE CONCAT('%', {0}, '%'))", dto.getOrderCode()))
                 .ge(dto.getApplyTimeStart() != null, OrderModificationApplyEntity::getApplyTime, dto.getApplyTimeStart())
                 .le(dto.getApplyTimeEnd() != null, OrderModificationApplyEntity::getApplyTime, dto.getApplyTimeEnd())
                 .orderByDesc(OrderModificationApplyEntity::getApplyTime);
@@ -885,7 +885,12 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
     private ModificationLogVO toLogVO(OrderModificationLogEntity entity, String publicOrderCode) {
         ModificationLogVO vo = new ModificationLogVO();
         BeanUtils.copyProperties(entity, vo);
+        vo.setOrderCode(publicOrderCode);
         vo.setPublicOrderCode(publicOrderCode);
+        vo.setOldValue(OrderDisplayCodes.fileName(
+                vo.getOldValue(), entity.getOrderCode(), publicOrderCode));
+        vo.setNewValue(OrderDisplayCodes.fileName(
+                vo.getNewValue(), entity.getOrderCode(), publicOrderCode));
         return vo;
     }
 
@@ -899,6 +904,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
             return Collections.emptyMap();
         }
         return orderMainMapper.selectBatchIds(orderIds).stream()
+                .filter(order -> order.getPublicOrderCode() != null)
                 .collect(Collectors.toMap(OrderMainEntity::getId, OrderMainEntity::getPublicOrderCode, (a, b) -> a));
     }
 
@@ -921,7 +927,7 @@ public class OrderModifyApplyServiceImpl implements OrderModifyApplyService {
         ApplyListItemVO vo = new ApplyListItemVO();
         vo.setApplyId(entity.getId());
         vo.setOrderId(entity.getOrderId());
-        vo.setOrderCode(entity.getOrderCode());
+        vo.setOrderCode(order == null ? null : order.getPublicOrderCode());
         vo.setPublicOrderCode(order == null ? null : order.getPublicOrderCode());
         vo.setApplyUserName(entity.getApplyUserName());
         vo.setApplyTime(entity.getApplyTime());

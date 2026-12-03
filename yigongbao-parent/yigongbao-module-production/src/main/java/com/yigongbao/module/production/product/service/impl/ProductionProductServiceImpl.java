@@ -1,5 +1,7 @@
 package com.yigongbao.module.production.product.service.impl;
 
+import com.yigongbao.module.production.helper.ProductionDisplay;
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
@@ -48,6 +50,7 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
 
     private final ProductionRecordMapper recordMapper;
     private final OrderMainService orderMainService;
+    private final com.yigongbao.module.design.mapper.DesignPackageMapper designPackageMapper;
     private final UserMapper userMapper;
     private final UserHospitalService userHospitalService;
     private final FlowStatusColorResolver flowStatusColorResolver;
@@ -101,7 +104,7 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
         UserEntity currentUser = userMapper.selectById(currentUserId);
         DataScopeTypeEnum scopeType = userHospitalService.getDataScopeType(currentUserId);
 
-        List<Long> allowedRecordIds = getAccessibleRecordIds(currentUser, scopeType, dto.getKeyword());
+        List<Long> allowedRecordIds = getAccessibleRecordIds(currentUser, scopeType);
         if (allowedRecordIds.isEmpty()) {
             return new Page<>(dto.getPageNum(), dto.getPageSize());
         }
@@ -111,7 +114,8 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
                 .in(ProductionProductEntity::getProductionRecordId, allowedRecordIds)
                 .orderByDesc(ProductionProductEntity::getId);
         if (StrUtil.isNotBlank(dto.getKeyword())) {
-            wrapper.like(ProductionProductEntity::getProductName, dto.getKeyword());
+            String keyword = dto.getKeyword();
+            wrapper.apply(ProductionRecordMapper.MATCH_PRODUCT_DETAIL, "%" + keyword + "%");
         }
 
         Page<ProductionProductEntity> page = new Page<>(dto.getPageNum(), dto.getPageSize());
@@ -137,11 +141,17 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
                 : orderMainService.listByIds(relatedOrderIds).stream()
                         .collect(Collectors.toMap(OrderMainEntity::getId, o -> o, (a, b) -> a));
 
+        var packages = ProductionDisplay.packages(designPackageMapper, recordMap.values());
+
         // 组装 VO
         return result.convert(p -> {
             ProductionProductDetailVO vo = new ProductionProductDetailVO();
             BeanUtil.copyProperties(p, vo);
             ProductionRecordEntity record = recordMap.get(p.getProductionRecordId());
+            if (record == null) {
+                vo.setFileName(null);
+                vo.setProductName(null);
+            }
             if (record != null) {
                 vo.setPrintDeviceCode(record.getPrintDeviceCode());
                 vo.setRecordNo(record.getRecordNo());
@@ -149,12 +159,14 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
                 vo.setRecordStatus(record.getStatus());
                 vo.setRecordStatusColor(flowStatusColorResolver.getColor(record.getStatus()));
                 vo.setOrderId(record.getOrderId());
-                vo.setOrderCode(record.getOrderCode());
                 OrderMainEntity order = orderMap.get(record.getOrderId());
-                vo.setPublicOrderCode(order == null ? null : order.getPublicOrderCode());
+                vo.setOrderCode(ProductionDisplay.code(order));
+                vo.setPublicOrderCode(vo.getOrderCode());
+                vo.setFileName(DesignDisplayFiles.fileName(order, p.getFileName()));
+                vo.setProductName(DesignDisplayFiles.fileName(order, p.getProductName()));
                 vo.setProvideUdi(record.resolveProvideUdi(order));
                 vo.setOrderType(record.getOrderType());
-                vo.setDesignPackageCode(record.getDesignPackageCode());
+                vo.setDesignPackageCode(DesignDisplayFiles.packageCode(order, packages.get(record.getDesignPackageId())));
                 vo.setHospitalName(record.getHospitalName());
                 vo.setHospitalDeptName(record.getHospitalDeptName());
                 vo.setDoctorName(record.getDoctorName());
@@ -171,7 +183,7 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
      * 获取当前用户有权访问的流转卡ID列表
      * CENTER：未分配的全员可见（用于接单），已分配的按订单 center_id 过滤
      */
-    private List<Long> getAccessibleRecordIds(UserEntity currentUser, DataScopeTypeEnum scopeType, String keyword) {
+    private List<Long> getAccessibleRecordIds(UserEntity currentUser, DataScopeTypeEnum scopeType) {
         LambdaQueryWrapper<ProductionRecordEntity> wrapper = new LambdaQueryWrapper<>();
 
         // 数据权限过滤
@@ -218,27 +230,6 @@ public class ProductionProductServiceImpl extends ServiceImpl<ProductionProductM
                     wrapper.isNull(ProductionRecordEntity::getProcessingCenterId);
                 }
                 break;
-        }
-
-        List<Long> publicCodeOrderIds = Collections.emptyList();
-        if (StrUtil.isNotBlank(keyword)) {
-            publicCodeOrderIds = orderMainService.list(
-                            new LambdaQueryWrapper<OrderMainEntity>()
-                                    .like(OrderMainEntity::getPublicOrderCode, keyword)
-                                    .select(OrderMainEntity::getId))
-                    .stream().map(OrderMainEntity::getId).collect(Collectors.toList());
-        }
-
-        // keyword 过滤
-        if (StrUtil.isNotBlank(keyword)) {
-            final List<Long> matchedPublicCodeOrderIds = publicCodeOrderIds;
-            wrapper.and(w -> w
-                    .like(ProductionRecordEntity::getOrderCode, keyword)
-                    .or().like(ProductionRecordEntity::getDesignPackageCode, keyword)
-                    .or().like(ProductionRecordEntity::getRecordNo, keyword)
-                    .or().like(ProductionRecordEntity::getPatientName, keyword)
-                    .or(!matchedPublicCodeOrderIds.isEmpty(), publicIdWrapper ->
-                            publicIdWrapper.in(ProductionRecordEntity::getOrderId, matchedPublicCodeOrderIds)));
         }
 
         List<ProductionRecordEntity> records = recordMapper.selectList(wrapper.select(ProductionRecordEntity::getId));

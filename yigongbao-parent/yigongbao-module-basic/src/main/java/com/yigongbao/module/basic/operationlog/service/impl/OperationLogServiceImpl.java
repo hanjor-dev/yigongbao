@@ -1,10 +1,17 @@
 package com.yigongbao.module.basic.operationlog.service.impl;
 
+import java.util.regex.Pattern;
+import java.util.Objects;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.ArrayList;
+import java.util.Map;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.yigongbao.common.constant.StatusConstants;
+import com.yigongbao.common.util.OrderDisplayCodes;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.enums.OperationTypeEnum;
 import com.yigongbao.common.exception.BusinessException;
@@ -59,6 +66,49 @@ public class OperationLogServiceImpl extends ServiceImpl<OperationLogMapper, Ope
                    com.yigongbao.common.service.OperationLogService {
 
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    // The audit table retains the original evidence. Resolve only tokens seen in this result batch.
+    private static final Pattern CODE_TOKEN = Pattern.compile("[A-Za-z0-9]+");
+    // A numeric order number may directly follow STL/model text in a stored name.
+    private static final Pattern NUMERIC_TOKEN = Pattern.compile("[0-9]{8,}");
+    private static final Pattern LABELED_CODE = Pattern.compile(
+            "[\\\"'](?:orderCode|orderNo|order_code)[\\\"']\\s*:\\s*[\\\"']([^\\\"']+)[\\\"']");
+
+    private Map<String,String> orderNumbers(List<OperationLogEntity> entries) {
+        var candidates = new LinkedHashSet<String>();
+        for (OperationLogEntity entry : entries) {
+            for (String text : new String[]{entry.getDescription(), entry.getRequestUrl(),
+                    entry.getRequestParams(), entry.getErrorMessage(), entry.getOperation()}) {
+                if (text == null) continue;
+                var fields = LABELED_CODE.matcher(text);
+                while (fields.find()) candidates.add(fields.group(1));
+                var digits = NUMERIC_TOKEN.matcher(text);
+                while (digits.find()) candidates.add(digits.group());
+                var tokens = CODE_TOKEN.matcher(text);
+                while (tokens.find()) {
+                    if (tokens.group().length() >= 8 && tokens.group().chars().anyMatch(Character::isDigit))
+                        candidates.add(tokens.group());
+                }
+            }
+        }
+        var values = new ArrayList<>(candidates);
+        var mapping = new LinkedHashMap<String,String>();
+        for (int start = 0; start < values.size(); start += 500) {
+            for (var ref : baseMapper.findOrderNumbers(values.subList(start, Math.min(start + 500, values.size()))))
+                mapping.put(ref.realCode(), Objects.toString(ref.publicCode(), ""));
+        }
+        return mapping;
+    }
+
+    private static String display(String value, Map<String,String> numbers) {
+        if (value == null) return null;
+        for (var pair : numbers.entrySet()) {
+            if (value.contains(pair.getKey())) {
+                value = OrderDisplayCodes.fileName(value, pair.getKey(), pair.getValue());
+            }
+        }
+        return value;
+    }
 
     /**
      * 异步保存操作日志（AOP 切面调用）
@@ -137,12 +187,17 @@ public class OperationLogServiceImpl extends ServiceImpl<OperationLogMapper, Ope
 
             IPage<OperationLogEntity> pageResult = page(page, wrapper);
 
+            var numbers = orderNumbers(pageResult.getRecords());
             // 转换为 VO
             IPage<OperationLogVO> voPage = pageResult.convert(entity -> {
                 OperationLogVO vo = OperationLogConvert.toVO(entity);
                 if (vo.getStatus() != null) {
                     vo.setStatusName(StatusConstants.getOperationResultName(vo.getStatus()));
                 }
+                vo.setRequestParams(display(vo.getRequestParams(), numbers));
+                vo.setOperation(display(vo.getOperation(), numbers));
+                vo.setDescription(display(vo.getDescription(), numbers));
+                vo.setErrorMessage(display(vo.getErrorMessage(), numbers));
                 vo.setRequestUrl("*****");
                 vo.setRequestMethod("*****");
                 return vo;
@@ -213,16 +268,17 @@ public class OperationLogServiceImpl extends ServiceImpl<OperationLogMapper, Ope
             }
 
             // 填充数据
+            var numbers = orderNumbers(list);
             int rowNum = 1;
             for (OperationLogEntity entity : list) {
                 Row row = sheet.createRow(rowNum++);
                 row.createCell(0).setCellValue(rowNum - 1);
                 row.createCell(1).setCellValue(entity.getModule());
                 row.createCell(2).setCellValue(entity.getBusinessTypeName());
-                row.createCell(3).setCellValue(entity.getOperation());
+                row.createCell(3).setCellValue(display(entity.getOperation(), numbers));
                 row.createCell(4).setCellValue(entity.getRequestMethod());
-                row.createCell(5).setCellValue(entity.getRequestUrl());
-                row.createCell(6).setCellValue(entity.getRequestParams());
+                row.createCell(5).setCellValue(display(entity.getRequestUrl(), numbers));
+                row.createCell(6).setCellValue(display(entity.getRequestParams(), numbers));
                 row.createCell(7).setCellValue(entity.getIp());
                 row.createCell(8).setCellValue(
                         cn.hutool.core.util.StrUtil.isNotBlank(entity.getRealName())
@@ -232,7 +288,7 @@ public class OperationLogServiceImpl extends ServiceImpl<OperationLogMapper, Ope
                 row.createCell(10).setCellValue(entity.getDuration() != null ? entity.getDuration() : 0);
                 row.createCell(11).setCellValue(entity.getOperationTime() != null
                         ? entity.getOperationTime().format(DATE_TIME_FORMATTER) : "");
-                row.createCell(12).setCellValue(entity.getErrorMessage());
+                row.createCell(12).setCellValue(display(entity.getErrorMessage(), numbers));
             }
 
             // 设置响应头

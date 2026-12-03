@@ -1,11 +1,14 @@
 package com.yigongbao.module.production.qc.service.impl;
 
+import com.yigongbao.module.system.user.entity.UserEntity;
+import com.yigongbao.module.production.helper.ProductionDisplay;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yigongbao.common.enums.ErrorCodeEnum;
@@ -77,6 +80,7 @@ public class ProductionQcServiceImpl implements IProductionQcService {
         ProductionRecordStatisticsQueryDTO query = new ProductionRecordStatisticsQueryDTO();
         if (dto != null) {
             query.setKeyword(dto.getKeyword());
+            query.setRecordNo(dto.getRecordNo());
         }
         ProductionRecordStatisticsVO recordStatistics = recordService.getStatistics(query);
         ProductionQcStatisticsVO result = new ProductionQcStatisticsVO();
@@ -222,11 +226,13 @@ public class ProductionQcServiceImpl implements IProductionQcService {
     /** 查询流转卡下所有产品列表，按 ID 升序排列 */
     @Override
     public List<ProductionProductVO> listProductsByRecordId(Long recordId) {
+        var card = recordMapper.selectById(recordId);
+        var order = card == null ? null : orderMainMapper.selectById(card.getOrderId());
         return productMapper.selectList(new LambdaQueryWrapper<ProductionProductEntity>()
                         .eq(ProductionProductEntity::getProductionRecordId, recordId)
                         .orderByAsc(ProductionProductEntity::getId))
                 .stream()
-                .map(p -> BeanUtil.copyProperties(p, ProductionProductVO.class))
+                .map(p -> ProductionDisplay.projectNames(BeanUtil.copyProperties(p, ProductionProductVO.class), order))
                 .collect(Collectors.toList());
     }
 
@@ -237,6 +243,7 @@ public class ProductionQcServiceImpl implements IProductionQcService {
         pageDTO.setPageNum(dto.getPageNum());
         pageDTO.setPageSize(dto.getPageSize());
         pageDTO.setKeyword(dto.getKeyword());
+        pageDTO.setRecordNo(dto.getRecordNo());
         if (dto.getStatus() != null) {
             // 指定状态：精确匹配
             pageDTO.setStatus(dto.getStatus());
@@ -300,6 +307,7 @@ public class ProductionQcServiceImpl implements IProductionQcService {
         userConfig.setColumns(ColumnConfigMergeUtil.mergeMissingColumns(userConfig.getColumns(), defaultConfig.getColumns(),
                 QcColumnConfigVO.ColumnItemVO::getField,
                 column -> { QcColumnConfigVO.ColumnItemVO copy = new QcColumnConfigVO.ColumnItemVO();
+                    copy.extensions().putAll(column.extensions());
                     copy.setField(column.getField()); copy.setLabel(column.getLabel()); copy.setVisible(column.getVisible());
                     copy.setSort(column.getSort()); copy.setWidth(column.getWidth()); copy.setFixed(column.getFixed()); return copy; },
                 QcColumnConfigVO.ColumnItemVO::getSort,
@@ -338,10 +346,12 @@ public class ProductionQcServiceImpl implements IProductionQcService {
         }
 
         QcColumnConfigVO configVO = new QcColumnConfigVO();
+        configVO.extensions().putAll(dto.extensions());
         if (dto.getColumns() != null) {
             List<QcColumnConfigVO.ColumnItemVO> columnItems = dto.getColumns().stream()
                     .map(item -> {
                         QcColumnConfigVO.ColumnItemVO column = new QcColumnConfigVO.ColumnItemVO();
+                        column.extensions().putAll(item.extensions());
                         column.setField(item.getField());
                         column.setLabel(item.getLabel());
                         column.setVisible(item.getVisible());
@@ -352,17 +362,28 @@ public class ProductionQcServiceImpl implements IProductionQcService {
                     }).collect(Collectors.toList());
             configVO.setColumns(columnItems);
         }
+        configVO.retainExtensions(user.getQualityColumnSettings(),
+                source -> objectMapper.readValue(source, QcColumnConfigVO.class));
         configVO = mergeWithDefault(configVO, getSystemDefaultColumnConfig());
         configVO.setVersion(ColumnConfigConstants.CURRENT_VERSION);
 
         try {
-            user.setQualityColumnSettings(objectMapper.writeValueAsString(configVO));
-            userService.updateById(user);
+            UserEntity patch = new UserEntity();
+            patch.setId(currentUserId);
+            patch.setQualityColumnSettings(objectMapper.writeValueAsString(configVO));
+            userService.updateById(patch);
             log.info("保存质检列配置成功: userId={}", currentUserId);
         } catch (JsonProcessingException e) {
             log.error("序列化质检列配置失败: userId={}", currentUserId, e);
             throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR);
         }
+    }
+
+    @Override
+    public void resetColumnConfig() {
+        userService.update(new LambdaUpdateWrapper<UserEntity>()
+                .eq(UserEntity::getId, StpUtil.getLoginIdAsLong())
+                .set(UserEntity::getQualityColumnSettings, null));
     }
 
     /**

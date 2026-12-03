@@ -82,6 +82,9 @@ DEPLOYMENT_CHECKLIST.md
 
 # 本地旧系统数据库导出文件，不提交到代码仓库
 /sql/old/
+# 本地恢复快照可能包含完整业务数据
+/migration_sql_bak/**/00_*.sql
+/update_deploy_sql/00_*.sql
 
 # Git worktrees
 /.worktrees/

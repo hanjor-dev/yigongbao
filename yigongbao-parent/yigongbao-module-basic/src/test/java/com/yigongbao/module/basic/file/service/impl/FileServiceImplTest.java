@@ -332,7 +332,7 @@ class FileServiceImplTest {
             stored = createFileInfo(testDetail.getId(), "10.15", "1");
             when(fileRecorderService.getDetailById(testDetail.getId())).thenReturn(testDetail);
             when(fileRecorderService.toFileInfo(testDetail)).thenReturn(stored);
-            withRealDelete = new FileServiceImpl(library, fileRecorderService, fileStorageProperties, fileUploadConfigProvider, null);
+            withRealDelete = new FileServiceImpl(library, fileRecorderService, fileStorageProperties, fileUploadConfigProvider, null, null);
         }
 
         @Test
@@ -421,6 +421,7 @@ class FileServiceImplTest {
             org.springframework.mock.web.MockHttpServletResponse response =
                     new org.springframework.mock.web.MockHttpServletResponse();
 
+            when(fileRecorderService.downloadName(testDetail)).thenReturn("test.jpg");
             fileService.download(testDetail.getId(), response);
 
             assertTrue(response.getHeader("Content-Disposition").contains("test.jpg"));

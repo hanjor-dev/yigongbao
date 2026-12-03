@@ -45,6 +45,17 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.transaction.annotation.Transactional;
 
+import cn.dev33.satoken.stp.StpUtil;
+import com.yigongbao.common.enums.DataScopeTypeEnum;
+import com.yigongbao.flow.service.FlowStatusColorResolver;
+import com.yigongbao.module.order.service.OrderMainService;
+import com.yigongbao.module.production.product.dto.ProductionProductPageDTO;
+import com.yigongbao.module.production.product.service.impl.ProductionProductServiceImpl;
+import com.yigongbao.module.production.warehouse.dto.WarehouseStatisticsQueryDTO;
+import com.yigongbao.module.system.user.mapper.UserMapper;
+import com.yigongbao.module.system.user.service.UserHospitalService;
+import org.springframework.test.util.ReflectionTestUtils;
+
 import javax.sql.DataSource;
 import java.io.ByteArrayInputStream;
 import java.util.HashSet;
@@ -80,6 +91,90 @@ public class ProcessingApplicationCardMySqlTest {
         id = ThreadLocalRandom.current().nextLong(100000000000L, 999999999999L);
         jdbc.update("INSERT INTO order_main(id,order_code,public_order_code,order_type,business_type,org_id) VALUES (?,?,?,2,'11.2',?)",
                 id, "IT-" + id, String.valueOf(id), id);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @Transactional
+    void displayedProductNameFiltersProductDetailsAndBothWarehouseListsAndCounters(boolean numericOrderCode) {
+        insertMedical(id);
+        listener.onDesignCompleted(new DesignCompletedEvent(this, id, List.of(id)));
+        String real = numericOrderCode ? Long.toString(id) : "R." + id;
+        String visible = "YG" + Long.toString(id).substring(2);
+        String originalName = "模型" + real + "-骨板-" + real + "0";
+        String shownName = "模型" + visible + "-骨板-" + real + "0";
+        jdbc.update("UPDATE order_main SET order_code=?,public_order_code=? WHERE id=?", real, visible, id);
+        jdbc.update("UPDATE production_record SET status=6020 WHERE order_id=?", id);
+        jdbc.update("UPDATE production_product SET product_name=? WHERE production_record_id IN "
+                + "(SELECT id FROM production_record WHERE order_id=?)", originalName, id);
+
+        var scope = mock(UserHospitalService.class);
+        when(scope.getDataScopeType(1L)).thenReturn(DataScopeTypeEnum.ALL);
+        var orderService = mock(OrderMainService.class);
+        when(orderService.listByIds(anyCollection())).thenReturn(List.of(orders.selectById(id)));
+        var service = new ProductionProductServiceImpl(records, orderService, packages, mock(UserMapper.class),
+                scope, mock(FlowStatusColorResolver.class));
+        ReflectionTestUtils.setField(service, "baseMapper", products);
+        try (var login = mockStatic(StpUtil.class)) {
+            login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            for (String keyword : List.of(shownName, originalName, "骨板-" + real + "0")) {
+                int expected = keyword.equals(originalName) ? 0 : 1;
+                var detail = new ProductionProductPageDTO();
+                detail.setKeyword(keyword);
+                var productRows = service.pageProductDetails(detail).getRecords();
+                assertEquals(expected, productRows.size(), "生产产品明细 " + keyword);
+                var pieces = new ListWarehouseProductDTO();
+                pieces.setKeyword(keyword);
+                var warehouseRows = records.listWarehouseProducts(new Page<>(1, 10), pieces).getRecords();
+                assertEquals(expected, warehouseRows.size(), "仓储产品 " + keyword);
+                if (expected == 1) {
+                    assertEquals(shownName, productRows.getFirst().getProductName());
+                    assertEquals(shownName, warehouseRows.getFirst().getProductName());
+                }
+                var cards = new ListWarehouseDTO();
+                cards.setKeyword(keyword);
+                assertEquals(expected, records.listWarehouse(new Page<>(1, 10), cards).getRecords().size(), "仓储流转卡 " + keyword);
+                var stats = new WarehouseStatisticsQueryDTO();
+                stats.setKeyword(keyword);
+                var buckets = records.selectWarehouseStatistics(stats);
+                assertEquals((long) expected, buckets.getTotal(), "仓储总数 " + keyword);
+                assertEquals((long) expected, buckets.getWarehoused(), "已入库 " + keyword);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @Transactional
+    void warehouseWithoutAnActiveOrderKeepsCardButWithholdsDerivedNames(boolean softDeleted) {
+        insertMedical(id);
+        listener.onDesignCompleted(new DesignCompletedEvent(this, id, List.of(id)));
+        String realCode = "IT-" + id;
+        String recordNo = "WH-" + id;
+        jdbc.update("UPDATE production_product SET product_name=? WHERE production_record_id IN "
+                + "(SELECT id FROM production_record WHERE order_id=?)", "骨板-" + realCode, id);
+        jdbc.update("UPDATE production_record SET status=6020,record_no=? WHERE order_id=?", recordNo, id);
+        if (softDeleted) jdbc.update("UPDATE order_main SET is_deleted=1 WHERE id=?", id);
+        else jdbc.update("UPDATE production_record SET order_id=? WHERE order_id=?", id + 1, id);
+        for (String keyword : List.of(realCode, recordNo)) {
+            int count = keyword.equals(recordNo) ? 1 : 0;
+            var productsQuery = new ListWarehouseProductDTO();
+            productsQuery.setKeyword(keyword);
+            var found = records.listWarehouseProducts(new Page<>(1, 10), productsQuery).getRecords();
+            assertEquals(count, found.size(), "仓储产品 " + keyword);
+            if (count == 1) {
+                assertNull(found.getFirst().getProductName());
+                assertNull(found.getFirst().getOrderNo());
+            }
+            var cards = new ListWarehouseDTO();
+            cards.setKeyword(keyword);
+            assertEquals(count, records.listWarehouse(new Page<>(1, 10), cards).getRecords().size());
+            var stats = new WarehouseStatisticsQueryDTO();
+            stats.setKeyword(keyword);
+            var buckets = records.selectWarehouseStatistics(stats);
+            assertEquals((long) count, buckets.getTotal());
+            assertEquals((long) count, buckets.getWarehoused());
+        }
     }
 
     @Test
@@ -154,6 +249,9 @@ public class ProcessingApplicationCardMySqlTest {
         jdbc.update("UPDATE production_product SET status='in_process',weight=16.75 WHERE id=?", pieceIds.get(1));
         var query = new ProductLedgerExportDTO();
         query.setOrderCode("IT-" + id);
+        assertEquals(0L, products.countProductLedgerData(query));
+        assertTrue(products.listProductLedgerData(query).isEmpty());
+        query.setOrderCode(String.valueOf(id));
         long count = products.countProductLedgerData(query);
         assertEquals(2L, count);
         var rows = products.listProductLedgerData(query);
@@ -221,17 +319,24 @@ public class ProcessingApplicationCardMySqlTest {
                 String.class, id, id);
         var cardQuery = new ListWarehouseDTO();
         cardQuery.setKeyword("IT-" + id);
+        assertTrue(records.listWarehouse(new Page<>(1, 10), cardQuery).getRecords().isEmpty());
+        cardQuery.setKeyword(String.valueOf(id));
         var cards = records.listWarehouse(new Page<>(1, 10), cardQuery).getRecords();
         assertEquals(2, cards.size());
         for (var card : cards) {
+            assertEquals(String.valueOf(id), card.getOrderNo());
+            assertEquals(id + (medicalCard.equals(card.getRecordNo()) ? "-1" : "-2"), card.getDesignPackageCode());
             assertEquals(medicalCard.equals(card.getRecordNo()) ? orderUdi : 0, card.getProvideUdi());
         }
 
         var productQuery = new ListWarehouseProductDTO();
         productQuery.setKeyword("IT-" + id);
+        assertTrue(records.listWarehouseProducts(new Page<>(1, 10), productQuery).getRecords().isEmpty());
+        productQuery.setKeyword(String.valueOf(id));
         var products = records.listWarehouseProducts(new Page<>(1, 10), productQuery).getRecords();
         assertEquals(3, products.size());
         for (var product : products) {
+            assertEquals(String.valueOf(id), product.getOrderNo());
             assertEquals(medicalCard.equals(product.getRecordNo()) ? orderUdi : 0, product.getProvideUdi());
         }
     }

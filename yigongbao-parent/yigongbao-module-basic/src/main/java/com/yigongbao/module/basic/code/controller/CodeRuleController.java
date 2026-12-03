@@ -1,5 +1,9 @@
 package com.yigongbao.module.basic.code.controller;
 
+import com.yigongbao.common.enums.ErrorCodeEnum;
+import com.yigongbao.common.exception.BusinessException;
+import cn.dev33.satoken.stp.StpUtil;
+import com.yigongbao.common.enums.RoleCodeEnum;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.yigongbao.common.enums.OperationTypeEnum;
 import com.yigongbao.common.result.Result;
@@ -41,6 +45,8 @@ public class CodeRuleController {
     @Operation(summary = "生成编码")
     @GetMapping("/generate/{ruleCode}")
     public Result<Map<String, String>> generate(@PathVariable String ruleCode) {
+        if ("ORDER_NO".equalsIgnoreCase(ruleCode) && !systemAdmin())
+            throw new BusinessException(ErrorCodeEnum.PERMISSION_DENIED);
         String code = codeGeneratorService.generate(ruleCode);
         return Result.success(Map.of("code", code));
     }
@@ -61,7 +67,9 @@ public class CodeRuleController {
     @Operation(summary = "分页查询编码规则")
     @PostMapping("/rule/list")
     public Result<IPage<CodeRuleVO>> listRules(@Validated @RequestBody CodeRulePageDTO dto) {
-        return Result.success(codeRuleService.listRules(dto));
+        IPage<CodeRuleVO> page = codeRuleService.listRules(dto);
+        if (!systemAdmin()) page.getRecords().forEach(CodeRuleController::hideOrderSequence);
+        return Result.success(page);
     }
 
     /**
@@ -70,7 +78,18 @@ public class CodeRuleController {
     @Operation(summary = "根据规则编码查询")
     @GetMapping("/rule/{ruleCode}")
     public Result<CodeRuleVO> getByRuleCode(@PathVariable String ruleCode) {
-        return Result.success(codeRuleService.getByRuleCode(ruleCode));
+        CodeRuleVO rule = codeRuleService.getByRuleCode(ruleCode);
+        if (!systemAdmin()) hideOrderSequence(rule);
+        return Result.success(rule);
+    }
+
+    private static void hideOrderSequence(CodeRuleVO rule) {
+        if (rule != null && "ORDER_NO".equalsIgnoreCase(rule.getRuleCode())) rule.setCurrentValue(null);
+    }
+
+    private static boolean systemAdmin() {
+        return RoleCodeEnum.ADMIN.getCode()
+                .equals(StpUtil.getSession().get("roleCode"));
     }
 
     /**

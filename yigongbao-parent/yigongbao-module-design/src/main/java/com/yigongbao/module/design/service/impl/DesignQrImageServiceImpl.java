@@ -41,6 +41,7 @@ public class DesignQrImageServiceImpl implements DesignQrImageService {
 
     private final FileService fileService;
     private final DesignQueryHelper designQueryHelper;
+    private final com.yigongbao.module.order.service.OrderMainService orders;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -62,7 +63,7 @@ public class DesignQrImageServiceImpl implements DesignQrImageService {
             if (current != null && hash.equalsIgnoreCase(current.getFileHash())) {
                 log.info("图纸二维码内容未变化，复用已关联文件，orderId={}, fileId={}, md5={}",
                         orderId, current.getId(), hash);
-                return toVO(current);
+                return toVO(order, current);
             }
 
             FileVO uploaded = fileService.uploadFile(file, QR_BIZ_TYPE);
@@ -73,7 +74,7 @@ public class DesignQrImageServiceImpl implements DesignQrImageService {
                 fileService.linkFile(uploaded.getId(), QR_BIZ_TYPE, orderId);
                 log.info("图纸二维码文件关联完成，orderId={}, fileId={}, objectType={}, objectId={}",
                         orderId, uploaded.getId(), QR_BIZ_TYPE, orderId);
-                return toVO(uploaded);
+                return toVO(order, uploaded);
             } catch (RuntimeException ex) {
                 log.error("图纸二维码文件关联失败，orderId={}, fileId={}, bizType={}",
                         orderId, uploaded.getId(), QR_BIZ_TYPE, ex);
@@ -92,7 +93,7 @@ public class DesignQrImageServiceImpl implements DesignQrImageService {
                 orderId, current == null ? null : current.getId(),
                 current == null ? null : current.getFileName(),
                 current == null ? null : current.getFileSize());
-        return current == null ? null : toVO(current);
+        return current == null ? null : toVO(orders.getById(orderId), current);
     }
 
     private FileVO currentFile(Long orderId) {
@@ -174,7 +175,9 @@ public class DesignQrImageServiceImpl implements DesignQrImageService {
         }
     }
 
-    private DesignQrImageVO toVO(FileVO file) {
+    private DesignQrImageVO toVO(OrderMainEntity order, FileVO linkedFile) {
+        var file = com.yigongbao.module.design.helper.DesignDisplayFiles.project(fileService, order, linkedFile);
+        if (file == null) return null;
         DesignQrImageVO vo = new DesignQrImageVO();
         vo.setFileId(file.getId());
         vo.setFileName(file.getFileName());

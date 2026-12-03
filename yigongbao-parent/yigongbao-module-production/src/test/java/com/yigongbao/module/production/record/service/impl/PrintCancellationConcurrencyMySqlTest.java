@@ -107,6 +107,7 @@ class PrintCancellationConcurrencyMySqlTest {
     @Autowired com.yigongbao.module.production.product.mapper.ProductionProductMapper products;
     @Autowired UserMapper userMapper;
     @Autowired UserService users;
+    @Autowired FileService files;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager txManager;
     @Autowired DesignCompletedListener handoff;
@@ -117,6 +118,7 @@ class PrintCancellationConcurrencyMySqlTest {
     @BeforeEach
     void setup() {
         orderId = ThreadLocalRandom.current().nextLong(100000000000L, 900000000000L);
+        when(files.generateDownloadUrl(eq("/test.zip"), anyString())).thenReturn("/signed-test.zip");
         tx = new TransactionTemplate(txManager);
         tx.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         jdbc.update("""
@@ -264,6 +266,8 @@ class PrintCancellationConcurrencyMySqlTest {
         assertNull(detail.getDataPackageFile().getDownloadUrl());
         var page = new com.yigongbao.module.production.record.dto.ProductionRecordPageDTO();
         page.setKeyword("PK-" + orderId);
+        assertTrue(asUser(13, () -> cards.pageRecords(page)).getRecords().isEmpty());
+        page.setKeyword(orderId + "-1");
         assertTrue(asUser(13, () -> cards.pageRecords(page)).getRecords().getFirst().isClaimPausedByPrintCancellation());
         assertThrows(BusinessException.class, () -> claim(card));
         assertThrows(BusinessException.class, () -> audit(apply,1,List.of()));
@@ -458,7 +462,7 @@ class PrintCancellationConcurrencyMySqlTest {
         preparePackage(orderId);
         long card = dispatch(orderId);
         long apply = submit();
-        assertEquals("/test.zip",interleave(() -> { audit(apply,2,null); return true; }, () -> claim(card)));
+        assertEquals("/signed-test.zip",interleave(() -> { audit(apply,2,null); return true; }, () -> claim(card)));
         assertEquals(3,scalar("SELECT status FROM order_modification_apply WHERE id=?",apply));
     }
 
@@ -467,7 +471,7 @@ class PrintCancellationConcurrencyMySqlTest {
         preparePackage(orderId);
         long card = dispatch(orderId);
         long apply = submit();
-        assertEquals("/test.zip",interleave(() -> jdbc.update(
+        assertEquals("/signed-test.zip",interleave(() -> jdbc.update(
                 "UPDATE order_modification_apply SET expire_time=CURRENT_TIMESTAMP WHERE id=?",apply), () -> claim(card)));
         assertEquals(1,scalar("SELECT status FROM order_modification_apply WHERE id=?",apply));
     }

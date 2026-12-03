@@ -119,8 +119,7 @@ public class OrderExportServiceImpl implements OrderExportService {
 
         // 其他查询条件
         if (StrUtil.isNotBlank(dto.getOrderCode())) {
-            wrapper.and(w -> w.like(OrderMainEntity::getOrderCode, dto.getOrderCode())
-                    .or().like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode()));
+            wrapper.like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode());
         }
         wrapper.eq(Objects.nonNull(dto.getPhase()), OrderMainEntity::getPhase, dto.getPhase())
                 .eq(Objects.nonNull(dto.getStatus()), OrderMainEntity::getStatus, dto.getStatus());
@@ -353,10 +352,8 @@ public class OrderExportServiceImpl implements OrderExportService {
         }
         switch (field) {
             case "orderCode":
-                cell.setCellValue(StrUtil.nullToEmpty(order.getOrderCode()));
-                break;
-            case "publicOrderCode":
-                cell.setCellValue(StrUtil.nullToEmpty(order.getPublicOrderCode()));
+                if (StrUtil.isBlank(order.getPublicOrderCode())) throw new BusinessException("缺少订单编号，无法导出");
+                cell.setCellValue(order.getPublicOrderCode());
                 break;
             case "orderType":
             case "orderTypeName":
@@ -534,7 +531,14 @@ public class OrderExportServiceImpl implements OrderExportService {
     private void buildCustomExcel(OrderCustomExportDTO dto, java.util.Map<String, String> fieldLabels,
                                   Long currentUserId, DataScopeTypeEnum scopeType,
                                   HttpServletResponse response) throws IOException {
-        List<String> exportFields = dto.getExportFields();
+        List<String> requested = dto.getExportFields();
+        boolean hasOrderCode = requested.contains("orderCode");
+        List<String> exportFields = new java.util.ArrayList<>();
+        for (String field : requested) {
+            if ("publicOrderCode".equals(field) && hasOrderCode) continue;
+            String key = "publicOrderCode".equals(field) ? "orderCode" : field;
+            if (!"orderCode".equals(key) || !exportFields.contains(key)) exportFields.add(key);
+        }
         try (SXSSFWorkbook workbook = new SXSSFWorkbook(100)) {
             workbook.setCompressTempFiles(true);
             SXSSFSheet sheet = workbook.createSheet("订单列表");
@@ -546,6 +550,8 @@ public class OrderExportServiceImpl implements OrderExportService {
             for (int i = 0; i < exportFields.size(); i++) {
                 String field = exportFields.get(i);
                 String label = fieldLabels.getOrDefault(field, field);
+                if ("orderCode".equals(field) && (StrUtil.isBlank(label) || "orderCode".equals(label)
+                        || "虚拟单号".equals(label))) label = "订单编号";
                 Cell cell = headerRow.createCell(i);
                 cell.setCellValue(label);
                 cell.setCellStyle(headerStyle);
@@ -637,7 +643,6 @@ public class OrderExportServiceImpl implements OrderExportService {
     private java.util.Map<String, String> getDefaultFieldLabels() {
         java.util.Map<String, String> labels = new java.util.HashMap<>();
         labels.put("orderCode", "订单编号");
-        labels.put("publicOrderCode", "虚拟单号");
         labels.put("orderTypeName", "订单类型");
         labels.put("needsPhysicalDeliveryName", "是否需要实体交付");
         labels.put("hospitalName", "医院名称");
@@ -685,7 +690,6 @@ public class OrderExportServiceImpl implements OrderExportService {
     public List<OrderExportFieldVO> getAvailableExportFields() {
         List<OrderExportFieldVO> fields = new java.util.ArrayList<>();
         fields.add(new OrderExportFieldVO("orderCode", "订单编号"));
-        fields.add(new OrderExportFieldVO("publicOrderCode", "虚拟单号"));
         fields.add(new OrderExportFieldVO("orderTypeName", "订单类型"));
         fields.add(new OrderExportFieldVO("needsPhysicalDeliveryName", "是否需要实体交付"));
         fields.add(new OrderExportFieldVO("hospitalName", "医院名称"));

@@ -347,6 +347,12 @@ class OrderModifyApplyServiceImplBoundaryTest {
         manager.setRoleCode(RoleCodeEnum.DESIGNER_MANAGER.getCode());
         OrderModificationApplyEntity apply = new OrderModificationApplyEntity();
         apply.setId(3L);
+        apply.setOrderId(9L);
+        OrderMainEntity owner = new OrderMainEntity();
+        owner.setId(9L);
+        owner.setOrderCode("20261202000001");
+        owner.setPublicOrderCode("PUBLIC");
+        when(orderMainMapper.selectById(9L)).thenReturn(owner);
         apply.setModificationDiff(JSONUtil.toJsonStr(diffWithFileId("file-1")));
         FileVO file = new FileVO();
         file.setId("file-1");
@@ -365,7 +371,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
     }
 
     @Test
-    void getApplyDetail_returnsPublicOrderCodeAndOriginalOrderCode() {
+    void getApplyDetail_usesPublicOrderCodeForTheExistingOrderField() {
         UserEntity manager = new UserEntity();
         manager.setRoleCode(RoleCodeEnum.DESIGNER_MANAGER.getCode());
         OrderModificationApplyEntity apply = new OrderModificationApplyEntity();
@@ -386,7 +392,8 @@ class OrderModifyApplyServiceImplBoundaryTest {
 
             var result = service.getApplyDetail(4L);
 
-            assertThat(result.getOrderCode()).isEqualTo("ORD-9");
+            assertThat(result.getOrderCode()).isEqualTo("YGABC123456");
+            assertThat(apply.getOrderCode()).isEqualTo("ORD-9");
             assertThat(result.getPublicOrderCode()).isEqualTo("YGABC123456");
         }
     }

@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -38,6 +39,13 @@ public class QcColumnConfigController {
     @PostMapping
     public Result<Void> saveColumnConfig(@Validated @RequestBody SaveQcColumnConfigDTO dto) {
         productionQcService.saveColumnConfig(dto);
+        return Result.success();
+    }
+
+    @Operation(summary = "恢复系统默认列配置")
+    @DeleteMapping
+    public Result<Void> resetColumnConfig() {
+        productionQcService.resetColumnConfig();
         return Result.success();
     }
 }

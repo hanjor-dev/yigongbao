@@ -1,5 +1,9 @@
 package com.yigongbao.module.production.record.service.impl;
 
+import com.yigongbao.module.production.helper.ProductionDisplay;
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
+import com.yigongbao.module.basic.file.service.OrderFileDisplay;
+import com.yigongbao.module.basic.file.vo.FileVO;
 import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -212,6 +216,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         if (record.getProcessingApplicationId() != null && detailOrder == null) {
             throw new BusinessException(ErrorCodeEnum.FORBIDDEN);
         }
+        vo.setOrderCode(ProductionDisplay.code(detailOrder));
+        vo.setProductName(DesignDisplayFiles.fileName(detailOrder, record.getProductName()));
+        vo.setDesignPackageCode(null);
         vo.setProvideUdi(record.resolveProvideUdi(detailOrder));
         if (detailOrder != null) {
             vo.setPublicOrderCode(detailOrder.getPublicOrderCode());
@@ -231,35 +238,34 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             if (models == null) {
                 models = StrUtil.isBlank(product.getFileName()) ? List.of() : List.of(product.getFileName());
             }
-            item.setModelFileNames(models);
+            ProductionDisplay.projectNames(item, detailOrder);
+            item.setModelFileNames(models.stream().map(name -> DesignDisplayFiles.fileName(detailOrder, name)).toList());
             return item;
         }).toList());
         if (FlowStatusEnum.DESIGN_COMPLETED.getValue().equals(record.getStatus())) {
             vo.setClaimPausedByPrintCancellation(modificationApplies.hasActivePrintCancellationAt(
                     record.getOrderId(), record.getDetailReadTime()));
         }
-        fillDesignFiles(vo, record, access.archives().includes(record));
-        fillFlowCardFile(vo, record);
+        fillDesignFiles(vo, record, detailOrder, access.archives().includes(record));
+        fillFlowCardFile(vo, record, detailOrder);
         return vo;
     }
 
-    private void fillDesignFiles(ProductionRecordVO vo, ProductionRecordEntity record, boolean canReadArchive) {
+    private void fillDesignFiles(ProductionRecordVO vo, ProductionRecordEntity record, OrderMainEntity order, boolean canReadArchive) {
         Long designPackageId = record.getDesignPackageId();
         if (designPackageId == null) return;
         DesignPackageEntity pkg = designPackageMapper.selectById(designPackageId);
-        if (pkg != null) {
-            com.yigongbao.module.basic.file.vo.FileVO pkgFile = new com.yigongbao.module.basic.file.vo.FileVO();
-            pkgFile.setFileName(pkg.getFileName());
-            if (!vo.isClaimPausedByPrintCancellation()) {
-                pkgFile.setFileUrl(pkg.getFileUrl());
-                pkgFile.setDownloadUrl(fileService.generateDownloadUrl(pkg.getFileUrl(), pkg.getFileName()));
-            }
+        if (order != null && pkg != null && Objects.equals(pkg.getOrderId(), record.getOrderId())) {
+            vo.setDesignPackageCode(DesignDisplayFiles.packageCode(order, pkg));
+            String name = DesignDisplayFiles.packageName(order, pkg);
+            FileVO pkgFile = displayFile(vo.isClaimPausedByPrintCancellation() ? null : pkg.getFileUrl(),
+                    pkg.getFileId(), name, order, false);
             pkgFile.setFileSize(pkg.getFileSize());
             vo.setDataPackageFile(pkgFile);
 
             if (record.getProcessingApplicationId() != null) {
                 if (canReadArchive) {
-                    fillArchivedApplication(vo, record);
+                    fillArchivedApplication(vo, record, order);
                 }
                 return;
             }
@@ -269,12 +275,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                             .orderByDesc(DesignInstructionEntity::getVersionSeq)
                             .last("LIMIT 1"));
             if (instruction != null) {
-                String url = cn.hutool.core.util.StrUtil.isNotBlank(instruction.getRevisedFileUrl())
-                        ? instruction.getRevisedFileUrl() : instruction.getTemplateFileUrl();
-                com.yigongbao.module.basic.file.vo.FileVO instrFile = new com.yigongbao.module.basic.file.vo.FileVO();
-                instrFile.setFileUrl(url);
-                instrFile.setDownloadUrl(fileService.generateDownloadUrl(url, null));
-                vo.setInstructionFile(instrFile);
+                boolean revised = StrUtil.isNotBlank(instruction.getRevisedFileUrl());
+                vo.setInstructionFile(documentFile(revised ? instruction.getRevisedFileUrl() : instruction.getTemplateFileUrl(),
+                        revised ? instruction.getRevisedFileId() : instruction.getTemplateFileId(), "生产指令单",
+                        !revised && StatusConstants.SOURCE_TYPE_AUTO.equals(instruction.getSourceType()), order));
             }
 
             DesignDrawingEntity drawing = designDrawingMapper.selectOne(
@@ -284,17 +288,31 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                             .orderByDesc(DesignDrawingEntity::getVersionSeq)
                             .last("LIMIT 1"));
             if (drawing != null) {
-                String url = cn.hutool.core.util.StrUtil.isNotBlank(drawing.getRevisedFileUrl())
-                        ? drawing.getRevisedFileUrl() : drawing.getTemplateFileUrl();
-                com.yigongbao.module.basic.file.vo.FileVO drawFile = new com.yigongbao.module.basic.file.vo.FileVO();
-                drawFile.setFileUrl(url);
-                drawFile.setDownloadUrl(fileService.generateDownloadUrl(url, null));
-                vo.setDrawingFile(drawFile);
+                boolean revised = StrUtil.isNotBlank(drawing.getRevisedFileUrl());
+                vo.setDrawingFile(documentFile(revised ? drawing.getRevisedFileUrl() : drawing.getTemplateFileUrl(),
+                        revised ? drawing.getRevisedFileId() : drawing.getTemplateFileId(), "产品图纸",
+                        !revised && StatusConstants.SOURCE_TYPE_AUTO.equals(drawing.getSourceType()), order));
             }
         }
     }
 
-    private void fillArchivedApplication(ProductionRecordVO vo, ProductionRecordEntity record) {
+    private FileVO documentFile(String url, String fileId, String label, boolean generatedWorkbook, OrderMainEntity order) {
+        FileVO metadata = fileService.getMetadataByUrl(url);
+        String name = metadata == null ? null : DesignDisplayFiles.fileName(order, metadata.getFileName());
+        String extension = metadata == null ? null : metadata.getFileExt();
+        if (StrUtil.isBlank(extension)) {
+            String path = StrUtil.blankToDefault(name, StrUtil.subBefore(StrUtil.subBefore(url, "?", false), "#", false));
+            extension = org.springframework.util.StringUtils.getFilenameExtension(path);
+        }
+        if (StrUtil.isBlank(extension) && generatedWorkbook) extension = "xlsx";
+        if (StrUtil.isBlank(name)) name = StrUtil.isBlank(extension) ? label : label + "." + extension;
+        FileVO view = displayFile(url, fileId, name, order, true);
+        view.setFileExt(extension);
+        if (metadata != null) view.setFileType(metadata.getFileType());
+        return view;
+    }
+
+    private void fillArchivedApplication(ProductionRecordVO vo, ProductionRecordEntity record, OrderMainEntity order) {
         ProcessingApplicationEntity app = applicationMapper.selectById(record.getProcessingApplicationId());
         if (app == null || !"ARCHIVED".equals(app.getStatus())
                 || !Objects.equals(app.getPackageId(), record.getDesignPackageId())
@@ -306,17 +324,18 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                 || !Objects.equals(doc.getRevision(), app.getRevision())) {
             throw new BusinessException("加工申请归档版本不一致");
         }
-        vo.setProcessingApplicationFile(fileService.getById(doc.getFileId()));
+        vo.setProcessingApplicationFile(OrderFileDisplay.project(fileService, fileService.getById(doc.getFileId()),
+                order.getOrderCode(), order.getPublicOrderCode()));
         vo.setProcessingPostalAddress(app.getPostalAddress());
         vo.setProcessingDeliveryTime(app.getDeliveryTime());
     }
 
     /** 填充最近一次生成的流转卡Excel文件；Excel只在用户显式点击生成时重新生成。 */
-    private void fillFlowCardFile(ProductionRecordVO vo, ProductionRecordEntity record) {
+    private void fillFlowCardFile(ProductionRecordVO vo, ProductionRecordEntity record, OrderMainEntity order) {
         if (StrUtil.isBlank(record.getFlowCardFileUrl())) {
             return;
         }
-        vo.setFlowCardFile(buildFlowCardFileVO(record));
+        vo.setFlowCardFile(buildFlowCardFileVO(record, order));
     }
 
     /** 通过流转卡编号查询详情（扫码入口） */
@@ -361,11 +380,11 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         }
         currentCardScope(null).applyTo(wrapper);
         wrapper.eq(dto.getProcessingCenterId() != null, ProductionRecordEntity::getProcessingCenterId, dto.getProcessingCenterId());
+        wrapper.like(StrUtil.isNotBlank(dto.getRecordNo()), ProductionRecordEntity::getRecordNo, dto.getRecordNo());
         if (dto.getKeyword() != null && !dto.getKeyword().isBlank()) {
             String kw = dto.getKeyword();
             wrapper.and(w -> w
-                    .like(ProductionRecordEntity::getOrderCode, kw)
-                    .or().like(ProductionRecordEntity::getDesignPackageCode, kw)
+                    .apply(ProductionRecordMapper.MATCH_PUBLIC_CODES, "%" + kw + "%")
                     .or().like(ProductionRecordEntity::getPatientName, kw));
         }
         // 按订单创建时间范围过滤（join order_main）
@@ -403,6 +422,8 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                 new LambdaQueryWrapper<OrderMainEntity>().in(OrderMainEntity::getId, orderIdsForBatch))
                 .stream().collect(Collectors.toMap(OrderMainEntity::getId, o -> o, (a, b) -> a));
 
+        var packages = ProductionDisplay.packages(designPackageMapper, result.getRecords());
+
         // 批量查询生产员姓名（producerId → realName）
         java.util.Set<Long> producerIds = orderMap.values().stream()
                 .filter(o -> o.getProducerId() != null)
@@ -428,6 +449,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             fillCurrentProcessName(vo);
             vo.setProducts(productMap.getOrDefault(e.getId(), java.util.Collections.emptyList()));
             OrderMainEntity order = orderMap.get(e.getOrderId());
+            vo.setOrderCode(ProductionDisplay.code(order));
+            vo.setProductName(DesignDisplayFiles.fileName(order, e.getProductName()));
+            vo.setDesignPackageCode(DesignDisplayFiles.packageCode(order, packages.get(e.getDesignPackageId())));
+            vo.getProducts().forEach(p -> ProductionDisplay.projectNames(p, order));
             vo.setProvideUdi(e.resolveProvideUdi(order));
             if (order != null) {
                 vo.setPublicOrderCode(order.getPublicOrderCode());
@@ -452,6 +477,30 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             fillStatusColors(vo);
             return vo;
         });
+    }
+
+    private String packageDownloadUrl(DesignPackageEntity pkg, OrderMainEntity order) {
+        String name = DesignDisplayFiles.packageName(order, pkg);
+        if (StrUtil.isBlank(name)) throw new BusinessException("数据包缺少可用的展示编号");
+        String url = displayFile(pkg.getFileUrl(), pkg.getFileId(), name, order, false).getDownloadUrl();
+        if (StrUtil.isBlank(url)) throw new BusinessException("无法生成数据包下载链接");
+        return url;
+    }
+
+    private FileVO displayFile(String raw, String fileId, String name, OrderMainEntity order, boolean preview) {
+        FileVO file = new FileVO();
+        file.setFileName(name);
+        if (order == null || StrUtil.isBlank(raw) || StrUtil.isBlank(name)) return file;
+        String projected = OrderFileDisplay.url(fileService, raw, fileId, name, order.getOrderCode());
+        if (Objects.equals(raw, projected)) {
+            String signed = fileService.generateDownloadUrl(raw, name);
+            file.setDownloadUrl(StrUtil.isBlank(signed) ? fileService.createDisplayUrl(fileId, raw, name)
+                    : OrderFileDisplay.downloadLink(fileService, signed, raw, fileId, name, order.getOrderCode()));
+        } else {
+            file.setDownloadUrl(projected);
+        }
+        file.setFileUrl(preview ? OrderFileDisplay.preview(fileService, raw, fileId, name, order.getOrderCode()) : file.getDownloadUrl());
+        return file;
     }
 
     private LocalDateTime toExclusiveEndTime(LocalDateTime endTime) {
@@ -493,7 +542,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             }
             log.info("重复下载设计数据包，跳过流转卡认领: recordId={}, designPackageId={}, status={}",
                     recordId, designPackageId, record.getStatus());
-            return designPackage.getFileUrl();
+            return packageDownloadUrl(designPackage, order);
         }
 
 
@@ -563,6 +612,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         log.info("下载设计数据包，流转卡推进到待打印: recordId={}, orderId={}, designPackageId={}, producerId={}",
             recordId, order.getId(), designPackageId, userId);
 
+        String downloadUrl = packageDownloadUrl(designPackage, order);
         // 发布流转卡认领事件
         if (record != null) {
             eventPublisher.publishEvent(new ProductionCardClaimedEvent(this, record.getId(), userId, realName));
@@ -579,7 +629,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             }
         }
 
-        return designPackage.getFileUrl();
+        return downloadUrl;
     }
 
     @Override
@@ -1158,10 +1208,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                         FlowStatusEnum.PRINT_FAILED.getValue()));
         CancelPreviewVO vo = new CancelPreviewVO();
         vo.setOrderId(order.getId());
-        vo.setOrderCode(order.getOrderCode());
+        vo.setOrderCode(order.getPublicOrderCode());
         vo.setPublicOrderCode(order.getPublicOrderCode());
         vo.setTotalRecordCount((int) totalRecordCount);
-        vo.setMessage(String.format("订单 %s 共有 %d 张流转卡，取消后将全部作废", order.getOrderCode(), totalRecordCount));
+        vo.setMessage(String.format("订单 %s 共有 %d 张流转卡，取消后将全部作废", StrUtil.blankToDefault(order.getPublicOrderCode(), "（缺少订单号）"), totalRecordCount));
         return vo;
     }
 
@@ -1210,7 +1260,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
     }
 
     @Override
-    public com.yigongbao.module.basic.file.vo.FileVO generateFlowCardExcel(Long recordId) {
+    public FileVO generateFlowCardExcel(Long recordId) {
         log.info("生成流转卡Excel: recordId={}", recordId);
 
         // 直接查询数据库，避免调用 getRecordDetail 导致无限递归
@@ -1246,7 +1296,10 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         FlowCardExcelBuilder.BuildContext context = new FlowCardExcelBuilder.BuildContext();
         context.setRecordNo(record.getRecordNo());
         context.setVersionNo("A/1");
-        context.setDesignPackageCode(record.getDesignPackageCode());
+        DesignPackageEntity pkg = record.getDesignPackageId() == null ? null : designPackageMapper.selectById(record.getDesignPackageId());
+        String packageCode = DesignDisplayFiles.packageCode(order, pkg);
+        if (StrUtil.isBlank(packageCode)) throw new BusinessException("流转卡缺少可用的数据包编号");
+        context.setDesignPackageCode(packageCode);
         context.setTotalProductCount(record.getTotalProductCount());
         context.setProductionBatchNo(record.getProductionBatchNo());
         context.setMaterial(record.getMaterial());
@@ -1305,12 +1358,13 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             .map(p -> {
                 FlowCardExcelBuilder.ProductInfo info = new FlowCardExcelBuilder.ProductInfo();
                 info.setProductNo(p.getProductNo());
-                info.setProductName(p.getProductName());
+                info.setProductName(DesignDisplayFiles.fileName(order, p.getProductName()));
                 info.setSpecName(p.getSpecName());
                 info.setMaterialName(p.getMaterialName());
                 info.setColorName(p.getColorName());
-                info.setFileName(p.getFileName());
-                info.setModelFileNames(modelFileNames.get(p.getId()));
+                info.setFileName(DesignDisplayFiles.fileName(order, p.getFileName()));
+                info.setModelFileNames(modelFileNames.getOrDefault(p.getId(), List.of()).stream()
+                        .map(name -> DesignDisplayFiles.fileName(order, name)).toList());
                 return info;
             })
             .collect(Collectors.toList());
@@ -1321,7 +1375,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
             // 获取订单信息，添加患者姓名前缀
             String patientName = (order != null && order.getPatientName() != null) ? order.getPatientName() : "";
             String filename = patientName + "流转卡.xlsx";
-            com.yigongbao.module.basic.file.vo.FileVO fileVO = fileService.uploadBytes(
+            FileVO fileVO = fileService.uploadBytes(
                 excelBytes, filename, com.yigongbao.common.enums.FileBizTypeEnum.INSTRUCTION_FILE.getDictCode());
 
             // 保存最近一次生成的文件地址和生成时间；仅用于详情展示和审计，不参与缓存判断。
@@ -1335,7 +1389,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
 
             log.info("流转卡Excel生成并上传成功: recordId={}, recordNo={}, fileUrl={}",
                 recordId, record.getRecordNo(), fileVO.getFileUrl());
-            return fileVO;
+            return OrderFileDisplay.project(fileService, fileVO, order.getOrderCode(), order.getPublicOrderCode());
         } catch (Exception e) {
             log.error("流转卡Excel生成失败: recordId={}", recordId, e);
             throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR);
@@ -1352,15 +1406,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         return now.isAfter(normalizedPrevious) ? now : normalizedPrevious.plusSeconds(1);
     }
 
-    private com.yigongbao.module.basic.file.vo.FileVO buildFlowCardFileVO(ProductionRecordEntity record) {
-        OrderMainEntity order = orderMainMapper.selectById(record.getOrderId());
+    private FileVO buildFlowCardFileVO(ProductionRecordEntity record, OrderMainEntity order) {
         String patientName = order != null && order.getPatientName() != null ? order.getPatientName() : "";
-        com.yigongbao.module.basic.file.vo.FileVO fileVO = new com.yigongbao.module.basic.file.vo.FileVO();
-        fileVO.setFileUrl(record.getFlowCardFileUrl());
-        fileVO.setFileName(patientName + "流转卡.xlsx");
-        fileVO.setDownloadUrl(fileService.generateDownloadUrl(
-                record.getFlowCardFileUrl(), fileVO.getFileName()));
-        return fileVO;
+        return displayFile(record.getFlowCardFileUrl(), null, patientName + "流转卡.xlsx", order, true);
     }
 
     private void submitFlowCardDeviceNoQuery(
@@ -1507,6 +1555,7 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         userConfig.setColumns(ColumnConfigMergeUtil.mergeMissingColumns(userConfig.getColumns(), defaultConfig.getColumns(),
                 ProductionColumnConfigVO.ColumnItemVO::getField,
                 column -> { ProductionColumnConfigVO.ColumnItemVO copy = new ProductionColumnConfigVO.ColumnItemVO();
+                    copy.extensions().putAll(column.extensions());
                     copy.setField(column.getField()); copy.setLabel(column.getLabel()); copy.setVisible(column.getVisible());
                     copy.setSort(column.getSort()); copy.setWidth(column.getWidth()); copy.setFixed(column.getFixed()); return copy; },
                 ProductionColumnConfigVO.ColumnItemVO::getSort,
@@ -1546,10 +1595,12 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         }
 
         ProductionColumnConfigVO configVO = new ProductionColumnConfigVO();
+        configVO.extensions().putAll(dto.extensions());
         if (dto.getColumns() != null) {
             List<ProductionColumnConfigVO.ColumnItemVO> columnItems = dto.getColumns().stream()
                     .map(item -> {
                         ProductionColumnConfigVO.ColumnItemVO colVO = new ProductionColumnConfigVO.ColumnItemVO();
+                        colVO.extensions().putAll(item.extensions());
                         colVO.setField(item.getField());
                         colVO.setLabel(item.getLabel());
                         colVO.setVisible(item.getVisible());
@@ -1560,13 +1611,17 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
                     }).collect(Collectors.toList());
             configVO.setColumns(columnItems);
         }
+        configVO.retainExtensions(user.getProductionColumnSettings(),
+                source -> objectMapper.readValue(source, ProductionColumnConfigVO.class));
         configVO = mergeWithDefault(configVO, getSystemDefaultColumnConfig());
         configVO.setVersion(ColumnConfigConstants.CURRENT_VERSION);
 
         try {
             String configJson = objectMapper.writeValueAsString(configVO);
-            user.setProductionColumnSettings(configJson);
-            userService.updateById(user);
+            UserEntity patch = new UserEntity();
+            patch.setId(currentUserId);
+            patch.setProductionColumnSettings(configJson);
+            userService.updateById(patch);
             log.info("保存生产列配置成功: userId={}", currentUserId);
         } catch (JsonProcessingException e) {
             log.error("序列化生产列配置失败: userId={}", currentUserId, e);
@@ -1658,6 +1713,13 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         }
     }
 
+    @Override
+    public void resetColumnConfig() {
+        userService.update(new LambdaUpdateWrapper<UserEntity>()
+                .eq(UserEntity::getId, StpUtil.getLoginIdAsLong())
+                .set(UserEntity::getProductionColumnSettings, null));
+    }
+
     /**
      * 导出生产产品台账Excel
      * <p>
@@ -1692,6 +1754,9 @@ public class ProductionRecordServiceImpl extends ServiceImpl<ProductionRecordMap
         // 最多导出一万件成品，每个关联模型占一行。
         List<Map<String, Object>> dataList = productMapper.listProductLedgerData(queryDto);
 
+        if (dataList.stream().anyMatch(row -> StrUtil.isBlank((String) row.get("order_code")))) {
+            throw new BusinessException("生产产品台账缺少订单展示编号");
+        }
         log.info("导出生产产品台账: 成品总数={}, 导出明细行数={}, dto={}", totalCount, dataList.size(), queryDto);
 
         // 生成Excel

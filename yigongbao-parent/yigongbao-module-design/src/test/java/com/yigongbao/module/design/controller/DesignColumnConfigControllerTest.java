@@ -47,4 +47,10 @@ class DesignColumnConfigControllerTest {
                 .andExpect(status().isOk());
         verify(designWorkorderService).saveColumnConfig(org.mockito.ArgumentMatchers.any());
     }
+    @Test
+    void resetClearsCurrentUserPreference() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/design/column-config"))
+                .andExpect(status().isOk());
+        verify(designWorkorderService).resetColumnConfig();
+    }
 }

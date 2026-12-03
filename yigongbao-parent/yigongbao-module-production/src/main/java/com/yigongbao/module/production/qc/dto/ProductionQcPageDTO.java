@@ -22,6 +22,7 @@ public class ProductionQcPageDTO {
 
     /** 关键词：模糊匹配订单号、数据包编号、流转卡编号、患者姓名 */
     private String keyword;
+    private String recordNo;
 
     /** 流转卡状态，不传默认查质检中（5010） */
     private Integer status;

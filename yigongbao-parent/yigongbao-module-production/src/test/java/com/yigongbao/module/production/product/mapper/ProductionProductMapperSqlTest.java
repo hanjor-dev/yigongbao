@@ -28,6 +28,7 @@ class ProductionProductMapperSqlTest {
     private static final List<String> LEDGER_KEYS = List.of(
             "production_product_id",
             "order_code",
+            "real_order_code",
             "print_start_time",
             "product_no",
             "file_name",
@@ -50,7 +51,8 @@ class ProductionProductMapperSqlTest {
             "warehouse_out_time");
     private static final List<String> DIRECT_LEDGER_PROJECTIONS = List.of(
             "pp.id AS production_product_id",
-            "om.order_code AS order_code",
+            "om.public_order_code AS order_code",
+            "om.order_code AS real_order_code",
             "pr.print_start_time AS print_start_time",
             "pp.product_no AS product_no",
             "pp.file_name AS file_name",

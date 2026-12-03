@@ -65,7 +65,7 @@ public class OrderQueryHelper {
         // 列表页常见排序字段，按字段名 A-Z 排列
         map.put("createTime",           OrderMainEntity::getCreateTime);
         map.put("updateTime",           OrderMainEntity::getUpdateTime);
-        map.put("orderCode",            OrderMainEntity::getOrderCode);
+        map.put("orderCode",            OrderMainEntity::getPublicOrderCode);
         map.put("publicOrderCode",      OrderMainEntity::getPublicOrderCode);
         map.put("patientName",          OrderMainEntity::getPatientName);
         map.put("doctorName",           OrderMainEntity::getDoctorName);
@@ -314,7 +314,7 @@ public class OrderQueryHelper {
         OrderListVO vo = new OrderListVO();
         // 基础字段复制
         vo.setId(entity.getId());
-        vo.setOrderCode(entity.getOrderCode());
+        vo.setOrderCode(entity.getPublicOrderCode());
         vo.setPublicOrderCode(entity.getPublicOrderCode());
         vo.setDesignerRemark(entity.getDesignerRemark());
         // 订单类型翻译：1=医疗器械，2=非医疗器械
@@ -509,6 +509,7 @@ public class OrderQueryHelper {
                 OrderColumnConfigVO.ColumnItemVO::getField,
                 column -> {
                     OrderColumnConfigVO.ColumnItemVO copy = new OrderColumnConfigVO.ColumnItemVO();
+                    copy.extensions().putAll(column.extensions());
                     copy.setField(column.getField());
                     copy.setLabel(column.getLabel());
                     copy.setVisible(column.getVisible());

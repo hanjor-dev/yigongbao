@@ -77,13 +77,26 @@ class ProductionRecordLedgerDateValidationTest {
     private ProductionRecordServiceImpl service;
 
     @Test
+    void missingDisplayOrderCodeFailsBeforeWorkbookCreation() throws Exception {
+        var dto = new ProductLedgerExportDTO();
+        when(productMapper.countProductLedgerData(any())).thenReturn(1L);
+        when(productMapper.listProductLedgerData(any())).thenReturn(List.of(Map.of("product_no", "P-1")));
+        try (var login = mockStatic(StpUtil.class)) {
+            login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            when(userHospitalService.getDataScopeType(1L)).thenReturn(DataScopeTypeEnum.ALL);
+            assertThrows(BusinessException.class, () -> service.exportProductLedger(dto));
+        }
+        verify(productLedgerExcelBuilder, never()).build(any(), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
     void exportUsesInclusiveDateRangeForCountAndListQueries() throws Exception {
         ProductLedgerExportDTO dto = new ProductLedgerExportDTO();
         dto.setStartTime(LocalDate.of(2026, 8, 13));
         dto.setEndTime(LocalDate.of(2026, 8, 13));
         when(userHospitalService.getDataScopeType(1L)).thenReturn(DataScopeTypeEnum.ALL);
         when(productMapper.countProductLedgerData(any())).thenReturn(1L);
-        when(productMapper.listProductLedgerData(any())).thenReturn(List.of(Map.of("product_no", "P-1")));
+        when(productMapper.listProductLedgerData(any())).thenReturn(List.of(Map.of("product_no", "P-1", "order_code", "PUBLIC-1")));
         when(productLedgerExcelBuilder.build(any(), org.mockito.ArgumentMatchers.eq(1L)))
                 .thenReturn(new byte[]{1, 2});
 
@@ -110,7 +123,7 @@ class ProductionRecordLedgerDateValidationTest {
         dto.setEndTime(originalEndTime);
         when(userHospitalService.getDataScopeType(1L)).thenReturn(DataScopeTypeEnum.ALL);
         when(productMapper.countProductLedgerData(any())).thenReturn(1L);
-        when(productMapper.listProductLedgerData(any())).thenReturn(List.of(Map.of("product_no", "P-1")));
+        when(productMapper.listProductLedgerData(any())).thenReturn(List.of(Map.of("product_no", "P-1", "order_code", "PUBLIC-1")));
         when(productLedgerExcelBuilder.build(any(), org.mockito.ArgumentMatchers.eq(1L)))
                 .thenReturn(new byte[]{1});
 

@@ -1,5 +1,6 @@
 package com.yigongbao.module.production.listener;
 
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
 import cn.hutool.core.collection.CollUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.entity.OrderMainEntity;
@@ -125,10 +126,10 @@ public class DesignCompletedListener {
         for (DesignPackageEntity pkg : packages) {
             Integer type = designPackageMapper.selectAssociatedType(orderId, pkg.getId());
             if (type == null) {
-                throw new BusinessException("数据包 " + pkg.getPackageCode() + " 缺少生产资料");
+                throw new BusinessException("数据包 " + DesignDisplayFiles.packageCode(order, pkg) + " 缺少生产资料");
             }
             if (!ProductionConstants.ORDER_TYPE_MEDICAL.equals(type) && !ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(type)) {
-                throw new BusinessException("数据包 " + pkg.getPackageCode() + " 的生产资料来源冲突");
+                throw new BusinessException("数据包 " + DesignDisplayFiles.packageCode(order, pkg) + " 的生产资料来源冲突");
             }
             if (event.getPackageIds() == null && ProductionConstants.ORDER_TYPE_NON_MEDICAL.equals(type)) {
                 throw new BusinessException("非器械生产交接缺少本次数据包范围");
@@ -156,7 +157,7 @@ public class DesignCompletedListener {
                     groupByProductId(pkg.getId());
 
                 if (groupedByProduct.isEmpty()) {
-                    throw new BusinessException("医疗器械数据包 " + pkg.getPackageCode() + " 缺少打印产品");
+                    throw new BusinessException("医疗器械数据包 " + DesignDisplayFiles.packageCode(order, pkg) + " 缺少打印产品");
                 }
 
                 Set<Long> existingProductIds = existingMedicalProductIds(pkg.getId(), groupedByProduct.keySet(),
@@ -331,7 +332,7 @@ public class DesignCompletedListener {
         }
         if (application == null || !"ARCHIVED".equals(application.getStatus()) || application.getArchivedDocumentId() == null
                 || !Objects.equals(application.getPackageId(), pkg.getId()) || !Objects.equals(application.getOrderId(), order.getId())) {
-            throw new BusinessException("数据包 " + pkg.getPackageCode() + " 缺少已归档的加工申请单");
+            throw new BusinessException("数据包 " + DesignDisplayFiles.packageCode(order, pkg) + " 缺少已归档的加工申请单");
         }
         ProcessingApplicationDocumentEntity document = applicationDocumentMapper.selectOne(new LambdaQueryWrapper<ProcessingApplicationDocumentEntity>()
                 .eq(ProcessingApplicationDocumentEntity::getId, application.getArchivedDocumentId()).last("FOR UPDATE"));
@@ -527,6 +528,7 @@ public class DesignCompletedListener {
         }
         return (int) plannedCount;
     }
+
     private int productionQuantity(DesignProductEntity designProduct) {
         Integer quantity = designProduct.getQuantity();
         return quantity != null && quantity > 0 ? quantity : 1;

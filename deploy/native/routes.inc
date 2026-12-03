@@ -13,3 +13,7 @@ location /api/files/public/ {
     include /etc/nginx/snippets/yigongbao-native-proxy.inc;
     proxy_pass http://127.0.0.1:8081;
 }
+location /api/imaging/v1/ {
+    include /etc/nginx/snippets/yigongbao-native-proxy.inc;
+    proxy_pass http://127.0.0.1:8081;
+}
