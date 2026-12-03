@@ -226,7 +226,7 @@ public class ViewerServiceImpl implements ViewerService {
         if (order == null || !(groupId.equals(pkg.getPackageCode()) || groupId.equals(DesignDisplayFiles.packageCode(order, pkg)))) {
             throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND);
         }
-        screenshotService.saveScreenshot(pkg.getId(), id, file);
+        screenshotService.saveScreenshot(order.getId(), pkg.getId(), id, file);
         log.info("保存标注截图: packageId={}, packageFileId={}, fileName={}",
             pkg.getId(), modelFileId, file.getOriginalFilename());
     }

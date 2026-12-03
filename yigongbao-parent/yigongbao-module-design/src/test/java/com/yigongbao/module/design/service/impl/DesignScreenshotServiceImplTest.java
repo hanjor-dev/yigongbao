@@ -1,5 +1,6 @@
 package com.yigongbao.module.design.service.impl;
 
+import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.module.basic.file.service.FileService;
@@ -7,6 +8,7 @@ import com.yigongbao.module.design.entity.DesignPackageFileEntity;
 import com.yigongbao.module.design.mapper.DesignPackageFileScreenshotMapper;
 import com.yigongbao.module.design.service.DesignPackageFileService;
 import com.yigongbao.module.design.service.DesignPackageService;
+import com.yigongbao.module.order.mapper.OrderMainMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -30,6 +32,7 @@ class DesignScreenshotServiceImplTest {
     @Mock private DesignPackageService packageService;
     @Mock private FileService fileService;
     @Mock private DesignPackageFileScreenshotMapper screenshotMapper;
+    @Mock private OrderMainMapper orders;
 
     @Mock private com.yigongbao.module.design.mapper.DesignPackageMapper packages;
     @Mock private com.yigongbao.module.design.helper.PackageProductionQualifications qualifications;
@@ -40,10 +43,25 @@ class DesignScreenshotServiceImplTest {
 
     @Test
     void viewerCannotReplaceScreenshotOrInvalidateConfirmedDocumentsAfterCancellation() {
-        when(packages.lockOrderForPackage(10L)).thenReturn(1L);
+        when(orders.selectByIdForUpdate(1L)).thenReturn(new OrderMainEntity());
+        when(packages.selectOrderIdForUpdate(10L)).thenReturn(1L);
         doThrow(new BusinessException("历史资料仅可查看")).when(qualifications).requireWritable(1L, 10L);
-        assertThrows(BusinessException.class, () -> service.saveScreenshot(10L, 20L, null));
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.saveScreenshot(1L, 10L, 20L, null));
+        assertThat(exception.getMessage()).isEqualTo("历史资料仅可查看");
         verifyNoInteractions(fileService, screenshotMapper);
+    }
+
+    @Test
+    void saveScreenshot_rejectsPackageFromAnotherOrder() {
+        when(orders.selectByIdForUpdate(1L)).thenReturn(new OrderMainEntity());
+        when(packages.selectOrderIdForUpdate(10L)).thenReturn(2L);
+
+        BusinessException exception = assertThrows(BusinessException.class,
+                () -> service.saveScreenshot(1L, 10L, 20L, null));
+
+        assertThat(exception.getCode()).isEqualTo(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND.getCode());
+        verifyNoInteractions(qualifications, packageFileService, fileService, screenshotMapper);
     }
 
     @Test

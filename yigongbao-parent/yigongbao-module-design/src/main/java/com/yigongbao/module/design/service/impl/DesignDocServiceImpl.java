@@ -126,7 +126,7 @@ public class DesignDocServiceImpl implements DesignDocService {
             var order = checkDesignMutationPhase(orderId, pkg);
             if (PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())
                     && productService.countByPackageId(packageId) == 0) throw new BusinessException(ErrorCodeEnum.PRINT_INFO_REQUIRED);
-            return displayScreenshot(order, screenshotService.saveScreenshot(packageId, packageFileId, file));
+            return displayScreenshot(order, screenshotService.saveScreenshot(orderId, packageId, packageFileId, file));
         });
     }
 

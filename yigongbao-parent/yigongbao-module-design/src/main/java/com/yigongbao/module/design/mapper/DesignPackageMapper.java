@@ -19,8 +19,8 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface DesignPackageMapper extends BaseMapper<DesignPackageEntity> {
 
-    @Select("SELECT o.id FROM order_main o JOIN design_package p ON p.order_id=o.id WHERE p.id=#{id} FOR UPDATE")
-    Long lockOrderForPackage(Long id);
+    @Select("SELECT order_id FROM design_package WHERE id=#{id} AND is_deleted=0 FOR UPDATE")
+    Long selectOrderIdForUpdate(@Param("id") Long id);
 
     @Select("SELECT EXISTS(SELECT 1 FROM production_record WHERE design_package_id=#{id} AND is_deleted=0 FOR SHARE)")
     boolean hasIssuedCard(Long id);

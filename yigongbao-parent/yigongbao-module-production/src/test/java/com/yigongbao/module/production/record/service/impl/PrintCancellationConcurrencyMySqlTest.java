@@ -8,7 +8,12 @@ import com.yigongbao.module.basic.code.service.CodeGeneratorService;
 import com.yigongbao.module.basic.file.service.FileService;
 import com.yigongbao.module.basic.hospitalDept.service.HospitalDeptService;
 import com.yigongbao.module.basic.rebuildProject.service.RebuildProjectService;
+import com.yigongbao.module.design.helper.PackageProductionQualifications;
 import com.yigongbao.module.design.mapper.DesignPackageMapper;
+import com.yigongbao.module.design.service.DesignPackageFileService;
+import com.yigongbao.module.design.service.DesignPackageService;
+import com.yigongbao.module.design.service.DesignScreenshotService;
+import com.yigongbao.module.design.service.impl.DesignScreenshotServiceImpl;
 import com.yigongbao.module.order.convert.OrderDiffCalculator;
 import com.yigongbao.module.order.dto.apply.AuditApplyDTO;
 import com.yigongbao.module.order.dto.modify.OrderModifyFullDTO;
@@ -79,12 +84,14 @@ import static org.mockito.Mockito.*;
         OrderQueryHelper.class, OrderDataValidator.class, OrderDataScopeChecker.class, OrgService.class,
         HospitalDeptService.class, DoctorService.class, DictService.class, RebuildProjectService.class,
         OrderCancelApplyService.class, OrderModifyTimeWindowChecker.class, ConfigService.class, IDeviceUsageCounterService.class,
-        CodeGeneratorService.class, FileService.class, UserHospitalService.class, UserService.class, UserMapper.class})
+        CodeGeneratorService.class, FileService.class, UserHospitalService.class, UserService.class, UserMapper.class,
+        DesignPackageFileService.class, DesignPackageService.class})
 class PrintCancellationConcurrencyMySqlTest {
     @TestConfiguration
     @MapperScan(basePackageClasses = ProductionProcessTransferMapper.class)
     @Import({OrderModifyApplyServiceImpl.class, OrderModifyFullServiceImpl.class, OrderDiffCalculator.class,
-            ProductionPrintCancellationService.class, ProductionRecordServiceImpl.class})
+            ProductionPrintCancellationService.class, ProductionRecordServiceImpl.class,
+            DesignScreenshotServiceImpl.class, PackageProductionQualifications.class})
     static class Config {
         @Bean ObjectMapper json() { return new ObjectMapper().findAndRegisterModules(); }
         @Bean AuditFailure auditFailure() { return new AuditFailure(); }
@@ -100,6 +107,7 @@ class PrintCancellationConcurrencyMySqlTest {
     @Autowired OrderModifyApplyService applies;
     @Autowired OrderPrintCancellationService cancellation;
     @Autowired IProductionRecordService cards;
+    @Autowired DesignScreenshotService screenshots;
     @Autowired OrderMainMapper orders;
     @Autowired DesignPackageMapper packages;
     @Autowired com.yigongbao.module.design.mapper.ProcessingApplicationMapper applications;
@@ -405,6 +413,50 @@ class PrintCancellationConcurrencyMySqlTest {
         assertTrue(executed.getCards().isEmpty());
         assertEquals(List.of(String.valueOf(orderId)),executed.getProtectedPackageIds());
         assertEquals(0,scalar("SELECT needs_physical_delivery FROM order_main WHERE id=?",orderId));
+    }
+
+    @Test
+    void approvalBeforeScreenshotSaveFreezesPackageWithoutDeadlock() throws Exception {
+        preparePackage(orderId);
+        long apply = submit();
+        var orderLocked = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var approval = pool.submit(() -> tx.executeWithoutResult(status -> {
+                assertNotNull(orders.selectByIdForUpdate(orderId));
+                orderLocked.countDown();
+                awaitScreenshotWaitingForOrder();
+                audit(apply, 1, List.of());
+            }));
+            var screenshot = pool.submit(() -> {
+                await(orderLocked);
+                return assertThrows(BusinessException.class,
+                        () -> screenshots.saveScreenshot(orderId, orderId, orderId, null));
+            });
+            approval.get(20, TimeUnit.SECONDS);
+            assertTrue(screenshot.get(20, TimeUnit.SECONDS).getMessage().contains("历史生产资料仅可查看"));
+        }
+        assertEquals(0, scalar("SELECT needs_physical_delivery FROM order_main WHERE id=?", orderId));
+        verify(files, never()).uploadFile(any(), anyString());
+    }
+
+    private void awaitScreenshotWaitingForOrder() {
+        // 确认截图事务已在本订单主键上等待后再推进审批，避免靠线程延时碰撞。
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            if (scalar("""
+                    SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+                    JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID
+                    WHERE l.OBJECT_SCHEMA=DATABASE() AND l.OBJECT_NAME='order_main'
+                      AND l.INDEX_NAME='PRIMARY' AND l.LOCK_DATA=?
+                    """, String.valueOf(orderId)) > 0) return;
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        }
+        fail("截图事务未等待主单锁");
     }
 
     @ParameterizedTest(name = "审批跨过详情读取时隐藏下载地址，按卡号查询={0}")

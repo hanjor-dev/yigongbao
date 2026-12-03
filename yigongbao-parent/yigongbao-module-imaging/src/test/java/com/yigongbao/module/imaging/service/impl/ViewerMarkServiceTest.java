@@ -71,7 +71,7 @@ class ViewerMarkServiceTest {
         viewer.saveMark(group.getGroupId(), row.getId(), image);
         assertThrows(BusinessException.class, () -> viewer.saveMark("OTHER-002", "9", image));
         assertThrows(BusinessException.class, () -> viewer.saveMark("PUBLIC-002", "invalid", image));
-        verify(screenshots, times(2)).saveScreenshot(8L, 9L, image);
+        verify(screenshots, times(2)).saveScreenshot(7L, 8L, 9L, image);
         verifyNoMoreInteractions(screenshots);
     }
 }

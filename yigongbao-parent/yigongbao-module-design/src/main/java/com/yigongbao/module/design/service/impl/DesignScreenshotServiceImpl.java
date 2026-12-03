@@ -17,6 +17,7 @@ import com.yigongbao.module.design.service.DesignPackageFileService;
 import com.yigongbao.module.design.service.DesignPackageService;
 import com.yigongbao.module.design.service.DesignScreenshotService;
 import com.yigongbao.module.design.vo.ScreenshotVO;
+import com.yigongbao.module.order.mapper.OrderMainMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -49,10 +50,12 @@ public class DesignScreenshotServiceImpl
     private final DesignDrawingMapper drawingMapper;
     private final DesignPackageMapper packages;
     private final PackageProductionQualifications qualifications;
+    private final OrderMainMapper orders;
 
     /**
      * 保存截图（upsert：有则更新 fileId，无则插入）
      *
+     * @param orderId       订单ID
      * @param packageId     数据包ID（用于校验 packageFileId 归属）
      * @param packageFileId 数据包文件ID
      * @param file          截图文件（PNG/JPG）
@@ -60,10 +63,12 @@ public class DesignScreenshotServiceImpl
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public ScreenshotVO saveScreenshot(Long packageId, Long packageFileId, MultipartFile file) {
-        // 1. 校验 packageFileId 存在且归属 packageId（orderId 校验由 Controller 层通过 validatePackage 保证）
-        Long orderId = packages.lockOrderForPackage(packageId);
-        if (orderId == null) throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
+    public ScreenshotVO saveScreenshot(Long orderId, Long packageId, Long packageFileId, MultipartFile file) {
+        // 与取消打印审批共用主单 → 数据包的加锁顺序，等待后再读取截图等业务数据。
+        if (orderId == null || orders.selectByIdForUpdate(orderId) == null
+                || !orderId.equals(packages.selectOrderIdForUpdate(packageId))) {
+            throw new BusinessException(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND);
+        }
         qualifications.requireWritable(orderId, packageId);
         validatePackageFile(null, packageId, packageFileId);
 
