@@ -396,6 +396,7 @@ class OrderMainServiceImplStateTransitionTest {
         draft.setId(30L);
         draft.setProvideUdi(1);
         draft.setCreateTime(java.time.LocalDateTime.of(2025, 12, 31, 23, 59));
+        when(publicOrderCodeGenerator.generate(any())).thenAnswer(i -> new PublicOrderCodeGenerator().generate(i.getArgument(0)));
         draft.setOperatorId(11L);
         draft.setOrgId(101L);
         draft.setOrderType(1);
@@ -423,10 +424,40 @@ class OrderMainServiceImplStateTransitionTest {
         org.junit.jupiter.api.Assertions.assertEquals(300L, orderId);
         verify(service).save(argThat(order ->
                 "ORD-30".equals(order.getOrderCode()) && Integer.valueOf(1).equals(order.getProvideUdi())
-                        && order.getCreateTime() == null
+                        && !order.getCreateTime().equals(draft.getCreateTime())
+                        && order.getPublicOrderCode().startsWith("JOYE" + order.getCreateTime().format(
+                                java.time.format.DateTimeFormatter.ofPattern("yyMM")))
                         && FlowPhaseEnum.ORDER.getValue().equals(order.getPhase())
                         && FlowStatusEnum.PENDING_DATA_AUDIT.getValue().equals(order.getStatus())));
         verify(flowFacade).executeFlow(eq(300L), eq(FlowActionEnum.CREATE), any());
+    }
+
+    @Test
+    void draftSubmissionRetriesOnlyTheDisplayKeyAndStopsWhenAttemptsAreExhausted() {
+        OrderDraftEntity draft = new OrderDraftEntity();
+        draft.setId(31L);
+        draft.setOrderType(1);
+        draft.setOperatorId(11L);
+        when(userService.getById(11L)).thenReturn(new UserEntity());
+        var internalConflict = duplicateOrderKey("uk_order_main_code");
+        doThrow(internalConflict).when(service).save(any(OrderMainEntity.class));
+        assertThat(assertThrows(org.springframework.dao.DuplicateKeyException.class,
+                () -> service.createFromDraft(draft))).isSameAs(internalConflict);
+        verify(service).save(any(OrderMainEntity.class));
+
+        clearInvocations(service);
+        doThrow(duplicateOrderKey("uk_order_main_public_code")).when(service).save(any(OrderMainEntity.class));
+        var failure = assertThrows(BusinessException.class, () -> service.createFromDraft(draft));
+        assertThat(failure.getCode()).isEqualTo(ErrorCodeEnum.CODE_GENERATE_FAILED.getCode());
+        verify(service, times(32)).save(any(OrderMainEntity.class));
+        verifyNoInteractions(flowFacade, eventPublisher);
+    }
+
+    private static org.springframework.dao.DuplicateKeyException duplicateOrderKey(String key) {
+        var sql = new java.sql.SQLIntegrityConstraintViolationException(
+                "Duplicate entry 'candidate' for key 'order_main." + key + "'", "23000", 1062,
+                new RuntimeException("connector detail"));
+        return new org.springframework.dao.DuplicateKeyException("insert", sql);
     }
 
     @Test
@@ -737,7 +768,7 @@ class OrderMainServiceImplStateTransitionTest {
 
         when(orderQueryHelper.getCurrentUserId()).thenReturn(userId);
         when(codeGeneratorService.generate(any())).thenReturn("ORD-100");
-        when(publicOrderCodeGenerator.generate()).thenReturn("YG23456789AB");
+        when(publicOrderCodeGenerator.generate(any())).thenReturn("YG23456789AB");
         when(configService.getConfigValue(any())).thenReturn("false");
         when(userService.getById(userId)).thenReturn(user);
         doAnswer(invocation -> {
@@ -802,11 +833,13 @@ class OrderMainServiceImplStateTransitionTest {
 
         when(orderQueryHelper.getCurrentUserId()).thenReturn(userId);
         when(codeGeneratorService.generate(any())).thenReturn("ORD-DUPLICATE");
-        when(publicOrderCodeGenerator.generate()).thenReturn("YG-DUPLICATE");
+        when(publicOrderCodeGenerator.generate(any())).thenReturn("first-candidate", "second-candidate");
         when(configService.getConfigValue(any())).thenReturn("false");
         when(userService.getById(userId)).thenReturn(user);
-        doAnswer(invocation -> {
+        var duplicate = duplicateOrderKey("uk_order_main_public_code");
+        doThrow(duplicate).doAnswer(invocation -> {
             OrderMainEntity order = invocation.getArgument(0);
+            assertThat(order.getPublicOrderCode()).isEqualTo("second-candidate");
             order.setId(110L);
             return true;
         }).when(service).save(any(OrderMainEntity.class));
@@ -814,6 +847,8 @@ class OrderMainServiceImplStateTransitionTest {
         Long orderId = service.createOrder(dto);
 
         assertThat(orderId).isEqualTo(110L);
+        verify(codeGeneratorService).generate(any());
+        verify(flowFacade).executeFlow(eq(orderId), eq(FlowActionEnum.CREATE), any());
         ArgumentCaptor<OrderItemEntity> itemCaptor = ArgumentCaptor.forClass(OrderItemEntity.class);
         verify(orderItemMapper, times(2)).insert(itemCaptor.capture());
         assertThat(itemCaptor.getAllValues())

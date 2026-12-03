@@ -77,10 +77,13 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -122,6 +125,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
     private final OrderFileMapper orderFileMapper;
     private final OrderModificationLogMapper orderModificationLogMapper;
     private final CodeGeneratorService codeGeneratorService;
+    private static final ZoneId ORDER_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final int PUBLIC_CODE_ATTEMPTS = 32;
     private final PublicOrderCodeGenerator publicOrderCodeGenerator;
     private final FileService fileService;
     private final OrgService orgService;
@@ -1014,6 +1019,35 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
 
     // ==================== 创建操作 ====================
 
+    private void saveWithPublicOrderCode(OrderMainEntity order) {
+        // 草稿转单也使用正式落单时间；跨月重试仍沿用第一次的年月。
+        LocalDateTime issuedAt = LocalDateTime.now(ORDER_ZONE);
+        order.setCreateTime(issuedAt);
+        for (int attempt = 0; attempt < PUBLIC_CODE_ATTEMPTS; attempt++) {
+            order.setPublicOrderCode(publicOrderCodeGenerator.generate(issuedAt));
+            try {
+                if (!save(order)) throw new BusinessException(ErrorCodeEnum.CODE_GENERATE_FAILED);
+                return;
+            } catch (DuplicateKeyException duplicate) {
+                if (!isPublicOrderCodeCollision(duplicate)) {
+                    throw duplicate;
+                }
+            }
+        }
+        throw new BusinessException(ErrorCodeEnum.CODE_GENERATE_FAILED);
+    }
+
+    private static boolean isPublicOrderCodeCollision(DuplicateKeyException duplicate) {
+        for (Throwable cause = duplicate; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql && sql.getErrorCode() == 1062) {
+                String message = sql.getMessage();
+                return message != null && (message.endsWith(".uk_order_main_public_code'")
+                        || message.endsWith(" 'uk_order_main_public_code'"));
+            }
+        }
+        return false;
+    }
+
     /**
      * 从草稿创建正式订单
      * 将草稿数据复制为正式订单，状态置为待数据审核
@@ -1035,14 +1069,12 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         try {
             // Step 1：生成订单编号
             String orderCode = codeGeneratorService.generate(CodeRuleConstants.ORDER_NO);
-            String publicOrderCode = publicOrderCodeGenerator.generate();
 
             // Step 2：构建订单主表，从草稿复制字段，排除不可复用字段
             OrderMainEntity order = new OrderMainEntity();
             order.setProvideUdi(OrderDataValidator.resolveProvideUdi(draft.getOrderType(), null, draft.getProvideUdi()));
             BeanUtils.copyProperties(draft, order, "provideUdi", "id", "expiresAt", "status", "createTime", "updateTime");
             order.setOrderCode(orderCode);
-            order.setPublicOrderCode(publicOrderCode);
             order.setPhase(FlowPhaseEnum.ORDER.getValue());
             order.setStatus(FlowStatusEnum.PENDING_DATA_AUDIT.getValue());
             order.setVersion(0);
@@ -1081,7 +1113,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             // 校验订单类型与机构资质是否匹配（与直提流程保持一致）
             orderDataValidator.validateOrderType(draft.getOperatorId(), draft.getOrderType());
 
-            save(order);
+            saveWithPublicOrderCode(order);
             Long orderId = order.getId();
             log.info("创建订单主表，orderId={}, orderCode={}", orderId, orderCode);
 
@@ -1168,7 +1200,6 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
 
         // Step 1：生成订单编号
         String orderCode = codeGeneratorService.generate(CodeRuleConstants.ORDER_NO);
-        String publicOrderCode = publicOrderCodeGenerator.generate();
 
         // Step 2：校验影像文件（根据系统配置判断是否必须上传）
         validateOrderFiles(dto);
@@ -1178,7 +1209,6 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         BeanUtils.copyProperties(dto, order, "id");
         order.setProvideUdi(OrderDataValidator.resolveProvideUdi(dto.getOrderType(), dto.getProvideUdi(), draftProvideUdi));
         order.setOrderCode(orderCode);
-        order.setPublicOrderCode(publicOrderCode);
         order.setPhase(FlowPhaseEnum.ORDER.getValue());
         order.setStatus(FlowStatusEnum.PENDING_DATA_AUDIT.getValue());
         order.setVersion(0);
@@ -1219,7 +1249,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 校验业务类型限制及试用订单审批文件
         orderDataValidator.validateBusinessTypeRestrictions(currentUserId, dto.getBusinessType(), dto.getApprovalFileIds());
 
-        save(order);
+        saveWithPublicOrderCode(order);
         Long orderId = order.getId();
 
         // Step 4：保存重建项目列表，校验并覆盖 bodyPartName/projectName/estimatedHours/projectDesc

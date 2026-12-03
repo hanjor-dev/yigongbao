@@ -9,6 +9,7 @@
 | [11](11_2026-12-02-merge-order-display-columns.sql) | 合并订单、设计、生产、质检和仓储的默认列及用户列 | 先部署支持旧配置归一化的新应用，确保写入配置的旧版本全部退出。使用[只读核查](../sql/check-order-public-code-column-settings.sql)记录变更前后的配置并保存受影响原值。复查原表头、每页订单号列数和虚拟号检索结果。 |
 | [12](12_2026-12-02-drawing-viewer-base-url.sql) | 修正图纸阅片器的旧默认地址 | 只更新启用、未删除并精确匹配旧默认值的配置。核对目标环境的实际公开阅片入口；分别从有、无 PC 上传二维码的新图纸用手机扫码，验证仅有数据包模型的订单能打开预期模型。 |
 | [13](13_2026-12-02-file-order-lookup-indexes.sql) | 文件查订单的反查索引 | 检查 `design_package_file.file_id` 和 `production_record.flow_card_file_url` 是否各有可用的首列索引。按目标数据量安排建索引窗口。 |
+| [14](14_2026-12-03-joye-public-order-code.sql) | JOYE 展示号扩容与唯一索引 | 在新版订单服务启动前执行。保留已发旧号，15 位新号在软删除后也保留唯一性。 |
 
 生产增量使用 `upload-release-sql.ps1 -Mode upgrade -Numbers <本批编号数组> -Target <目标>` 准备所选文件及 SHA256，依照[发布手册](../deploy/native/RELEASE_RUNBOOK.md)区分上传、核对和执行。无编号维修脚本须按其具体用途单独处理。
 
