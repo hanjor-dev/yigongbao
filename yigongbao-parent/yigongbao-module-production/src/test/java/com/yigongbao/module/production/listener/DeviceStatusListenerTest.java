@@ -534,7 +534,7 @@ class DeviceStatusListenerTest {
         if (!(update instanceof LambdaUpdateWrapper<?> wrapper)) {
             return false;
         }
-        return wrapper.getSqlSet() != null && wrapper.getSqlSet().contains("contentUpdateTime");
+        return wrapper.getSqlSet() != null && wrapper.getSqlSet().replace("_", "").toLowerCase(java.util.Locale.ROOT).contains("contentupdatetime");
     }
 
     private LocalDateTime valueForUpdateColumn(Object update, String column) {
