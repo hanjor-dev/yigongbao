@@ -165,6 +165,7 @@ public enum SystemConfigKeyEnum {
      * 数据包内部允许的文件扩展名（逗号分隔，用于解析压缩包内容）
      */
     DESIGN_PACKAGE_ALLOWED_EXTENSIONS("design.package.allowed_extensions", "数据包内部允许的文件扩展名"),
+    DESIGN_PACKAGE_AUXILIARY_EXTENSIONS("design.package.auxiliary_extensions", "数据包内无需加工的辅助文件扩展名"),
 
     /**
      * 设计报告允许的文件扩展名（逗号分隔）

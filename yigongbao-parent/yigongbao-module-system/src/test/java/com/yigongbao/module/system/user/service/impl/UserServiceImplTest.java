@@ -854,13 +854,13 @@ class UserServiceImplTest {
     void removeUser_shouldSuccess() {
         // 准备
         when(userMapper.selectById(1L)).thenReturn(testEntity);
-        when(userMapper.deleteById(1L)).thenReturn(1);
+        when(userMapper.logicalDeleteForBackup(eq(1L), any())).thenReturn(1);
 
         // 执行
         userService.removeUser(1L);
 
         // 断言
-        verify(userMapper, times(1)).deleteById(1L);
+        verify(userMapper, times(1)).logicalDeleteForBackup(eq(1L), any());
     }
 
     @Test

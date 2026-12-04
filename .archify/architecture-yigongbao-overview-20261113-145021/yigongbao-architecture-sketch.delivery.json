@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "944ff379-9848-4f09-8bce-4b2cd12e0d92",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+  "output": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+  "specification": {
+    "sha256": "6de42b95817d810a8e6541570f7417495b436184d3aff77b6bac6a3f2cdcf2c3",
+    "bytes": 6154
+  },
+  "artifact": {
+    "sha256": "aeaa4cc63e747a5c8b1ecef6342dd08e7a4f623ea3d393980b94ff3c3151864d",
+    "bytes": 865420
+  }
+}

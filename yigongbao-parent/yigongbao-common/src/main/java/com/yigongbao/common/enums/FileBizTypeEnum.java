@@ -143,6 +143,8 @@ public enum FileBizTypeEnum {
      */
     APPROVAL_FILE("approval_file", "10.20", "免费业务审批文件", null),
 
+    PROCESSING_APPLICATION_FILE("processing_application", "10.22", "加工申请单", null),
+
     /**
      * 图纸二维码图片：前端生成后按订单保存，供图纸 Excel 嵌入使用
      */

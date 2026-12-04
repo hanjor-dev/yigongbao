@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.module.order.service.OrderProductionRouteGuard;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
 import com.yigongbao.common.constant.DictCodeConstants;
@@ -62,6 +63,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
     private static final Set<String> BUSINESS_ROLES = Set.of(RoleCodeEnum.SALESMAN.getCode(),
             RoleCodeEnum.SALESMAN_SELF.getCode(), RoleCodeEnum.REGIONAL_MANAGER.getCode());
 
+    private final OrderProductionRouteGuard productionRouteGuard;
     private final OrderMainMapper orderMainMapper;
     private final OrderItemMapper orderItemMapper;
     private final OrderFileMapper orderFileMapper;
@@ -110,7 +112,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             orderDataScopeChecker.checkOrderAccess(orderId, modifierRoleCode);
         }
         // 1. 查询当前订单
-        OrderMainEntity order = orderMainMapper.selectById(orderId);
+        OrderMainEntity order = orderMainMapper.selectByIdForUpdate(orderId);
         if (order == null) {
             throw new BusinessException(ErrorCodeEnum.DATA_NOT_FOUND, "订单不存在");
         }
@@ -119,6 +121,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         mergeMissingScalarFields(order, dto);
         validatePhysicalDeliveryValue(dto.getNeedsPhysicalDelivery());
         validatePhysicalDeliveryChange(order, dto.getNeedsPhysicalDelivery());
+        productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
 
         // 2. 获取当前用户角色（用于权限校验）
         Long currentUserId = StpUtil.getLoginIdAsLong();
@@ -245,6 +248,12 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         if (!Objects.equals(order.getBusinessType(), dto.getBusinessType())) {
             oldParts.add("业务类型=" + getBusinessTypeDisplay(order.getBusinessType()));
             newParts.add("业务类型=" + getBusinessTypeDisplay(dto.getBusinessType()));
+        }
+        boolean previouslyProvided = Integer.valueOf(1).equals(order.getProvideUdi());
+        boolean nowProvided = Integer.valueOf(1).equals(dto.getProvideUdi());
+        if (previouslyProvided != nowProvided) {
+            oldParts.add("提供UDI码=" + (previouslyProvided ? "是" : "否"));
+            newParts.add("提供UDI码=" + (nowProvided ? "是" : "否"));
         }
         if (!Objects.equals(order.getIsPostal(), dto.getIsPostal())) {
             oldParts.add("邮寄=" + (order.getIsPostal() != null && order.getIsPostal() == 1 ? "是" : "否"));
@@ -666,6 +675,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             case OrderModifyObjectType.ORDER_INFO:
                 log.info("修改订单基本信息: orderId={}, {} -> {}", order.getId(), change.getOldValue(), change.getNewValue());
                 order.setOrderType(dto.getOrderType());
+                order.setProvideUdi(dto.getProvideUdi());
                 order.setBusinessType(dto.getBusinessType());
                 order.setIsPostal(dto.getIsPostal());
                 order.setEstimatedCost(dto.getEstimatedCost());
@@ -868,6 +878,8 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
 
     private void mergeMissingScalarFields(OrderMainEntity order, OrderModifyFullDTO dto) {
         if (dto.getOrderType() == null) dto.setOrderType(order.getOrderType());
+        dto.setProvideUdi(OrderDataValidator.resolveProvideUdi(
+                dto.getOrderType(), dto.getProvideUdi(), order.getProvideUdi()));
         if (dto.getBusinessType() == null) dto.setBusinessType(order.getBusinessType());
         if (dto.getIsPostal() == null) dto.setIsPostal(order.getIsPostal());
         if (dto.getEstimatedCost() == null) dto.setEstimatedCost(order.getEstimatedCost());

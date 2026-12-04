@@ -1,0 +1,207 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "architecture",
+  "quality": "showcase",
+  "startedAt": "2026-11-13T07:04:17.850Z",
+  "specification": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+    "sha256": "24fc191c804061b8dd6bb4cbd4e554d83c0f2742f1e22e8f46af0540af7f04a6",
+    "bytes": 7728
+  },
+  "artifact": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+    "sha256": "923d39123bafd70a0d691b1bf2bb931dc02382e17f39bae0d9f642144f5064dc",
+    "bytes": 858853
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "D:\\03_DevTools\\04_Server\\nodejs_v24.11.0\\node.exe",
+        "C:\\Users\\hanjor_prod\\.codex\\skills\\archify\\bin\\archify.mjs",
+        "deliver",
+        "architecture",
+        "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+        "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "39332d22-7d76-4bb2-8f87-cd72a6cc011c",
+        "stage": "render",
+        "type": "architecture",
+        "input": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+        "output": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+        "error": "Architecture layout validation failed:\n- [composition/short-interior-segment] showcase architecture connections[17] \"backup_server\" -> \"online_backup_module\" has a 12px interior segment 1 [529, 526] -> [541, 526] that is below the 16px interior-segment floor — if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read.\n- [composition/short-interior-segment] showcase architecture connections[18] \"online_backup_module\" -> \"backup_server\" has a 12px interior segment 1 [541, 526] -> [529, 526] that is below the 16px interior-segment floor — if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read.",
+        "diagnostics": [
+          {
+            "code": "composition/short-interior-segment",
+            "severity": "error",
+            "message": "[composition/short-interior-segment] showcase architecture connections[17] \"backup_server\" -> \"online_backup_module\" has a 12px interior segment 1 [529, 526] -> [541, 526] that is below the 16px interior-segment floor — if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read.",
+            "subject": {
+              "diagramType": "architecture",
+              "collection": "connections",
+              "index": 17,
+              "from": "backup_server",
+              "to": "online_backup_module"
+            },
+            "evidence": {
+              "segmentIndex": 1,
+              "position": "interior",
+              "lengthPx": 12,
+              "minimumPx": 16,
+              "from": [
+                529,
+                526
+              ],
+              "to": [
+                541,
+                526
+              ]
+            },
+            "supportedFixes": [
+              "if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read"
+            ]
+          },
+          {
+            "code": "composition/short-interior-segment",
+            "severity": "error",
+            "message": "[composition/short-interior-segment] showcase architecture connections[18] \"online_backup_module\" -> \"backup_server\" has a 12px interior segment 1 [541, 526] -> [529, 526] that is below the 16px interior-segment floor — if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read.",
+            "subject": {
+              "diagramType": "architecture",
+              "collection": "connections",
+              "index": 18,
+              "from": "online_backup_module",
+              "to": "backup_server"
+            },
+            "evidence": {
+              "segmentIndex": 1,
+              "position": "interior",
+              "lengthPx": 12,
+              "minimumPx": 16,
+              "from": [
+                541,
+                526
+              ],
+              "to": [
+                529,
+                526
+              ]
+            },
+            "supportedFixes": [
+              "if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read"
+            ]
+          }
+        ],
+        "provenance": "failed",
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "composition/short-interior-segment",
+      "severity": "error",
+      "message": "[composition/short-interior-segment] showcase architecture connections[17] \"backup_server\" -> \"online_backup_module\" has a 12px interior segment 1 [529, 526] -> [541, 526] that is below the 16px interior-segment floor — if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read.",
+      "subject": {
+        "diagramType": "architecture",
+        "collection": "connections",
+        "index": 17,
+        "from": "backup_server",
+        "to": "online_backup_module"
+      },
+      "evidence": {
+        "segmentIndex": 1,
+        "position": "interior",
+        "lengthPx": 12,
+        "minimumPx": 16,
+        "from": [
+          529,
+          526
+        ],
+        "to": [
+          541,
+          526
+        ]
+      },
+      "supportedFixes": [
+        "if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read"
+      ]
+    },
+    {
+      "code": "composition/short-interior-segment",
+      "severity": "error",
+      "message": "[composition/short-interior-segment] showcase architecture connections[18] \"online_backup_module\" -> \"backup_server\" has a 12px interior segment 1 [541, 526] -> [529, 526] that is below the 16px interior-segment floor — if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read.",
+      "subject": {
+        "diagramType": "architecture",
+        "collection": "connections",
+        "index": 18,
+        "from": "online_backup_module",
+        "to": "backup_server"
+      },
+      "evidence": {
+        "segmentIndex": 1,
+        "position": "interior",
+        "lengthPx": 12,
+        "minimumPx": 16,
+        "from": [
+          541,
+          526
+        ],
+        "to": [
+          529,
+          526
+        ]
+      },
+      "supportedFixes": [
+        "if the authored route/fromSide/toSide are not required by the user, remove them so the renderer can re-plan; otherwise preserve that intent and move route/via points into a wider corridor or move the component so every turn has room to read"
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-2\\yigongbao-architecture-sketch.finalize.json",
+    "summaryReceipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-2\\yigongbao-architecture-sketch.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-11-13T07:04:18.166Z",
+  "durationMs": 316,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-13T06:51:39.772Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

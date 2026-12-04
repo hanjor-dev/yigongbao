@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+    "sha256": "8a4901245d233ab82086ca76a2e31f70b6b9001a896057a1c2253a3c962e08a9",
+    "bytes": 7366
+  },
+  "artifact": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+    "sha256": "564d98bcb912e91ca070bd84708b66d9bd6c2530c78c0ed4a482a4fd48826415",
+    "bytes": 867006
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-17\\yigongbao-architecture-sketch.finalize.json",
+    "summaryReceipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-17\\yigongbao-architecture-sketch.finalize-summary.json",
+    "browserCheckReceipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-17\\yigongbao-architecture-sketch.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-13T06:51:39.772Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2065,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

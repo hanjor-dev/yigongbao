@@ -30,8 +30,15 @@ public class DesignFileDetailVO implements Serializable {
         private LocalDateTime createTime;
     }
 
+    public record ProcessingApplicationDocument(Long documentId, int revision, String fileName,
+                                                String previewUrl, String downloadUrl, boolean confirmed) implements Serializable {}
+
     @Data
     public static class DesignPackageVO implements Serializable {
+        /** 根据已有业务资料推导的分支：1 医疗、2 加工申请、3 关联冲突；未办理或非本地生产为空。 */
+        private Integer productionType;
+        private String processingStatus;
+        private ProcessingApplicationDocument processingApplication;
         private Long id;
         private Long orderId;
         private Long batchId;

@@ -41,6 +41,17 @@ import static org.mockito.ArgumentMatchers.anyLong;
 @ExtendWith(MockitoExtension.class)
 class OrderDataValidatorTest {
 
+    @Test
+    void resolvesProvideUdiAgainstEffectiveTypeAndExistingSelection() {
+        assertEquals(0, OrderDataValidator.resolveProvideUdi(1, null, null));
+        assertEquals(1, OrderDataValidator.resolveProvideUdi(1, null, 1));
+        assertEquals(0, OrderDataValidator.resolveProvideUdi(1, 0, 1));
+        assertEquals(1, OrderDataValidator.resolveProvideUdi(1, 1, 0));
+        assertEquals(0, OrderDataValidator.resolveProvideUdi(2, 1, 1));
+        assertThrows(BusinessException.class, () -> OrderDataValidator.resolveProvideUdi(2, -1, null));
+        assertThrows(BusinessException.class, () -> OrderDataValidator.resolveProvideUdi(1, 2, null));
+    }
+
     @Mock
     private OrgService orgService;
     @Mock

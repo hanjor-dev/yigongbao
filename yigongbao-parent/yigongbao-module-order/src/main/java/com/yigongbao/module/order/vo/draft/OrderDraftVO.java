@@ -39,6 +39,8 @@ public class OrderDraftVO implements Serializable {
      * 订单类型：1-医疗器械，2-非医疗器械
      */
     private Integer orderType;
+    /** 提单时是否选择提供 UDI 码 */
+    private Integer provideUdi;
 
     /**
      * 订单类型名称（补充显示）

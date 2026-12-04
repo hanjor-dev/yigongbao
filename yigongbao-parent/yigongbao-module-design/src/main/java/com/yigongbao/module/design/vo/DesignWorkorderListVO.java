@@ -4,6 +4,7 @@ import com.yigongbao.common.vo.StatusColorVO;
 import lombok.Data;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 设计工单列表项 VO
@@ -25,6 +26,9 @@ public class DesignWorkorderListVO {
     /** 对外展示的虚拟单号 */
     private String publicOrderCode;
 
+    /** 是否提供 UDI */
+    private Integer provideUdi;
+
     /** 当前状态值 */
     private Integer status;
 
@@ -42,6 +46,14 @@ public class DesignWorkorderListVO {
 
     /** 订单类型（1=医疗器械，2=非医疗器械） */
     private Integer orderType;
+
+    /** 订单下当前数据包的有效生产类型，去重并按类型排序。 */
+    private List<Integer> productionTypes;
+
+    private Boolean hasUnassignedPackage;
+
+    /** 当前订单类型与提单机构资质是否允许首次办理本地医疗器械资料。 */
+    private Boolean medicalPackageAllowed;
 
     /** 订单类型名称 */
     private String orderTypeName;

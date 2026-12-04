@@ -188,6 +188,7 @@ public class WarehouseServiceImpl implements IWarehouseService {
         vo.setRecordId(record.getId());
         vo.setOrderCode(record.getOrderCode());
         OrderMainEntity order = orderMainMapper.selectById(record.getOrderId());
+        vo.setProvideUdi(record.resolveProvideUdi(order));
         if (order != null) {
             vo.setPublicOrderCode(order.getPublicOrderCode());
         }

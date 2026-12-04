@@ -8,6 +8,9 @@ import com.yigongbao.module.basic.file.service.FileService;
 import com.yigongbao.module.basic.file.vo.FileVO;
 import com.yigongbao.module.design.entity.DesignPackageFileEntity;
 import com.yigongbao.module.design.entity.DesignPackageFileScreenshotEntity;
+import com.yigongbao.module.design.mapper.DesignInstructionMapper;
+import com.yigongbao.module.design.mapper.DesignDrawingMapper;
+import com.yigongbao.module.design.mapper.DesignPackageMapper;
 import com.yigongbao.module.design.mapper.DesignPackageFileScreenshotMapper;
 import com.yigongbao.module.design.service.DesignPackageFileService;
 import com.yigongbao.module.design.service.DesignPackageService;
@@ -41,6 +44,9 @@ public class DesignScreenshotServiceImpl
     private final DesignPackageFileService packageFileService;
     private final DesignPackageService packageService;
     private final FileService fileService;
+    private final DesignInstructionMapper instructionMapper;
+    private final DesignDrawingMapper drawingMapper;
+    private final DesignPackageMapper packages;
 
     /**
      * 保存截图（upsert：有则更新 fileId，无则插入）
@@ -54,6 +60,7 @@ public class DesignScreenshotServiceImpl
     @Transactional(rollbackFor = Exception.class)
     public ScreenshotVO saveScreenshot(Long packageId, Long packageFileId, MultipartFile file) {
         // 1. 校验 packageFileId 存在且归属 packageId（orderId 校验由 Controller 层通过 validatePackage 保证）
+        packages.lockOrderForPackage(packageId);
         validatePackageFile(null, packageId, packageFileId);
 
         // 2. 上传截图文件
@@ -82,6 +89,7 @@ public class DesignScreenshotServiceImpl
             save(entity);
         }
 
+        if (!packages.hasIssuedCard(packageId)) DesignDocumentFreshness.invalidate(packageId, instructionMapper, drawingMapper);
         return toScreenshotVO(fileVO);
     }
 

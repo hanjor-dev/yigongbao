@@ -2,6 +2,13 @@ package com.yigongbao.module.design.service.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.yigongbao.module.design.entity.DesignProductEntity;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.apache.ibatis.session.Configuration;
+import org.junit.jupiter.api.BeforeAll;
+import com.yigongbao.module.design.mapper.DesignPackageMapper;
+import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.exception.BusinessException;
@@ -57,8 +64,21 @@ import static org.mockito.Mockito.*;
 @DisplayName("DesignFileServiceImpl 单元测试")
 class DesignFileServiceImplTest {
 
+    @BeforeAll
+    static void initializeProductMetadata() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new Configuration(), ""), DesignProductEntity.class);
+    }
+
     @Mock
     private OrderMainService orderMainService;
+    @Mock private com.yigongbao.module.design.service.DesignDocService designDocService;
+    @Mock private com.yigongbao.module.design.service.DesignPackageBatchService batchService;
+    @Mock private com.yigongbao.module.design.service.DesignInstructionService instructionService;
+    @Mock private com.yigongbao.module.design.service.DesignDrawingService drawingService;
+    @Mock private ProcessingPackageData processingPackages;
+    @Mock private com.yigongbao.module.system.org.mapper.OrgMapper organizations;
+    @Mock private com.yigongbao.module.design.mapper.DesignPackageMapper qualificationPackages;
+    @Mock private com.yigongbao.module.order.mapper.OrderMainMapper orderMainMapper;
 
     @Mock
     private DesignPackageService packageService;
@@ -100,6 +120,15 @@ class DesignFileServiceImplTest {
         designingOrder = new OrderMainEntity();
         designingOrder.setId(orderId);
         designingOrder.setOrderCode("202604150001");
+        designingOrder.setOrderType(1);
+        designingOrder.setNeedsPhysicalDelivery(1);
+        designingOrder.setOrgId(71L);
+        var originatingOrg = new com.yigongbao.module.system.org.entity.OrgEntity();
+        originatingOrg.setId(71L);
+        originatingOrg.setQualificationType(1);
+        when(organizations.selectList(any())).thenReturn(List.of(originatingOrg));
+        org.springframework.test.util.ReflectionTestUtils.setField(designFileService, "qualifications",
+                new com.yigongbao.module.design.helper.PackageProductionQualifications(organizations, qualificationPackages));
         designingOrder.setStatus(FlowStatusEnum.DESIGN_IN_PROGRESS.getValue());
         designingOrder.setDesignerId(designerId);
         doAnswer(invocation -> {
@@ -127,9 +156,114 @@ class DesignFileServiceImplTest {
         }).when(designQueryHelper).checkIsAssignedDesigner(any());
     }
 
+    @Test
+    void issuedNonMedicalPackageCannotBeRemoved() {
+        designingOrder.setOrderType(2);
+        designingOrder.setNeedsPhysicalDelivery(1);
+        var pack = new DesignPackageEntity();
+        pack.setId(7L);
+        pack.setOrderId(orderId);
+        when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+        doNothing().when(designQueryHelper).checkIsAssignedDesigner(designingOrder);
+        when(qualificationPackages.selectAssociatedType(orderId, 7L)).thenReturn(2);
+        when(packageService.getById(7L)).thenReturn(pack);
+        doThrow(new BusinessException("已归档")).when(processingPackages).removeDraft(orderId, 7L);
+        assertThrows(BusinessException.class, () -> designFileService.deletePackage(orderId, 7L));
+        verify(processingPackages).removeDraft(orderId, 7L);
+        verify(packageService, never()).removeById(7L);
+        verifyNoInteractions(fileService);
+    }
+
+    @Test
+    void rejectsStaleNormalUploadDuringAdditionalDesignBeforeReadingArchive() {
+        var batch = new com.yigongbao.module.design.entity.DesignPackageBatchEntity();
+        batch.setSourceOrderStatus(3010);
+        when(batchService.findUnfinished(orderId)).thenReturn(batch);
+        when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+        doNothing().when(designQueryHelper).checkIsAssignedDesigner(designingOrder);
+        var archive = new MockMultipartFile("file", "202604150001-2.zip", "application/zip", new byte[]{1});
+
+        var failure = assertThrows(BusinessException.class, () -> designFileService.uploadPackage(orderId, archive));
+        assertTrue(failure.getMessage().contains("追加"));
+        verifyNoInteractions(fileService);
+    }
+
+    @Test
+    void packageCleanupRequiresDesignDataScopeEvenWithFileEditPermission() {
+        designingOrder.setOrderType(2);
+        designingOrder.setNeedsPhysicalDelivery(1);
+        when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+        doNothing().when(designQueryHelper).checkIsAssignedDesigner(designingOrder);
+        doThrow(new BusinessException(ErrorCodeEnum.FORBIDDEN)).when(designQueryHelper).checkOrderReadable(orderId);
+
+        var denied = assertThrows(BusinessException.class, () -> designFileService.deletePackage(orderId, 7L));
+
+        assertEquals(ErrorCodeEnum.FORBIDDEN.getCode(), denied.getCode());
+        verifyNoInteractions(packageService, processingPackages, fileService);
+    }
+
+    @Test
+    void unissuedLegacyProductsAndLinksAreRemovedWithTheirOwnNonMedicalPackage() {
+        designingOrder.setOrderType(2);
+        designingOrder.setNeedsPhysicalDelivery(1);
+        var pkg = new DesignPackageEntity();
+        pkg.setId(7L);
+        pkg.setOrderId(orderId);
+        pkg.setFileId("archive");
+        var product = new com.yigongbao.module.design.entity.DesignProductEntity();
+        product.setOrderId(orderId);
+        product.setPackageId(7L);
+        product.setId(17L);
+        when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+        doNothing().when(designQueryHelper).checkIsAssignedDesigner(designingOrder);
+        when(qualificationPackages.selectAssociatedType(orderId, 7L)).thenReturn(2);
+        when(packageService.getById(7L)).thenReturn(pkg);
+        when(productService.countByPackageId(7L)).thenReturn(1L);
+        when(productService.list(any(Wrapper.class))).thenReturn(List.of(product));
+        when(productService.removeByIds(List.of(17L))).thenReturn(true);
+        when(packageService.removeById(7L)).thenReturn(true);
+
+        designFileService.deletePackage(orderId, 7L);
+
+        var sequence = inOrder(processingPackages, productFileService, productService, packageService);
+        sequence.verify(processingPackages).removeDraft(orderId, 7L);
+        sequence.verify(productFileService).removeByProductIds(List.of(17L));
+        sequence.verify(productService).removeByIds(List.of(17L));
+        sequence.verify(packageService).removeById(7L);
+        verify(processingPackages).deletePackageFilesAfterCommit(List.of("archive"));
+    }
+
     @Nested
     @DisplayName("uploadPackage 测试")
     class UploadPackageTest {
+
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.CsvSource({"1,1", "2,1", "2,0", "1,2"})
+        void newlyUploadedPackageHasNoAssociatedDocuments(int orderType, int delivery) throws Exception {
+            designingOrder.setOrderType(orderType);
+            designingOrder.setNeedsPhysicalDelivery(delivery);
+            when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+            doNothing().when(designQueryHelper).checkIsAssignedDesigner(designingOrder);
+            when(fileService.parseAllowedExtensions(any(), any())).thenReturn(Set.of(".zip"));
+            var query = mock(com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper.class, RETURNS_SELF);
+            doReturn(query).when(query).eq(any(), any());
+            when(packageService.lambdaQuery()).thenReturn(query);
+            var stored = new FileVO();
+            stored.setId("archive");
+            when(fileService.uploadStream(any(), anyLong(), anyString(), anyString())).thenReturn(stored);
+            when(fileService.uploadBytes(any(), anyString(), anyString())).thenReturn(stored);
+            doAnswer(invocation -> {
+                var saved = invocation.<DesignPackageEntity>getArgument(0);
+                saved.setId(17L);
+                return true;
+            }).when(packageService).save(any());
+            var file = new MockMultipartFile("file", "202604150001-1.zip", "application/zip", createTestZip(List.of("part.stl")));
+
+            var uploaded = designFileService.uploadPackage(orderId, null, file);
+
+            assertEquals(17L, uploaded.getId());
+            assertNull(uploaded.getProductionType());
+        }
 
         @Test
         @DisplayName("不支持的压缩包格式抛出异常")
@@ -212,11 +346,12 @@ class DesignFileServiceImplTest {
                 assertEquals(2, results.size());
                 verify(modelService).saveBatch(anyList());
                 verify(fileService, times(2)).linkFile(anyString(), eq("10.6"), eq(orderId));
+                verify(orderMainService, never()).lambdaUpdate();
             }
         }
 
         @Test
-        @DisplayName("设计完成后的生产状态仍可增量关联模型")
+        @DisplayName("设计完成后追加模型可以覆盖订单原有备注")
         void shouldLinkModelsAfterDesignCompleted() {
             try (MockedStatic<StpUtil> stpUtilMock = mockStatic(StpUtil.class)) {
                 stpUtilMock.when(StpUtil::getLoginIdAsLong).thenReturn(designerId);
@@ -230,7 +365,17 @@ class DesignFileServiceImplTest {
                 when(fileService.linkFile(eq("late-model"), eq("10.6"), eq(orderId))).thenReturn(fileVO);
                 when(modelService.saveBatch(anyList())).thenReturn(true);
 
-                assertEquals(1, designFileService.linkModels(orderId, List.of("late-model")).size());
+                designingOrder.setVisualModelRemark("原有备注");
+                LambdaUpdateChainWrapper<OrderMainEntity> update = mock(LambdaUpdateChainWrapper.class);
+                when(orderMainService.lambdaUpdate()).thenReturn(update);
+                when(update.eq(any(), eq(orderId))).thenReturn(update);
+                when(update.set(any(), eq("更新后的备注"))).thenReturn(update);
+                when(update.update()).thenReturn(true);
+
+                assertEquals(1, designFileService.linkModels(orderId, List.of("late-model"), "  更新后的备注  ").size());
+                verify(update).eq(argThat(field -> orderId.equals(field.apply(designingOrder))), eq(orderId));
+                verify(update).set(argThat(field -> "原有备注".equals(field.apply(designingOrder))), eq("更新后的备注"));
+                verify(update).update();
                 verify(fileService).linkFile("late-model", "10.6", orderId);
             }
         }
@@ -528,6 +673,60 @@ class DesignFileServiceImplTest {
     class ListPackagesTest {
 
         @Test
+        void completedAppendPackagesCanBeReadWithTheirOwnedBatchButStayLocked() {
+            var batch = new com.yigongbao.module.design.entity.DesignPackageBatchEntity();
+            batch.setId(66L);
+            batch.setOrderId(orderId);
+            batch.setStatus("COMPLETED");
+            when(batchService.getById(66L)).thenReturn(batch);
+            when(batchService.listByIds(List.of(66L))).thenReturn(List.of(batch));
+            var pkg = new DesignPackageEntity();
+            pkg.setId(7L);
+            pkg.setOrderId(orderId);
+            pkg.setBatchId(66L);
+            when(packageService.list(any(Wrapper.class))).thenReturn(List.of(pkg));
+            when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+
+            var result = designFileService.listPackages(orderId, 66L).getFirst();
+
+            assertEquals("COMPLETED", result.getBatchStatus());
+            assertFalse(result.getEditable());
+            assertFalse(result.getCanDelete());
+            assertThrows(BusinessException.class, () -> designFileService.listPackages(99L, 66L));
+        }
+
+        @Test
+        void mixedPackagesReportTheirOwnPrintInformationAndArchivedDocuments() {
+            var medical = new DesignPackageEntity();
+            medical.setId(7L);
+            medical.setOrderId(orderId);
+            var processing = new DesignPackageEntity();
+            processing.setId(8L);
+            processing.setOrderId(orderId);
+            when(qualificationPackages.selectAssociations(List.of(7L, 8L))).thenReturn(List.of(
+                    new DesignPackageMapper.Association(7L, 1), new DesignPackageMapper.Association(8L, 2)));
+            when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+            when(packageService.list(any(Wrapper.class))).thenReturn(List.of(medical, processing));
+            var product = new com.yigongbao.module.design.entity.DesignProductEntity();
+            product.setPackageId(7L);
+            when(productService.list(any(Wrapper.class))).thenReturn(List.of(product));
+            var doc = new com.yigongbao.module.design.vo.ProcessingApplicationDocumentVO(44L, 1, "申请.xlsx", "url", "download");
+            when(processingPackages.summaries(eq(designingOrder), eq(List.of(processing)), anyMap(), eq(true)))
+                    .thenReturn(java.util.Map.of(8L, new ProcessingPackageData.Summary(2, null, true, Set.of(), doc)));
+
+            var views = designFileService.listPackagesForOrderDetail(orderId);
+
+            assertEquals(List.of(1, 2), views.stream().map(DesignPackageVO::getProductionType).toList());
+            assertTrue(views.getFirst().getPrintInfoCompleted());
+            assertEquals(1, views.getFirst().getPrintInfoCount());
+            assertNull(views.getFirst().getProcessingApplication());
+            assertTrue(views.getLast().getPrintInfoCompleted());
+            assertEquals(2, views.getLast().getPrintInfoCount());
+            assertEquals(doc, views.getLast().getProcessingApplication());
+            assertFalse(views.getLast().getCanDelete());
+        }
+
+        @Test
         @DisplayName("返回空列表当无数据包")
         void shouldReturnEmptyListWhenNoPackages() {
             when(packageService.list(any(Wrapper.class)))
@@ -536,6 +735,62 @@ class DesignFileServiceImplTest {
             List<DesignPackageVO> result = designFileService.listPackages(orderId);
 
             assertTrue(result.isEmpty());
+        }
+
+        @Test
+        void archivedApplicationDocumentUsesDesignPermissionOnlyOnDesignRoute() {
+            designingOrder.setOrderType(2);
+            designingOrder.setNeedsPhysicalDelivery(1);
+            var pkg = new DesignPackageEntity();
+            pkg.setId(7L);
+            pkg.setOrderId(orderId);
+            when(orderMainService.getById(orderId)).thenReturn(designingOrder);
+            when(packageService.list(any(Wrapper.class))).thenReturn(List.of(pkg));
+            var doc = new com.yigongbao.module.design.vo.ProcessingApplicationDocumentVO(
+                    41L, 2, "加工单.xlsx", "preview", "download");
+            var archived = new ProcessingPackageData.Summary(1, null, true, Set.of(), doc);
+            when(qualificationPackages.selectAssociations(List.of(7L))).thenReturn(List.of(new DesignPackageMapper.Association(7L, 2)));
+            when(processingPackages.summaries(any(), anyList(), anyMap(), anyBoolean())).thenReturn(java.util.Map.of(7L, archived));
+            try (var stp = mockStatic(StpUtil.class)) {
+                var session = mock(cn.dev33.satoken.session.SaSession.class);
+                stp.when(StpUtil::getSession).thenReturn(session);
+                when(session.get("permissions")).thenReturn(List.of("design:View"));
+                assertNull(designFileService.listPackages(orderId).get(0).getProcessingApplication());
+                assertEquals(doc, designFileService.listPackagesForOrderDetail(orderId).get(0).getProcessingApplication());
+                var draft = new ProcessingPackageData.Summary(1, "请先确认", false, Set.of(), doc, "DRAFT", 2, true);
+                when(processingPackages.summaries(any(), anyList(), anyMap(), anyBoolean())).thenReturn(java.util.Map.of(7L, draft));
+                assertNull(designFileService.listPackagesForOrderDetail(orderId).getFirst().getProcessingApplication());
+                when(session.get("permissions")).thenReturn(List.of("design:ProcessingApplicationView"));
+                assertEquals(doc, designFileService.listPackagesForOrderDetail(orderId).getFirst().getProcessingApplication());
+                assertEquals(doc, designFileService.listPackages(orderId).get(0).getProcessingApplication());
+            }
+        }
+
+        @Test
+        void generatesArchiveAndInnerFileDownloadLinksInOneLookupAcrossPackages() {
+            var first = new DesignPackageEntity();
+            first.setId(7L);
+            first.setFileUrl("archive-a");
+            var second = new DesignPackageEntity();
+            second.setId(8L);
+            second.setFileUrl("archive-b");
+            var inner = new com.yigongbao.module.design.entity.DesignPackageFileEntity();
+            inner.setPackageId(8L);
+            inner.setId(77L);
+            inner.setFileUrl("model-b");
+            when(packageService.list(any(Wrapper.class))).thenReturn(List.of(first, second));
+            when(packageFileService.list(any(Wrapper.class))).thenReturn(List.of(inner));
+            when(fileService.generateDownloadUrls(anyList())).thenAnswer(invocation -> {
+                List<com.yigongbao.module.basic.file.service.FileDownloadUrlByUrlRequest> requests = invocation.getArgument(0);
+                return requests.stream().map(request -> request.fileUrl() + "-signed").toList();
+            });
+
+            var result = designFileService.listPackagesForOrderDetail(orderId);
+
+            assertEquals("archive-a-signed", result.get(0).getDownloadUrl());
+            assertEquals("archive-b-signed", result.get(1).getDownloadUrl());
+            assertEquals("model-b-signed", result.get(1).getFiles().get(0).getDownloadUrl());
+            verify(fileService).generateDownloadUrls(anyList());
         }
 
         @Test

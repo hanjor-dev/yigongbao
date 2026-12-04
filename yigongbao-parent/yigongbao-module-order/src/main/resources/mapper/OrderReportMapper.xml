@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yigongbao.module.order.mapper.OrderReportMapper">
+    <sql id="itemFilters">
+        <if test="s.projectId != null">
+            <choose><when test="s.projectId == '__missing__'">AND i.project_id IS NULL</when>
+                <otherwise>AND i.project_id = #{s.projectId}</otherwise></choose>
+        </if>
+        <if test="s.bodyPartId != null">
+            <choose><when test="s.bodyPartId == '__missing__'">AND i.body_part_id IS NULL</when>
+                <otherwise>AND i.body_part_id = #{s.bodyPartId}</otherwise></choose>
+        </if>
+    </sql>
+    <sql id="visible">
+        (SELECT v.*, COALESCE((SELECT MIN(h.create_time) FROM order_flow_status_history h
+            WHERE h.order_id = v.id AND h.action = 'CREATE' AND h.is_deleted = 0), v.create_time) AS order_time
+         FROM order_main v JOIN (
+            SELECT m.id AS candidate_id FROM order_main m
+            WHERE m.create_time &gt;= #{s.start} AND m.create_time &lt; #{s.end}
+            UNION
+            SELECT h.order_id AS candidate_id FROM order_flow_status_history h
+            WHERE h.action='CREATE' AND h.is_deleted=0 AND h.create_time &gt;= #{s.start} AND h.create_time &lt; #{s.end}
+         ) candidates ON candidates.candidate_id=v.id
+         ${ew.customSqlSegment}) o
+    </sql>
+    <sql id="dateRange">
+        o.order_time &gt;= #{s.start} AND o.order_time &lt; #{s.end}
+    </sql>
+    <sql id="filtered">
+        FROM <include refid="visible"/>
+        WHERE <include refid="dateRange"/>
+        <if test="s.projectId != null or s.bodyPartId != null">
+            AND EXISTS (SELECT 1 FROM order_item i WHERE i.order_id=o.id AND i.is_deleted=0 <include refid="itemFilters"/>)
+        </if>
+    </sql>
+    <sql id="itemRows">
+        FROM <include refid="visible"/> JOIN order_item i ON i.order_id=o.id AND i.is_deleted=0
+        WHERE <include refid="dateRange"/> <include refid="itemFilters"/>
+    </sql>
+    <select id="overview" resultType="map">
+        SELECT COUNT(*) AS orders, COUNT(DISTINCT o.hospital_id) AS hospitals,
+            COUNT(DISTINCT o.doctor_id) AS doctors, COUNT(CASE WHEN o.is_urgent=1 THEN 1 END) AS urgent
+        <include refid="filtered"/>
+    </select>
+    <select id="daily" resultType="map">
+        SELECT CAST(o.order_time AS DATE) AS orderDay, COUNT(*) AS amount
+        <include refid="filtered"/> GROUP BY CAST(o.order_time AS DATE)
+    </select>
+    <select id="groups" resultType="map">
+        SELECT ${s.dimension.column} AS groupKey, MAX(${s.dimension.label}) AS name,
+        <choose><when test="s.dimension.item">
+            COUNT(DISTINCT o.id) AS amount, COUNT(*) AS lineCount <include refid="itemRows"/>
+        </when><otherwise>
+            COUNT(*) AS amount <include refid="filtered"/>
+        </otherwise></choose>
+        GROUP BY ${s.dimension.column}
+    </select>
+    <select id="itemSummary" resultType="map">
+        SELECT COUNT(DISTINCT o.id) AS amount, COUNT(*) AS lineCount <include refid="itemRows"/>
+    </select>
+    <select id="orders" resultType="map">
+        SELECT o.id, o.order_code AS orderCode, o.order_time AS orderTime, o.hospital_name AS hospitalName,
+            o.hospital_dept_name AS hospitalDeptName, o.doctor_name AS doctorName, o.order_type AS orderType,
+            o.is_urgent AS isUrgent <include refid="filtered"/>
+        ORDER BY o.order_time DESC, o.id DESC LIMIT #{s.limit} OFFSET #{s.offset}
+    </select>
+</mapper>
+

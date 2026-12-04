@@ -34,7 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * @author hanjor
  * @date 2026-04-22
  */
-@SpringBootTest(classes = SystemTestApplication.class)
+@SpringBootTest(classes = SystemTestApplication.class, properties = {"APP_VERSION=v9.8.7", "app.sign.secret=test-secret"})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Transactional
@@ -58,6 +58,13 @@ class AuthControllerTest {
 
     @MockBean
     private StringRedisTemplate stringRedisTemplate;
+
+    @Test
+    void versionReturnsConfiguredDeploymentVersion() throws Exception {
+        mockMvc.perform(get("/system/auth/version"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value("v9.8.7"));
+    }
 
     // ==================== login 测试 ====================
 

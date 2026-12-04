@@ -1,0 +1,310 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "architecture",
+  "quality": "showcase",
+  "startedAt": "2026-11-13T07:18:03.009Z",
+  "specification": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+    "sha256": "11ab879d6f9b751b9d8c07e63c171b49f769a28f2d2fbea157dfbdf250674061",
+    "bytes": 7327
+  },
+  "artifact": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+    "sha256": "59fed3ace2fefb5d5a14a05b54b8b17c42212c2fbf4facb4493ac5d5e7885a09",
+    "bytes": 867055
+  },
+  "stages": {
+    "validate": {
+      "status": "fail",
+      "exitCode": 1,
+      "durationMs": null,
+      "command": [
+        "D:\\03_DevTools\\04_Server\\nodejs_v24.11.0\\node.exe",
+        "C:\\Users\\hanjor_prod\\.codex\\skills\\archify\\bin\\archify.mjs",
+        "deliver",
+        "architecture",
+        "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+        "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+        "--quality",
+        "showcase",
+        "--json"
+      ],
+      "receipt": {
+        "schemaVersion": 1,
+        "ok": false,
+        "command": "deliver",
+        "receiptId": "399695f6-009c-40e8-8011-f14e5d5535ca",
+        "stage": "check",
+        "type": "architecture",
+        "input": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+        "output": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+        "error": "Final artifact check failed; the previous artifact was preserved.",
+        "diagnostics": [
+          {
+            "code": "composition/desktop-readability",
+            "severity": "error",
+            "message": "Final artifact failed composition/desktop-readability.",
+            "subject": {
+              "check": "composition",
+              "nodeId": "support_modules"
+            },
+            "evidence": {
+              "owner": {
+                "kind": "node",
+                "id": "support_modules"
+              },
+              "viewportWidth": 1440,
+              "viewportHeight": 900,
+              "availableDiagramWidth": 930,
+              "budgetBasis": "legacy-930",
+              "readerContract": "declared-wide-v1",
+              "requestedTargetPx": 7.5,
+              "requestedTargetMet": false,
+              "budgetLimit": "legacy",
+              "viewBoxWidth": 1146,
+              "scale": 0.8115183246073299,
+              "text": "基础资料 / 流程 / 影像 / 通知 / 看板",
+              "detail": "context",
+              "sourceFontPx": 7,
+              "projectedFontPx": 5.680628272251309,
+              "minimumProjectedFontPx": 6
+            },
+            "supportedFixes": [
+              "Preserve the semantic text and any supplied coordinates, routes, sides, channels, and labels. Compactly reflow automatic spacing and empty corridors so the complete viewBox width is at most 1085px (current 1146px; 7px source text at 930px desktop budget). If supplied geometry fixes that width, use a renderer-supported semantic text-size setting or renderer-level fix instead. Position-only label controls cannot repair its projection."
+            ]
+          }
+        ],
+        "provenance": "failed",
+        "checker": {
+          "ok": false,
+          "file": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+          "artifact": {
+            "sha256": "b65c0d1887c634dfe24b50d722286951fe83f52cede2578299e0b3b8e4a2ca6b",
+            "bytes": 866787
+          },
+          "checks": [
+            {
+              "name": "single_svg",
+              "ok": true,
+              "details": [
+                "found 1 <svg> block(s)"
+              ]
+            },
+            {
+              "name": "finite_svg",
+              "ok": true,
+              "details": []
+            },
+            {
+              "name": "orthogonal_arrows",
+              "ok": true,
+              "details": []
+            },
+            {
+              "name": "label_route_clearance",
+              "ok": true,
+              "details": []
+            },
+            {
+              "name": "relationship_crossings",
+              "ok": true,
+              "details": []
+            },
+            {
+              "name": "relationship_corridors",
+              "ok": true,
+              "details": []
+            },
+            {
+              "name": "container_border_runs",
+              "ok": true,
+              "details": []
+            },
+            {
+              "name": "route_rhythm",
+              "ok": true,
+              "details": []
+            },
+            {
+              "name": "legend_clearance",
+              "ok": true,
+              "details": []
+            }
+          ],
+          "composition": {
+            "schemaVersion": 1,
+            "profile": "showcase",
+            "status": "fail",
+            "summary": {
+              "errors": 1,
+              "warnings": 0
+            },
+            "metrics": {
+              "properCrossings": 0,
+              "resolvedCrossovers": 0,
+              "ambiguousCorridors": 0,
+              "arrowheadCollisions": 0,
+              "containerBorderRuns": 0,
+              "labelRouteClearanceIssues": 0,
+              "labelCanvasOverflowIssues": 0,
+              "minLabelRouteClearance": 20,
+              "desktopReadabilityIssues": 1,
+              "viewportHeightIssues": 0,
+              "minProjectedNodeTextPx": 5.680628272251309,
+              "maxBends": 2,
+              "routesOverSuggestedBends": 0,
+              "maxStretch": 1,
+              "routesOverSuggestedStretch": 0,
+              "minSegmentPx": 24,
+              "minInteriorSegmentPx": 141,
+              "shortSegmentCount": 0,
+              "shortEndpointSegmentCount": 0,
+              "shortInteriorSegmentCount": 0,
+              "microSegmentCount": 0
+            },
+            "suggestedLimits": {
+              "bendsPerRelationship": 2,
+              "stretch": 1.35,
+              "segmentPx": 16,
+              "microSegmentPx": 8
+            },
+            "routeReview": {
+              "crossings": [],
+              "detours": []
+            },
+            "leadingSpace": {
+              "measured": true,
+              "emptyTopPx": 130,
+              "emptyTopRatio": 0.136,
+              "occupiedTop": 130,
+              "viewBoxTop": 0,
+              "canvasHeight": 956,
+              "typicalNodeHeight": 60,
+              "reviewSuggested": false
+            },
+            "desktopReadability": {
+              "budgetBasis": "legacy-930",
+              "readerContract": "declared-wide-v1",
+              "availableDiagramWidth": 930,
+              "actualBudgetPx": 930,
+              "limit": "legacy",
+              "requestedTargetPx": 7.5,
+              "requestedTargetMet": false,
+              "hardFloorPx": 6,
+              "hardFloorMet": false,
+              "minimumOwner": {
+                "kind": "node",
+                "id": "support_modules"
+              },
+              "minimumSourceTextPx": 7,
+              "minimumProjectedTextPx": 5.680628272251309,
+              "semanticTextCount": 52
+            },
+            "issues": [
+              {
+                "severity": "error",
+                "code": "composition/desktop-readability",
+                "nodeId": "support_modules",
+                "owner": {
+                  "kind": "node",
+                  "id": "support_modules"
+                },
+                "viewportWidth": 1440,
+                "viewportHeight": 900,
+                "availableDiagramWidth": 930,
+                "budgetBasis": "legacy-930",
+                "readerContract": "declared-wide-v1",
+                "requestedTargetPx": 7.5,
+                "requestedTargetMet": false,
+                "budgetLimit": "legacy",
+                "viewBoxWidth": 1146,
+                "scale": 0.8115183246073299,
+                "text": "基础资料 / 流程 / 影像 / 通知 / 看板",
+                "detail": "context",
+                "sourceFontPx": 7,
+                "projectedFontPx": 5.680628272251309,
+                "minimumProjectedFontPx": 6
+              }
+            ]
+          }
+        },
+        "update": {
+          "status": "unavailable",
+          "installedVersion": null,
+          "availableVersion": null,
+          "releaseNotes": null,
+          "checkedAt": null,
+          "source": null,
+          "noticeRequired": false,
+          "noticeText": null,
+          "reason": "disabled"
+        }
+      },
+      "execution": "embedded-in-deliver"
+    },
+    "deliver": {
+      "status": "not-run",
+      "execution": "blocked-by-validate"
+    }
+  },
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "diagnostics": [
+    {
+      "code": "composition/desktop-readability",
+      "severity": "error",
+      "message": "Final artifact failed composition/desktop-readability.",
+      "subject": {
+        "check": "composition",
+        "nodeId": "support_modules"
+      },
+      "evidence": {
+        "owner": {
+          "kind": "node",
+          "id": "support_modules"
+        },
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "availableDiagramWidth": 930,
+        "budgetBasis": "legacy-930",
+        "readerContract": "declared-wide-v1",
+        "requestedTargetPx": 7.5,
+        "requestedTargetMet": false,
+        "budgetLimit": "legacy",
+        "viewBoxWidth": 1146,
+        "scale": 0.8115183246073299,
+        "text": "基础资料 / 流程 / 影像 / 通知 / 看板",
+        "detail": "context",
+        "sourceFontPx": 7,
+        "projectedFontPx": 5.680628272251309,
+        "minimumProjectedFontPx": 6
+      },
+      "supportedFixes": [
+        "Preserve the semantic text and any supplied coordinates, routes, sides, channels, and labels. Compactly reflow automatic spacing and empty corridors so the complete viewBox width is at most 1085px (current 1146px; 7px source text at 930px desktop budget). If supplied geometry fixes that width, use a renderer-supported semantic text-size setting or renderer-level fix instead. Position-only label controls cannot repair its projection."
+      ]
+    }
+  ],
+  "evidence": {
+    "receipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-9\\yigongbao-architecture-sketch.finalize.json",
+    "summaryReceipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-9\\yigongbao-architecture-sketch.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "failedStage": "validate",
+  "finishedAt": "2026-11-13T07:18:03.412Z",
+  "durationMs": 402,
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-13T06:51:39.772Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  }
+}

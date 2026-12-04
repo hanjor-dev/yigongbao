@@ -2,6 +2,8 @@ package com.yigongbao.module.production.record.entity;
 
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.yigongbao.common.entity.BaseEntity;
+import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.module.production.constants.ProductionConstants;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import java.math.BigDecimal;
@@ -23,10 +25,12 @@ public class ProductionRecordEntity extends BaseEntity {
     private Long orderId;
     /** 订单编号（冗余） */
     private String orderCode;
-    /** 订单类型（1=医疗器械，2=非医疗器械） */
+    /** 建卡时的数据包生产类型（1=医疗器械，2=非医疗器械）。 */
     private Integer orderType;
     /** 关联设计数据包ID */
     private Long designPackageId;
+    /** 非器械卡对应的已归档加工申请 */
+    private Long processingApplicationId;
     /** 追加设计批次ID（原始设计数据包为空） */
     private Long batchId;
     /** 设计数据包编号（冗余） */
@@ -120,4 +124,10 @@ public class ProductionRecordEntity extends BaseEntity {
     private LocalDateTime flowCardGenerateTime;
     /** 流转卡内容最后更新时间 */
     private LocalDateTime contentUpdateTime;
+
+    /** 订单勾选提供 UDI 时，只有医疗器械流转卡展示该要求。 */
+    public int resolveProvideUdi(OrderMainEntity order) {
+        return ProductionConstants.ORDER_TYPE_MEDICAL.equals(orderType)
+                && order != null && Integer.valueOf(1).equals(order.getProvideUdi()) ? 1 : 0;
+    }
 }

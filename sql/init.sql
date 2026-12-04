@@ -1,6 +1,8 @@
 -- ============================================================
 -- 医工宝系统初始化数据
 -- 按表分组组织，每个表的数据集中放在一起
+-- 仅用于已执行 sql/ddl.sql 的全新库。旧库的生产件 print_file_id 定义若有偏差，
+-- 按 update_deploy_sql/2026-11-25-processing-application.sql 文件头说明核对来源并恢复约束。
 -- ============================================================
 
 
@@ -909,7 +911,7 @@ INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (878, 
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (879, 10, 1105);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (880, 10, 1106);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (881, 10, 1119);
-INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (1215, 10, 1313);
+INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (1231, 10, 1313);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (875, 10, 1504);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (732, 11, 1);
 INSERT INTO yigongbao.sys_role_resource (id, role_id, resource_id) VALUES (734, 11, 2);
@@ -1661,6 +1663,121 @@ SET config_value = JSON_SET(
                     'sort', JSON_LENGTH(JSON_EXTRACT(config_value, '$.columns')) + 1,
                     'width', 160, 'fixed', NULL)
     )
+)
 WHERE config_key IN ('order.column.config', 'design.column.config', 'production.column.config',
                      'quality.column.config', 'warehouse.column.config')
   AND JSON_SEARCH(config_value, 'one', 'publicOrderCode', NULL, '$.columns[*].field') IS NULL;
+
+-- 统计报表 → 订单分析。沿用已有父菜单的角色授权。
+START TRANSACTION;
+
+SET @statistics_parent_id := (
+    SELECT id FROM sys_resource WHERE resource_code = 'Statistical' AND is_deleted = 0
+);
+
+INSERT INTO sys_resource (parent_id, resource_name, resource_code, resource_type, path, component, sort, visible, status, is_deleted)
+SELECT @statistics_parent_id, '订单分析', 'OrderStatistics', 2, '/statistical/index', 'statistical/index.vue', 1, 1, 1, 0
+WHERE @statistics_parent_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM sys_resource WHERE resource_code = 'OrderStatistics' AND is_deleted = 0);
+
+INSERT INTO sys_role_resource (role_id, resource_id)
+SELECT parent_grant.role_id, child.id
+FROM sys_role_resource parent_grant
+JOIN sys_resource child ON child.parent_id = parent_grant.resource_id
+    AND child.resource_code = 'OrderStatistics' AND child.is_deleted = 0
+WHERE parent_grant.resource_id = @statistics_parent_id
+  AND NOT EXISTS (
+      SELECT 1 FROM sys_role_resource assigned WHERE assigned.role_id = parent_grant.role_id AND assigned.resource_id = child.id
+  );
+
+COMMIT;
+
+-- 加工申请单配置与首次角色授权。与本功能增量迁移使用相同的数据规则。
+DROP PROCEDURE IF EXISTS ygb_init_processing_application;
+DELIMITER //
+CREATE PROCEDURE ygb_init_processing_application()
+BEGIN
+    DECLARE v_design_id, v_source_id, v_target_id, v_file_type_id BIGINT;
+    DECLARE v_action INT DEFAULT 1;
+    DECLARE v_source_code, v_target_code, v_label VARCHAR(64) CHARACTER SET utf8mb4;
+    DECLARE v_error VARCHAR(128) CHARACTER SET utf8mb4;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+    START TRANSACTION;
+    SET v_file_type_id = (SELECT id FROM sys_dict WHERE dict_code='10' AND parent_id=0 AND level=1
+        AND status=1 AND is_deleted=0 FOR UPDATE);
+    IF v_file_type_id IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing enabled file type dictionary root 10';
+    END IF;
+    IF EXISTS (SELECT 1 FROM sys_dict WHERE dict_code='10.22' AND is_deleted=0) THEN
+        IF NOT EXISTS (SELECT 1 FROM sys_dict WHERE dict_code='10.22' AND parent_id=v_file_type_id
+            AND dict_name='加工申请单' AND level=2 AND status=1 AND is_deleted=0) THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Conflicting file type dictionary 10.22';
+        END IF;
+    ELSE
+        IF EXISTS (SELECT 1 FROM sys_dict WHERE dict_code='10.22') THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='File type dictionary 10.22 was deleted; review before restoring';
+        END IF;
+        INSERT INTO sys_dict (parent_id,dict_code,dict_name,level,sort,status)
+        VALUES (v_file_type_id,'10.22','加工申请单',2,22,1);
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key='design.package.auxiliary_extensions'
+        AND is_deleted=0 AND status=1 AND config_type='string') THEN
+        IF EXISTS (SELECT 1 FROM sys_config WHERE config_key='design.package.auxiliary_extensions') THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Check deleted, disabled or incompatible design.package.auxiliary_extensions';
+        END IF;
+        INSERT INTO sys_config (config_key, config_name, config_value, config_type, config_group, config_desc,
+                                is_system, is_public, sort, status)
+        VALUES ('design.package.auxiliary_extensions', '加工包辅助文件扩展名',
+                '.pdf,.txt,.md,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png,.gif,.bmp,.tif,.tiff,.webp,.json,.xml,.mtl',
+                'string', 'file', '允许随包上传但不要求填写加工明细的文件类型，逗号分隔', 0, 0, 8, 1);
+    END IF;
+
+    -- PC 的展示分组无独立权限。两个真实按钮逐一按资源编码定位，兼容各库不同的资源 ID。
+    SET v_design_id = (SELECT id FROM sys_resource WHERE BINARY resource_code='Design' AND resource_type=2
+        AND status=1 AND is_deleted=0 FOR UPDATE);
+    IF v_design_id IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing enabled Design menu (resource_type=2)';
+    END IF;
+    WHILE v_action <= 2 DO
+        IF v_action=1 THEN
+            SET v_source_code='design:PrintInfo', v_target_code='design:ProcessingApplicationEdit', v_label='填写加工申请单';
+        ELSE
+            SET v_source_code='design:DocumentPreview', v_target_code='design:ProcessingApplicationView', v_label='查看加工申请单';
+        END IF;
+        SET v_source_id = (SELECT id FROM sys_resource WHERE BINARY resource_code=BINARY v_source_code
+            AND parent_id=v_design_id AND resource_type=3 AND status IN (0,1) AND is_deleted=0 FOR SHARE);
+        IF v_source_id IS NULL THEN
+            SET v_error=CONCAT('Expected source button under Design: ', v_source_code);
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=v_error;
+        END IF;
+        SET v_target_id = (SELECT id FROM sys_resource WHERE BINARY resource_code=BINARY v_target_code
+            AND is_deleted=0 FOR UPDATE);
+        IF v_target_id IS NULL THEN
+            IF NOT EXISTS (SELECT 1 FROM sys_resource WHERE id=v_source_id AND status=1) THEN
+                SET v_error=CONCAT('Initial grants require an enabled source button: ', v_source_code);
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=v_error;
+            END IF;
+            IF EXISTS (SELECT 1 FROM sys_resource WHERE BINARY resource_code=BINARY v_target_code) THEN
+                SET v_error=CONCAT('Deleted button requires explicit restoration: ', v_target_code);
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=v_error;
+            END IF;
+            INSERT INTO sys_resource (parent_id,resource_name,resource_code,resource_type,sort,visible,status)
+            SELECT v_design_id,v_label,v_target_code,3,COALESCE(sort,0)+10,1,1 FROM sys_resource WHERE id=v_source_id;
+            SET v_target_id=LAST_INSERT_ID();
+            -- 首次创建时继承角色。以后保留管理员对源或目标按钮的启停，以及独立的增授权和撤权。
+            INSERT INTO sys_role_resource (role_id,resource_id)
+            SELECT role_id,v_target_id FROM sys_role_resource WHERE resource_id=v_source_id;
+        ELSEIF NOT EXISTS (SELECT 1 FROM sys_resource WHERE id=v_target_id AND parent_id=v_design_id
+            AND resource_type=3 AND status IN (0,1)) THEN
+            SET v_error=CONCAT('Expected target button under Design: ', v_target_code);
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=v_error;
+        END IF;
+        SET v_action=v_action+1;
+    END WHILE;
+    COMMIT;
+END//
+DELIMITER ;
+CALL ygb_init_processing_application();
+DROP PROCEDURE ygb_init_processing_application;

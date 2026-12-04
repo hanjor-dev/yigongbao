@@ -405,6 +405,7 @@ class OrderQueryHelperTest {
         @Test
         void allFieldsMapped_correctMapping() {
             OrderMainEntity entity = buildEntity();
+            entity.setProvideUdi(1);
             DictVO dict = new DictVO();
             dict.setDictCode(DictCodeConstants.ORDER_BUSINESS_TYPE_BUSINESS);
             dict.setDictName("业务");
@@ -413,6 +414,7 @@ class OrderQueryHelperTest {
             OrderListVO vo = orderQueryHelper.toOrderListVO(entity);
 
             assertThat(vo.getId()).isEqualTo(1L);
+            assertThat(vo.getProvideUdi()).isEqualTo(1);
             assertThat(vo.getOrderCode()).isEqualTo("ORD-2026-001");
             assertThat(vo.getHospitalId()).isEqualTo(200L);
             assertThat(vo.getHospitalName()).isEqualTo("测试医院");

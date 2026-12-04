@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "browser-check",
+  "evidenceKind": "automated-browser",
+  "status": "fail",
+  "visualReview": "not-requested",
+  "provenance": "mismatch",
+  "deliveryReceiptId": "944ff379-9848-4f09-8bce-4b2cd12e0d92",
+  "artifact": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+    "sha256": "4fd3353f17c0e311ae5b0523b0bbaa52936bffea648adff183fc5b25ef291d73",
+    "bytes": 866090
+  },
+  "error": "The artifact bytes do not match their delivery provenance.",
+  "diagnostics": [
+    {
+      "code": "delivery/provenance-mismatch",
+      "severity": "error",
+      "message": "The artifact bytes do not match their delivery provenance.",
+      "subject": {
+        "artifact": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+        "provenance": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.delivery.json"
+      },
+      "evidence": {
+        "expectedSha256": "aeaa4cc63e747a5c8b1ecef6342dd08e7a4f623ea3d393980b94ff3c3151864d",
+        "actualSha256": "4fd3353f17c0e311ae5b0523b0bbaa52936bffea648adff183fc5b25ef291d73",
+        "expectedBytes": 865420,
+        "actualBytes": 866090
+      },
+      "supportedFixes": [
+        "restore the delivered artifact or rerun deliver to create a matching artifact and provenance pair"
+      ]
+    }
+  ],
+  "containment": {
+    "status": "fail",
+    "policy": "fit-or-reader-declared-readable-vertical-scroll",
+    "viewports": []
+  },
+  "captures": {
+    "status": "not-requested",
+    "screenshots": [],
+    "contactSheet": null
+  },
+  "sidecars": {
+    "directory": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-19",
+    "receipt": "yigongbao-architecture-sketch.browser-check.json",
+    "files": []
+  }
+}

@@ -31,6 +31,7 @@ RUN mvn clean package -DskipTests -B
 FROM eclipse-temurin:21-jre
 
 WORKDIR /app
+ENV LOCAL_FILE_STORAGE_PATH=/app/files/
 
 # 创建非 root 用户
 RUN groupadd -r appuser && useradd -r -g appuser -u 1001 appuser

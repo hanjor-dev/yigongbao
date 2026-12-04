@@ -32,6 +32,12 @@ public interface OrderMainService extends IService<OrderMainEntity> {
     IPage<OrderListVO> listOrders(OrderPageDTO dto);
 
     /**
+     * 构建不依赖当前登录人数据权限的订单列表展示快照。
+     * 用于内部备份等已按订单主键完成授权校验的场景。
+     */
+    OrderListVO buildOrderListSnapshot(OrderMainEntity order);
+
+    /**
      * 统计当前用户数据权限范围内的订单数量。
      *
      * @return 总订单、待审核、设计中数量

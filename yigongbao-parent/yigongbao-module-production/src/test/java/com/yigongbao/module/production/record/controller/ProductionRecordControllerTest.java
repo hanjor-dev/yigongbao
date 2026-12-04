@@ -43,6 +43,14 @@ class ProductionRecordControllerTest {
     @MockBean private IProductionRecordService recordService;
     @MockBean private ProductionPrintLifecycleService printLifecycleService;
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"PR001", "RECORD:PR001|BATCH:261125"})
+    void scanningRecordNumberReturnsItsProductionDetail(String scanned) throws Exception {
+        mockMvc.perform(get("/production/record/scan").param("recordNo", scanned))
+                .andExpect(status().isOk());
+        verify(recordService).getByRecordNo("PR001");
+    }
+
     @Test
     void printerOccupation_returnsOccupiedStatusAndBindsParameters() throws Exception {
         when(recordService.getPrinterOccupation(7L, 8L))

@@ -116,19 +116,22 @@ class ProductionProductServiceImplTest {
     }
 
     @Test
-    void pageProductDetails_mapsPublicOrderCodeFromOrder() {
+    void pageProductDetails_mapsPublicOrderCodeAndResolvesUdiPerCard() {
         ProductionRecordEntity record = record(10L, "printer-a");
-        OrderMainEntity order = new OrderMainEntity();
-        order.setId(100L);
-        order.setPublicOrderCode("YGABC123456");
         record.setOrderId(100L);
         record.setOrderCode("ORD-001");
-        when(orderMainService.listByIds(anyCollection())).thenReturn(List.of(order));
+        record.setOrderType(1);
+        var processingCard = record(20L, "printer-b");
+        processingCard.setOrderId(100L);
+        processingCard.setOrderType(2);
 
         IPage<ProductionProductDetailVO> result = pageProductDetails(
-                List.of(p(1L, 10L, "P-001")), List.of(record), List.of(record));
+                List.of(p(1L, 10L, "P-001"), p(2L, 20L, "P-002")),
+                List.of(record, processingCard), List.of(record, processingCard));
 
         assertEquals("YGABC123456", result.getRecords().get(0).getPublicOrderCode());
+        assertEquals(1, result.getRecords().get(0).getProvideUdi());
+        assertEquals(0, result.getRecords().get(1).getProvideUdi());
     }
 
     @Test
@@ -167,6 +170,7 @@ class ProductionProductServiceImplTest {
         OrderMainEntity defaultOrder = new OrderMainEntity();
         defaultOrder.setId(100L);
         defaultOrder.setPublicOrderCode("YGABC123456");
+        defaultOrder.setProvideUdi(1);
         when(orderMainService.listByIds(anyCollection())).thenReturn(List.of(defaultOrder));
         when(productMapper.selectPage(any(Page.class), any())).thenReturn(productPage);
 

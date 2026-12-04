@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
 import com.yigongbao.common.constant.DictCodeConstants;
 import com.yigongbao.common.constant.StatusConstants;
 import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.common.enums.OrderTypeEnum;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.flow.enums.FlowStatusEnum;
@@ -73,6 +74,7 @@ import static org.mockito.Mockito.*;
 @DisplayName("DesignPrintInfoService 单元测试")
 class DesignPrintInfoServiceImplTest {
 
+    @Mock private com.yigongbao.module.order.mapper.OrderMainMapper orderMainMapper;
     @Mock private OrderMainService orderMainService;
     @Mock private ProductService productService;
     @Mock private ProductSpecService productSpecService;
@@ -85,6 +87,8 @@ class DesignPrintInfoServiceImplTest {
     @Mock private DesignDrawingMapper drawingMapper;
     @Mock private DesignQueryHelper designQueryHelper;
     @Mock private DesignPackageBatchService packageBatchService;
+
+    @Mock private com.yigongbao.module.design.mapper.DesignPackageMapper associations;
 
     @InjectMocks
     private DesignPrintInfoServiceImpl printInfoService;
@@ -107,6 +111,7 @@ class DesignPrintInfoServiceImplTest {
         Configuration configuration = new Configuration();
         GlobalConfigUtils.getGlobalConfig(configuration);
         MapperBuilderAssistant assistant = new MapperBuilderAssistant(configuration, "");
+        TableInfoHelper.initTableInfo(assistant, DesignPackageEntity.class);
         TableInfoHelper.initTableInfo(assistant, DesignProductEntity.class);
         TableInfoHelper.initTableInfo(assistant, DesignPackageFileEntity.class);
         TableInfoHelper.initTableInfo(assistant, DesignInstructionEntity.class);
@@ -115,9 +120,15 @@ class DesignPrintInfoServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        var qualification = new com.yigongbao.module.design.helper.PackageProductionQualifications(
+                mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations);
+        org.springframework.test.util.ReflectionTestUtils.setField(printInfoService, "qualifications", qualification);
+        when(associations.selectAssociatedType(any(), any())).thenReturn(1);
+
         // 设计中订单
         designInProgressOrder = new OrderMainEntity();
         designInProgressOrder.setId(ORDER_ID);
+        designInProgressOrder.setOrderType(OrderTypeEnum.MEDICAL_DEVICE.getValue());
         designInProgressOrder.setStatus(FlowStatusEnum.DESIGN_IN_PROGRESS.getValue());
         designInProgressOrder.setDesignerId(DESIGNER_ID);
         doAnswer(invocation -> {
@@ -163,6 +174,26 @@ class DesignPrintInfoServiceImplTest {
     @Nested
     @DisplayName("getOptions 测试")
     class GetOptionsTest {
+
+        @Test
+        void nonMedicalPackageRejectsMedicalPrintDataButLegacyInformationRemainsReadOnly() {
+            designInProgressOrder.setOrderType(1);
+            when(associations.selectAssociatedType(ORDER_ID, PACKAGE_ID)).thenReturn(2);
+            when(orderMainService.getById(ORDER_ID)).thenReturn(designInProgressOrder);
+            when(packageService.getById(PACKAGE_ID)).thenReturn(testPackage);
+            doNothing().when(designQueryHelper).checkIsAssignedDesigner(designInProgressOrder);
+            assertFalse(printInfoService.getOptions(ORDER_ID, PACKAGE_ID).getCanSave());
+            assertThrows(BusinessException.class, () -> printInfoService.savePrintInfo(ORDER_ID, PACKAGE_ID, buildSavePrintInfoDTO()));
+            verify(designProductService, never()).saveBatch(anyList());
+
+            designInProgressOrder.setOrderType(2);
+            when(associations.selectAssociatedType(ORDER_ID, PACKAGE_ID)).thenReturn(1);
+            assertTrue(printInfoService.listPrintInfo(ORDER_ID, PACKAGE_ID).getEditable());
+            assertTrue(printInfoService.getOptions(ORDER_ID, PACKAGE_ID).getCanSave());
+
+            when(associations.selectAssociatedType(ORDER_ID, PACKAGE_ID)).thenReturn(1);
+            assertTrue(printInfoService.listPrintInfo(ORDER_ID, PACKAGE_ID).getEditable());
+        }
 
         @Test
         @DisplayName("获取选项数据：返回正确产品树、材质默认值、颜色分组，并回填包级字段")
@@ -309,8 +340,9 @@ class DesignPrintInfoServiceImplTest {
         }
 
         @Test
-        @DisplayName("保存打印信息成功（整包替换：旧记录删除、新记录插入）")
+        @DisplayName("医疗器械订单未填交付时间也可保存打印信息并整包替换明细")
         void savePrintInfo_shouldDeleteOldAndInsertNew() {
+            assertNull(designInProgressOrder.getExpectedDeliveryDate());
             try (MockedStatic<StpUtil> stpMock = mockStatic(StpUtil.class)) {
                 stpMock.when(StpUtil::getLoginIdAsLong).thenReturn(DESIGNER_ID);
                 when(orderMainService.getById(ORDER_ID)).thenReturn(designInProgressOrder);
@@ -333,14 +365,15 @@ class DesignPrintInfoServiceImplTest {
                 verify(designProductService, times(1)).saveBatch(any());
                 verify(productFileService, times(1)).saveBatch(any());
                 verify(packageService, times(1)).updateById(any());
-                verify(instructionMapper, times(1)).update(isNull(), any(Wrapper.class));
-                verify(drawingMapper, times(1)).update(isNull(), any(Wrapper.class));
+                verify(instructionMapper).invalidateLatest(PACKAGE_ID);
+                verify(drawingMapper).invalidateLatest(PACKAGE_ID);
             }
         }
 
         @Test
         @DisplayName("保存打印信息后重置指令单和图纸的确认状态")
         void savePrintInfo_shouldResetConfirmedStatus() {
+            designInProgressOrder.setNeedsPhysicalDelivery(0);
             try (MockedStatic<StpUtil> stpMock = mockStatic(StpUtil.class)) {
                 stpMock.when(StpUtil::getLoginIdAsLong).thenReturn(DESIGNER_ID);
                 when(orderMainService.getById(ORDER_ID)).thenReturn(designInProgressOrder);
@@ -355,14 +388,29 @@ class DesignPrintInfoServiceImplTest {
                 printInfoService.savePrintInfo(ORDER_ID, PACKAGE_ID, dto);
 
                 // 确认状态被重置
-                verify(instructionMapper, times(1)).update(isNull(), any(Wrapper.class));
-                verify(drawingMapper, times(1)).update(isNull(), any(Wrapper.class));
+                verify(instructionMapper).invalidateLatest(PACKAGE_ID);
+                verify(drawingMapper).invalidateLatest(PACKAGE_ID);
             }
         }
 
         @Test
-        @DisplayName("保存空列表时旧记录被清空，仍更新包级字段")
+        void physicalHeaderWithoutProductsCannotClaimPackage() {
+            try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+                stp.when(StpUtil::getLoginIdAsLong).thenReturn(DESIGNER_ID);
+                when(orderMainService.getById(ORDER_ID)).thenReturn(designInProgressOrder);
+                when(packageService.getById(PACKAGE_ID)).thenReturn(testPackage);
+                var dto = buildSavePrintInfoDTO();
+                dto.setItems(List.of());
+                assertThrows(BusinessException.class, () -> printInfoService.savePrintInfo(ORDER_ID, PACKAGE_ID, dto));
+                verify(packageService, never()).updateById(any());
+                verify(designProductService, never()).remove(any(Wrapper.class));
+            }
+        }
+
+        @Test
+        @DisplayName("非实体订单保存空列表时旧记录被清空，仍更新包级字段")
         void savePrintInfo_emptyItems_shouldClearOldRecords() {
+            designInProgressOrder.setNeedsPhysicalDelivery(0);
             try (MockedStatic<StpUtil> stpMock = mockStatic(StpUtil.class)) {
                 stpMock.when(StpUtil::getLoginIdAsLong).thenReturn(DESIGNER_ID);
                 when(orderMainService.getById(ORDER_ID)).thenReturn(designInProgressOrder);
@@ -474,8 +522,8 @@ class DesignPrintInfoServiceImplTest {
                 // 验证先删文件关联，再删产品行
                 verify(productFileService, times(1)).removeByProductId(1L);
                 verify(designProductService, times(1)).removeById(1L);
-                verify(instructionMapper, times(1)).update(isNull(), any(Wrapper.class));
-                verify(drawingMapper, times(1)).update(isNull(), any(Wrapper.class));
+                verify(instructionMapper).invalidateLatest(PACKAGE_ID);
+                verify(drawingMapper).invalidateLatest(PACKAGE_ID);
             }
         }
 
@@ -497,8 +545,8 @@ class DesignPrintInfoServiceImplTest {
 
                 printInfoService.deletePrintInfo(ORDER_ID, PACKAGE_ID, 2L);
 
-                verify(instructionMapper, times(1)).update(isNull(), any(Wrapper.class));
-                verify(drawingMapper, times(1)).update(isNull(), any(Wrapper.class));
+                verify(instructionMapper).invalidateLatest(PACKAGE_ID);
+                verify(drawingMapper).invalidateLatest(PACKAGE_ID);
             }
         }
     }

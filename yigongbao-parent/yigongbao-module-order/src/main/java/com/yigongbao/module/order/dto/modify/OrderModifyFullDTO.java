@@ -1,6 +1,10 @@
 package com.yigongbao.module.order.dto.modify;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import com.yigongbao.module.order.dto.draft.OrderItemDraftItemDTO;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.yigongbao.module.order.dto.ProvideUdiDeserializer;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -22,6 +26,12 @@ public class OrderModifyFullDTO implements Serializable {
 
     // ==================== 订单基本信息 ====================
     private Integer orderType;
+
+    /** 提供UDI码：0否，1是。非医疗器械固定为0。省略时沿用已有选择，新建默认0。 */
+    @Min(value = 0, message = "提供UDI码只能为0或1")
+    @Max(value = 1, message = "提供UDI码只能为0或1")
+    @JsonDeserialize(using = ProvideUdiDeserializer.class)
+    private Integer provideUdi;
     private String businessType;
     private Integer isPostal;
     private BigDecimal estimatedCost;

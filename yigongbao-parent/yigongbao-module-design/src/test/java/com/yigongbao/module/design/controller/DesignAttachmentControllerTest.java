@@ -1,8 +1,10 @@
 package com.yigongbao.module.design.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.design.dto.LinkFilesDTO;
 import com.yigongbao.module.design.service.DesignFileService;
+import com.yigongbao.module.order.service.OrderMainService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -17,6 +19,8 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(DesignAttachmentController.class)
@@ -25,6 +29,7 @@ class DesignAttachmentControllerTest {
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
     @MockBean private DesignFileService designFileService;
+    @MockBean private OrderMainService orderMainService;
 
     @Test
     void linkModels_rejectsEmptyFileIds() throws Exception {
@@ -47,7 +52,19 @@ class DesignAttachmentControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(dto)))
                 .andExpect(status().isOk());
-        verify(designFileService).linkModels(eq(1L), eq(java.util.List.of("f1", "f2")));
+        verify(designFileService).linkModels(1L, java.util.List.of("f1", "f2"), null);
+    }
+
+    @Test
+    void updatesTheOrderModelRemarkWithoutUploadingFiles() throws Exception {
+        mockMvc.perform(put("/design/models/remark")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderId":1,"remark":"术前规划模型"}
+                                """))
+                .andExpect(status().isOk());
+
+        verify(designFileService).updateVisualModelRemark(1L, "术前规划模型");
     }
 
     @Test
@@ -59,8 +76,13 @@ class DesignAttachmentControllerTest {
 
     @Test
     void modelQueriesAndDelete_delegateOrderAndModelIds() throws Exception {
+        OrderMainEntity order = new OrderMainEntity();
+        order.setVisualModelRemark("共享备注");
+        when(orderMainService.getById(1L)).thenReturn(order);
         mockMvc.perform(get("/design/models").param("orderId", "1"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isArray())
+                .andExpect(jsonPath("$.remark").value("共享备注"));
         verify(designFileService).listModels(1L);
 
         mockMvc.perform(delete("/design/model/{modelId}", 2L).param("orderId", "1"))

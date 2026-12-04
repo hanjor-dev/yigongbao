@@ -13,6 +13,7 @@ import com.yigongbao.common.constant.AuditStatusConstants;
 import com.yigongbao.common.event.AuditRejectedEvent;
 import com.yigongbao.common.event.NotificationRemarkUpdateEvent;
 import com.yigongbao.common.event.OrderCancelledEvent;
+import com.yigongbao.common.event.OrderEligibilityChangedEvent;
 import com.yigongbao.common.event.OrderSubmittedEvent;
 import com.yigongbao.common.constant.CodeRuleConstants;
 import com.yigongbao.common.constant.DictCodeConstants;
@@ -210,9 +211,10 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
      */
     @Override
     public void checkNotClassicCase(Long orderId, String operation) {
-        // 查询订单实体
-        OrderMainEntity order = getById(orderId);
+        checkNotClassicCase(getById(orderId), operation);
+    }
 
+    private void checkNotClassicCase(OrderMainEntity order, String operation) {
         // 订单不存在时不做校验（后续业务逻辑会抛出 ORDER_NOT_FOUND）
         if (order == null) {
             return;
@@ -221,13 +223,13 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 检查是否为经典案例（is_classic_case = 1）
         if (StatusConstants.YES == order.getIsClassicCase()) {
             log.warn("经典案例保护拦截: operation={}, orderId={}, orderCode={}",
-                operation, orderId, order.getOrderCode());
+                operation, order.getId(), order.getOrderCode());
             throw new BusinessException(ErrorCodeEnum.CLASSIC_CASE_PROTECTED);
         }
 
         // 校验通过，记录 DEBUG 日志
         log.debug("经典案例校验通过: operation={}, orderId={}, isClassicCase={}",
-            operation, orderId, order.getIsClassicCase());
+            operation, order.getId(), order.getIsClassicCase());
     }
 
     // ==================== 查询操作 ====================
@@ -363,6 +365,21 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             ((Page<OrderListVO>) voPage).setRecords(voList);
 
             return voPage;
+    }
+
+    /**
+     * 使用订单列表相同的翻译和关联查询规则构建单订单展示快照。
+     * 该方法不读取当前用户权限，调用方必须先完成订单范围校验。
+     */
+    @Override
+    public OrderListVO buildOrderListSnapshot(OrderMainEntity order) {
+        if (order == null || order.getId() == null) {
+            throw new IllegalArgumentException("订单及订单ID不能为空");
+        }
+        OrderListVO vo = orderQueryHelper.toOrderListVO(order);
+        orderQueryHelper.fillRebuildProjectList(java.util.List.of(vo));
+        orderConvert.fillAuditInfo(order, vo);
+        return vo;
     }
 
     private LocalDateTime toExclusiveEndTime(LocalDateTime endTime) {
@@ -508,13 +525,18 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
     public void updateOrder(Long id, UpdateOrderDTO dto) {
         // 数据权限校验（含存在性校验）：无权访问时抛 ORDER_NOT_FOUND
         validateDataScope(id);
-        OrderMainEntity entity = getById(id);
+        OrderMainEntity entity = getBaseMapper().selectByIdForUpdate(id);
+        if (entity == null) {
+            throw new BusinessException(ErrorCodeEnum.ORDER_NOT_FOUND);
+        }
         // 经典案例保护校验
-        checkNotClassicCase(id, "修改");
+        checkNotClassicCase(entity, "修改");
         // 校验 needsPhysicalDelivery 变更规则（不在订单阶段不允许修改，不允许从需要改为不需要）
         validateNeedsPhysicalDeliveryChange(entity, dto);
         // 排除不可变更字段后复制属性
-        BeanUtils.copyProperties(dto, entity, "id", "orderCode", "phase", "status", "createTime", "updateTime", "createBy", "updateBy", "version");
+        entity.setProvideUdi(OrderDataValidator.resolveProvideUdi(
+                entity.getOrderType(), dto.getProvideUdi(), entity.getProvideUdi()));
+        BeanUtils.copyProperties(dto, entity, "provideUdi", "id", "orderCode", "phase", "status", "createTime", "updateTime", "createBy", "updateBy", "version");
         // hospitalId 变更时同步更新地区冗余字段
         if (dto.getHospitalId() != null) {
             Long currentUserId = getCurrentUserId();
@@ -601,6 +623,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         orderFileMapper.delete(new LambdaQueryWrapper<OrderFileEntity>().eq(OrderFileEntity::getOrderId, id));
         // 清理修改留痕日志（硬删除，不继承 BaseEntity）
         orderModificationLogMapper.delete(new LambdaQueryWrapper<OrderModificationLogEntity>().eq(OrderModificationLogEntity::getOrderId, id));
+        publishEligibilityChanged(id, OrderEligibilityChangedEvent.DELETED);
         // TODO: 流程历史记录清理需 FlowFacade 提供接口支持
         log.info("删除订单: orderId={}", id);
     }
@@ -640,6 +663,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         entity.setPhase(result.getTargetPhase());
         entity.setStatus(result.getFinalStatus());
         updateById(entity);
+        publishEligibilityChanged(id, OrderEligibilityChangedEvent.FORMAL);
         eventPublisher.publishEvent(new OrderSubmittedEvent(this, entity.getId(), entity.getOrderCode(),
                 entity.getBusinessType(), entity.getPatientName(), entity.getOrgName(), entity.getOperatorName(),
                 entity.getHospitalId(), entity.getOrgId(), entity.getOperatorDeptId(), entity.getCreateBy()));
@@ -679,6 +703,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         entity.setStatus(result.getFinalStatus());
         entity.setCurrentHandlerId(currentUserId);
         updateById(entity);
+        // 撤回到草稿后不再具备正式订单备份资格，候选模块在 BEFORE_COMMIT 阶段关闭当前候选。
+        publishEligibilityChanged(id, OrderEligibilityChangedEvent.DRAFT);
         log.info("撤回订单: orderId={}, phase={}, status={}", id, result.getTargetPhase(), result.getFinalStatus());
     }
 
@@ -866,6 +892,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         if (!updated) {
             throw new BusinessException(ErrorCodeEnum.ORDER_VERSION_CONFLICT);
         }
+        publishEligibilityChanged(id, OrderEligibilityChangedEvent.FORMAL);
         eventPublisher.publishEvent(new OrderSubmittedEvent(this, entity.getId(), entity.getOrderCode(),
                 entity.getBusinessType(), entity.getPatientName(), entity.getOrgName(), entity.getOperatorName(),
                 entity.getHospitalId(), entity.getOrgId(), entity.getOperatorDeptId(), entity.getCreateBy()));
@@ -926,6 +953,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             throw new BusinessException(ErrorCodeEnum.ORDER_VERSION_CONFLICT);
         }
         eventPublisher.publishEvent(new OrderCancelledEvent(this, id));
+        publishEligibilityChanged(id, OrderEligibilityChangedEvent.CANCELLED);
         log.info("直接取消订单: orderId={}, phase={}, status={}", id, result.getTargetPhase(), result.getFinalStatus());
     }
 
@@ -1009,7 +1037,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
 
             // Step 2：构建订单主表，从草稿复制字段，排除不可复用字段
             OrderMainEntity order = new OrderMainEntity();
-            BeanUtils.copyProperties(draft, order, "id", "expiresAt", "status");
+            order.setProvideUdi(OrderDataValidator.resolveProvideUdi(draft.getOrderType(), null, draft.getProvideUdi()));
+            BeanUtils.copyProperties(draft, order, "provideUdi", "id", "expiresAt", "status", "createTime", "updateTime");
             order.setOrderCode(orderCode);
             order.setPublicOrderCode(publicOrderCode);
             order.setPhase(FlowPhaseEnum.ORDER.getValue());
@@ -1093,6 +1122,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
 
             // Step 5：记录状态历史（CREATE 动作仅记录历史，不改变 phase/status）
             flowFacade.executeFlow(orderId, FlowActionEnum.CREATE, new FlowOperator(draft.getOperatorId(), operatorName, "从草稿创建"));
+            publishEligibilityChanged(orderId, OrderEligibilityChangedEvent.FORMAL);
             log.info("从草稿创建订单: orderId={}, orderCode={}, itemCount={}", orderId, orderCode, draftItems.size());
             return orderId;
         } catch (Exception e) {
@@ -1126,8 +1156,12 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
     public Long createOrder(CreateOrderDTO dto) {
         Long currentUserId = getCurrentUserId();
         // Step 0：如果传入了草稿ID，原子性更新草稿状态（防止并发重复提交）
+        Integer draftProvideUdi = null;
         if (dto.getId() != null) {
             lockDraftForSubmission(dto.getId(), currentUserId);
+            if (dto.getProvideUdi() == null) {
+                draftProvideUdi = orderDraftMapper.selectById(dto.getId()).getProvideUdi();
+            }
         }
 
         // Step 1：生成订单编号
@@ -1140,6 +1174,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // Step 3：构建订单主表
         OrderMainEntity order = new OrderMainEntity();
         BeanUtils.copyProperties(dto, order, "id");
+        order.setProvideUdi(OrderDataValidator.resolveProvideUdi(dto.getOrderType(), dto.getProvideUdi(), draftProvideUdi));
         order.setOrderCode(orderCode);
         order.setPublicOrderCode(publicOrderCode);
         order.setPhase(FlowPhaseEnum.ORDER.getValue());
@@ -1220,6 +1255,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         eventPublisher.publishEvent(new OrderSubmittedEvent(this, orderId, order.getOrderCode(),
                 order.getBusinessType(), order.getPatientName(), order.getOrgName(), order.getOperatorName(),
                 order.getHospitalId(), order.getOrgId(), order.getOperatorDeptId(), currentUserId));
+        publishEligibilityChanged(orderId, OrderEligibilityChangedEvent.FORMAL);
 
         log.info("创建订单: orderId={}, orderCode={}, userId={}, itemCount={}",
                 orderId, orderCode, currentUserId, dto.getItems() != null ? dto.getItems().size() : 0);
@@ -1313,6 +1349,12 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             orderFile.setFileCategory(fileCategory);
             orderFileMapper.insert(orderFile);
         }
+    }
+
+    /** 发布订单备份资格变更；事件只依赖 common，避免订单模块依赖备份模块。 */
+    private void publishEligibilityChanged(Long orderId, String targetState) {
+        eventPublisher.publishEvent(new OrderEligibilityChangedEvent(
+                this, orderId, targetState, LocalDateTime.now()));
     }
 
     /**

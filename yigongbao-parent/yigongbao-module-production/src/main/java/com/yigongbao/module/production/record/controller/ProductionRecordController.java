@@ -66,6 +66,18 @@ public class ProductionRecordController {
         return Result.success(recordService.getRecordDetail(id));
     }
 
+    @Operation(summary = "扫码查询流转卡")
+    @GetMapping("/scan")
+    public Result<ProductionRecordVO> scan(@RequestParam String recordNo) {
+        String number = recordNo.trim();
+        int batchSeparator = number.indexOf("|BATCH:");
+        if (number.startsWith("RECORD:") && batchSeparator > "RECORD:".length()) {
+            number = number.substring("RECORD:".length(), batchSeparator);
+        }
+        return Result.success(recordService.getByRecordNo(number));
+    }
+
+    @RequirePermission("manufacture:Download")
     @Operation(summary = "下载设计数据包")
     @OperationLog(module = "生产管理", businessType = OperationTypeEnum.DOWNLOAD, operation = "下载设计数据包")
     @PostMapping("/{id}/download-package")

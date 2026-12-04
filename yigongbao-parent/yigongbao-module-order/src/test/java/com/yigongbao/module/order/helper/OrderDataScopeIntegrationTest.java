@@ -2,6 +2,7 @@ package com.yigongbao.module.order.helper;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.common.enums.DataScopeTypeEnum;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
@@ -15,6 +16,9 @@ import com.yigongbao.module.system.user.service.UserManagedOrgService;
 import org.mybatis.spring.annotation.MapperScan;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -127,6 +131,28 @@ class OrderDataScopeIntegrationTest {
 
             assertThat(visibleOrders).extracting(OrderMainEntity::getId).doesNotContain(otherOrgOrderId);
         }
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "新备注")
+    void orderEditKeepsTheLatestVisualModelRemark(String latestRemark) {
+        insertOrder(sameOrgOrderId, 100L);
+        orderMainMapper.update(null, new LambdaUpdateWrapper<OrderMainEntity>()
+                .eq(OrderMainEntity::getId, sameOrgOrderId)
+                .set(OrderMainEntity::getVisualModelRemark, "旧备注"));
+        OrderMainEntity orderSnapshot = orderMainMapper.selectById(sameOrgOrderId);
+        assertThat(orderSnapshot.getVisualModelRemark()).isEqualTo("旧备注");
+
+        orderMainMapper.update(null, new LambdaUpdateWrapper<OrderMainEntity>()
+                .eq(OrderMainEntity::getId, sameOrgOrderId)
+                .set(OrderMainEntity::getVisualModelRemark, latestRemark));
+        orderSnapshot.setOrgName("更新后的机构");
+        assertThat(orderMainMapper.updateById(orderSnapshot)).isEqualTo(1);
+
+        OrderMainEntity updated = orderMainMapper.selectById(sameOrgOrderId);
+        assertThat(updated.getOrgName()).isEqualTo("更新后的机构");
+        assertThat(updated.getVisualModelRemark()).isEqualTo(latestRemark);
     }
 
     private void insertOrder(Long id, Long orgId) {

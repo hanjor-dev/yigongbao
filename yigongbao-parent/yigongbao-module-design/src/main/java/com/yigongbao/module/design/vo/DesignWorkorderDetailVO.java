@@ -24,6 +24,9 @@ public class DesignWorkorderDetailVO {
     private String orderCode;
     /** 对外展示的虚拟单号 */
     private String publicOrderCode;
+
+    /** 是否提供 UDI */
+    private Integer provideUdi;
     /** 订单状态码 */
     private Integer status;
     /** 订单状态名称 */
@@ -41,11 +44,15 @@ public class DesignWorkorderDetailVO {
     private String rejectReason;
 
     // ==================== 订单类型 ====================
-    /** 订单类型：1=直提，2=草稿提交 */
+    /** 主单订单类型（1 医疗器械，2 非医疗器械）。 */
     private Integer orderType;
+    /** 有效数据包的生产类型集合。 */
+    private List<Integer> productionTypes;
+    /** 当前订单类型与提单机构资质是否允许首次办理本地医疗器械资料。 */
+    private Boolean medicalPackageAllowed;
     /** 订单类型名称 */
     private String orderTypeName;
-    /** 是否需要实物交付：0=否，1=是 */
+    /** 交付方式（0 无需实体交付，1 本地实体生产，2 异地打印）。 */
     private Integer needsPhysicalDelivery;
     /** 是否需要实物交付名称 */
     private String needsPhysicalDeliveryName;

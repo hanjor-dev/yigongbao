@@ -32,6 +32,15 @@ class DesignPackageControllerTest {
     }
 
     @Test
+    void uploadPackage_ignoresObsoleteProductionType() throws Exception {
+        var file = new MockMultipartFile("file", "data.zip", "application/zip", new byte[]{1});
+        mockMvc.perform(multipart("/design/package/upload").file(file)
+                        .param("orderId", "7").param("productionType", "other"))
+                .andExpect(status().isOk());
+        verify(designFileService).uploadPackage(eq(7L), eq(null), any());
+    }
+
+    @Test
     void uploadPackage_delegatesMultipartRequest() throws Exception {
         MockMultipartFile file = new MockMultipartFile("file", "data.zip", "application/zip", new byte[]{1});
 
@@ -40,7 +49,16 @@ class DesignPackageControllerTest {
                         .param("orderId", "7"))
                 .andExpect(status().isOk());
 
-        verify(designFileService).uploadPackage(eq(7L), any());
+        verify(designFileService).uploadPackage(eq(7L), eq(null), any());
+    }
+
+    @Test
+    void uploadPackage_passesBatchForAdditionalPackage() throws Exception {
+        var file = new MockMultipartFile("file", "data.zip", "application/zip", new byte[]{1});
+        mockMvc.perform(multipart("/design/package/upload").file(file).param("orderId", "7")
+                        .param("batchId", "9"))
+                .andExpect(status().isOk());
+        verify(designFileService).uploadPackage(eq(7L), eq(9L), any());
     }
 
     @Test

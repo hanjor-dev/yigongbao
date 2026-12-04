@@ -6,7 +6,6 @@ import com.yigongbao.framework.annotation.OperationLog;
 import com.yigongbao.framework.annotation.RequirePermission;
 import com.yigongbao.module.design.service.DesignDocService;
 import com.yigongbao.module.design.service.DesignQrImageService;
-import com.yigongbao.module.design.service.DesignScreenshotService;
 import com.yigongbao.module.design.vo.DesignDocVersionVO;
 import com.yigongbao.module.design.vo.DesignQrImageVO;
 import com.yigongbao.module.design.vo.DocItemVO;
@@ -39,7 +38,6 @@ public class DesignDocController {
 
     private final DesignDocService docService;
     private final DesignQrImageService qrImageService;
-    private final DesignScreenshotService screenshotService;
 
     /**
      * 查询订单当前图纸二维码图片。
@@ -169,9 +167,9 @@ public class DesignDocController {
                                                   @PathVariable Long packageId,
                                                   @PathVariable Long id,
                                                   @RequestParam(required = false) Long batchId,
-                                                  @RequestParam("file") MultipartFile file) {
-        if (batchId == null) docService.uploadRevisedInstruction(orderId, packageId, id, file);
-        else docService.uploadRevisedInstruction(orderId, packageId, batchId, id, file);
+                                                  @RequestParam(required = false) String expectedFileId,
+                                              @RequestParam("file") MultipartFile file) {
+        docService.uploadReviewedRevision(orderId, packageId, batchId, id, null, false, expectedFileId, file);
         return Result.success();
     }
 
@@ -186,14 +184,9 @@ public class DesignDocController {
                                               @PathVariable Long id,
                                               @RequestParam(required = false) String productCategory,
                                               @RequestParam(required = false) Long batchId,
+                                              @RequestParam(required = false) String expectedFileId,
                                               @RequestParam("file") MultipartFile file) {
-        if (productCategory == null || productCategory.isBlank()) {
-            if (batchId == null) docService.uploadRevisedDrawing(orderId, packageId, id, file);
-            else docService.uploadRevisedDrawing(orderId, packageId, batchId, id, file);
-        } else {
-            if (batchId == null) docService.uploadRevisedDrawing(orderId, packageId, productCategory, id, file);
-            else docService.uploadRevisedDrawing(orderId, packageId, batchId, productCategory, id, file);
-        }
+        docService.uploadReviewedRevision(orderId, packageId, batchId, id, productCategory, true, expectedFileId, file);
         return Result.success();
     }
 
@@ -209,14 +202,9 @@ public class DesignDocController {
                                        @PathVariable Long packageId,
                                        @PathVariable Long id,
                                        @RequestParam(required = false) String productCategory,
-                                       @RequestParam(required = false) Long batchId) {
-        if (productCategory == null || productCategory.isBlank()) {
-            if (batchId == null) docService.confirmDrawing(orderId, packageId, id);
-            else docService.confirmDrawing(orderId, packageId, batchId, id);
-        } else {
-            if (batchId == null) docService.confirmDrawing(orderId, packageId, productCategory, id);
-            else docService.confirmDrawing(orderId, packageId, batchId, productCategory, id);
-        }
+                                       @RequestParam(required = false) Long batchId,
+                                       @RequestParam(required = false) String expectedFileId) {
+        docService.confirmReviewedFile(orderId, packageId, batchId, id, productCategory, true, expectedFileId);
         return Result.success();
     }
 
@@ -231,9 +219,9 @@ public class DesignDocController {
     public Result<Void> confirmInstruction(@PathVariable Long orderId,
                                             @PathVariable Long packageId,
                                             @PathVariable Long id,
-                                            @RequestParam(required = false) Long batchId) {
-        if (batchId == null) docService.confirmInstruction(orderId, packageId, id);
-        else docService.confirmInstruction(orderId, packageId, batchId, id);
+                                            @RequestParam(required = false) Long batchId,
+                                       @RequestParam(required = false) String expectedFileId) {
+        docService.confirmReviewedFile(orderId, packageId, batchId, id, null, false, expectedFileId);
         return Result.success();
     }
 
@@ -246,8 +234,9 @@ public class DesignDocController {
     public Result<ScreenshotVO> saveScreenshot(@PathVariable Long orderId,
                                                @PathVariable Long packageId,
                                                @PathVariable Long packageFileId,
+                                               @RequestParam(required = false) Long batchId,
                                                @RequestParam("file") MultipartFile file) {
-        return Result.success(screenshotService.saveScreenshot(packageId, packageFileId, file));
+        return Result.success(docService.saveScreenshot(orderId, packageId, batchId, packageFileId, file));
     }
 
     /**
@@ -257,7 +246,8 @@ public class DesignDocController {
     @GetMapping("/{orderId}/package/{packageId}/files/{packageFileId}/screenshot")
     public Result<ScreenshotVO> getScreenshot(@PathVariable Long orderId,
                                               @PathVariable Long packageId,
-                                              @PathVariable Long packageFileId) {
-        return Result.success(screenshotService.getScreenshot(packageId, packageFileId));
+                                              @PathVariable Long packageFileId,
+                                              @RequestParam(required = false) Long batchId) {
+        return Result.success(docService.getScreenshot(orderId, packageId, batchId, packageFileId));
     }
 }

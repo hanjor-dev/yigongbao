@@ -53,6 +53,7 @@ public class DesignFileQueryServiceImpl implements DesignFileQueryService {
         target.setId(source.getId());
         target.setOrderId(source.getOrderId());
         target.setBatchId(source.getBatchId());
+        target.setProductionType(source.getProductionType());
         target.setBatchNo(source.getBatchNo());
         target.setOrderCode(source.getOrderCode());
         target.setPublicOrderCode(source.getPublicOrderCode());
@@ -68,6 +69,13 @@ public class DesignFileQueryServiceImpl implements DesignFileQueryService {
         target.setFiles(source.getFiles() == null ? Collections.emptyList() : source.getFiles().stream()
                 .map(this::toOrderPackageFile)
                 .collect(Collectors.toList()));
+        target.setProcessingStatus(source.getProcessingStatus());
+        var application = source.getProcessingApplication();
+        if (application != null) {
+            target.setProcessingApplication(new DesignFileDetailVO.ProcessingApplicationDocument(
+                    application.documentId(), application.revision(), application.fileName(),
+                    application.previewUrl(), application.downloadUrl(), application.confirmed()));
+        }
         target.setLatestInstruction(toOrderDoc(source.getLatestInstruction()));
         target.setLatestDrawing(toOrderDoc(source.getLatestDrawing()));
         target.setLatestDrawings(source.getLatestDrawings() == null ? Collections.emptyList()

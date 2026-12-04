@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+    "sha256": "2b9bdc84117f066f84b0627442177a461c517d07df0a6782f8542da8dc63c9b9",
+    "bytes": 7327
+  },
+  "artifact": {
+    "path": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\yigongbao-architecture-sketch.html",
+    "sha256": "c3d6198fc427dce53ef3f73dae86ae70b8c2263b899e516316b6dfbd8a86c2a4",
+    "bytes": 865902
+  },
+  "gates": {
+    "validate": "fail",
+    "deliver": "not-run",
+    "check": "not-run",
+    "browser-check": "not-run"
+  },
+  "failedStage": "validate",
+  "diagnostics": [
+    {
+      "code": "layout/boundary-encloses-non-member",
+      "severity": "error",
+      "message": "Component \"object_storage\" is not wrapped by boundary \"线上 Docker 容器组（医工宝应用 · MySQL · Redis）\" but sits inside its frame — move it outside the frame, place the wrapped members in one compact axis-aligned cluster (no empty bay for a non-member), or add it to wraps only when it truly belongs there.",
+      "subject": {
+        "diagramType": "architecture",
+        "boundary": {
+          "kind": "security-group",
+          "label": "线上 Docker 容器组（医工宝应用 · MySQL · Redis）",
+          "wraps": [
+            "online_app",
+            "order_module",
+            "design_module",
+            "production_module",
+            "support_modules",
+            "online_backup_module",
+            "online_mysql",
+            "online_redis"
+          ]
+        },
+        "component": "object_storage"
+      },
+      "evidence": {
+        "bounds": {
+          "x": 382,
+          "y": 130,
+          "width": 528,
+          "height": 380
+        },
+        "component": {
+          "id": "object_storage",
+          "type": "cloud",
+          "label": "对象存储",
+          "x": 744,
+          "y": 350,
+          "width": 152,
+          "height": 62,
+          "pos": [
+            744,
+            350
+          ]
+        }
+      },
+      "supportedFixes": [
+        "move \"object_storage\" outside the boundary frame",
+        "reposition the wrapped members into one compact axis-aligned cluster (no empty bay) that leaves non-members outside"
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-6\\yigongbao-architecture-sketch.finalize.json",
+    "summaryReceipt": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\review-6\\yigongbao-architecture-sketch.finalize-summary.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-13T06:51:39.772Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 308,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  },
+  "nextAction": {
+    "action": "edit-in-place",
+    "candidate": "D:\\01_Project\\02_Personal\\医工宝\\.archify\\architecture-yigongbao-overview-20261113-145021\\candidate.json",
+    "constraint": "Preserve unaffected semantics and geometry; apply each diagnostic's supportedFixes, or the fix its message names, and do not replace the whole candidate.",
+    "then": "finalize-once"
+  }
+}

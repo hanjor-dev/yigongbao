@@ -14,6 +14,8 @@ public class SubmitCheckVO {
     /** 是否已上传数据包 */
     private Boolean hasPackage;
 
+    private Boolean hasProcessingApplication;
+
     /** 是否已填写打印信息（所有数据包） */
     private Boolean hasPrintInfo;
 

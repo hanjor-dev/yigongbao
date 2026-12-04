@@ -18,6 +18,9 @@ public class WarehouseDetailVO {
     private String recordNo;
     private String orderCode;
     private String publicOrderCode;
+
+    /** 是否提供 UDI */
+    private Integer provideUdi;
     private String hospitalName;
     private String hospitalDeptName;
     private String doctorName;

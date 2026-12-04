@@ -1,8 +1,11 @@
 package com.yigongbao.module.production.record.mapper;
 
+import java.util.List;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.yigongbao.flow.mapper.FlowOrderMapper;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
 import com.yigongbao.module.production.warehouse.dto.ListWarehouseDTO;
 import com.yigongbao.module.production.warehouse.dto.ListWarehouseProductDTO;
@@ -24,6 +27,24 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntity> {
+    String CARD_PROVIDE_UDI = "CASE WHEN r.order_type = 1 AND om.provide_udi = 1 THEN 1 ELSE 0 END AS provideUdi";
+
+    @Select("""
+            SELECT EXISTS(SELECT 1 FROM design_package p
+                JOIN design_package_batch b ON b.id=p.batch_id AND b.order_id=p.order_id
+                WHERE p.order_id=#{orderId} AND p.is_deleted=0 AND b.is_deleted=0
+                  AND b.status IN ('UPLOADING','PRINT_INFO_EDITING')
+                  AND (b.source_order_status IS NULL OR b.source_order_status<>2020) FOR UPDATE)
+            """)
+    boolean hasPendingLaterPackage(@Param("orderId") Long orderId);
+
+    /** 原始设计尚未投产时创建的追加包，与原始包一同交接。 */
+    @Select("SELECT id FROM design_package_batch WHERE order_id=#{orderId} AND source_order_status=2020 AND status<>'CANCELLED' AND is_deleted=0")
+    List<Long> selectInitialDesignBatchIds(@Param("orderId") Long orderId);
+
+    /** 主单锁内读取当前已交接的追加批次，完成时间相同时按批次主键区分。 */
+    @Select(FlowOrderMapper.LATEST_DISPATCHED_APPEND + " FOR UPDATE")
+    Long selectLatestDispatchedAppendId(@Param("orderId") Long orderId);
 
     @Select("""
         <script>
@@ -49,10 +70,7 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
           <if test="query.processingCenterId != null">
             AND r.processing_center_id = #{query.processingCenterId}
           </if>
-          <if test="query.processingCenterId == null and scopeType == 'CENTER'">
-            AND (r.processing_center_id IS NULL OR r.order_id IN
-                 (SELECT om.id FROM order_main om WHERE om.is_deleted = 0 AND om.center_id = #{centerId}))
-          </if>
+          AND ${ew.sqlSegment}
           <if test="query.keyword != null and query.keyword != ''">
             AND (r.order_code LIKE CONCAT('%', #{query.keyword}, '%')
               OR r.design_package_code LIKE CONCAT('%', #{query.keyword}, '%')
@@ -69,8 +87,7 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
         </script>
         """)
     ProductionRecordStatisticsVO selectStatistics(@Param("query") ProductionRecordStatisticsQueryDTO query,
-                                                   @Param("scopeType") String scopeType,
-                                                   @Param("centerId") Long centerId);
+            @Param("ew") LambdaQueryWrapper<ProductionRecordEntity> visibility);
 
     @Select("""
         <script>
@@ -103,6 +120,7 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
 
     @Select("<script>" +
             "SELECT r.id AS recordId, r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
+            CARD_PROVIDE_UDI + ", " +
             "r.hospital_name AS hospitalName, r.hospital_dept_name AS hospitalDeptName, " +
             "r.doctor_name AS doctorName, r.patient_name AS patientName, " +
             "r.is_urgent AS isUrgent, r.is_postal AS isPostal, r.expected_delivery_date AS expectedDeliveryDate, " +
@@ -129,7 +147,7 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
             "<if test='dto.warehouseInTimeEnd != null'>AND p.warehouse_in_time &lt; #{dto.warehouseInTimeEnd}</if>" +
             "<if test='dto.warehouseOutTimeStart != null'>AND p.warehouse_out_time &gt;= #{dto.warehouseOutTimeStart}</if>" +
             "<if test='dto.warehouseOutTimeEnd != null'>AND p.warehouse_out_time &lt; #{dto.warehouseOutTimeEnd}</if>" +
-            "GROUP BY r.id, r.record_no, r.order_code, om.public_order_code, r.hospital_name, r.hospital_dept_name, " +
+            "GROUP BY r.id, r.record_no, r.order_code, r.order_type, om.public_order_code, om.provide_udi, r.hospital_name, r.hospital_dept_name, " +
             "r.doctor_name, r.patient_name, r.is_urgent, r.is_postal, r.expected_delivery_date, " +
             "r.processing_center_name, r.design_package_code, r.production_batch_no, r.material_batch_no, r.status " +
             "ORDER BY r.create_time DESC" +
@@ -139,7 +157,8 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
     @Select("<script>" +
             "SELECT p.id AS productId, p.product_no AS productNo, p.product_name AS productName, " +
             "p.spec_name AS specName, p.material_name AS materialName, p.color_name AS colorName, p.status, " +
-            "r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, r.hospital_name AS hospitalName, r.patient_name AS patientName, " +
+            "r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
+            CARD_PROVIDE_UDI + ", r.hospital_name AS hospitalName, r.patient_name AS patientName, " +
             "p.warehouse_in_time AS warehouseInTime, p.warehouse_in_remark AS warehouseInRemark, " +
             "p.warehouse_out_time AS warehouseOutTime, p.warehouse_out_remark AS warehouseOutRemark " +
             "FROM production_product p " +

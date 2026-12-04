@@ -59,6 +59,23 @@ class FlowStateMachineServiceImplTest {
         testOrder.setOrderCode("ORD-20260402-0001");
     }
 
+    @Test
+    void nonMedicalPrintCompletionHistoryShowsQcAsTheEnteredState() {
+        testOrder.setOrderType(2);
+        testOrder.setNeedsPhysicalDelivery(1);
+        testOrder.setPhase(FlowPhaseEnum.PRINT.getValue());
+        testOrder.setStatus(FlowStatusEnum.PRINT_COMPLETED.getValue());
+        when(flowOrderService.getById(1L)).thenReturn(testOrder);
+        when(flowOrderService.getCurrentProductionType(1L)).thenReturn(null);
+
+        var action = FlowActionEnum.START_POST_PROCESSING;
+        var result = flowStateMachineService.executeTransition(1L, action, testOperator);
+        assertEquals(FlowStatusEnum.QC_IN_PROGRESS.getValue(), result.getFinalStatus());
+        verify(flowStatusHistoryService).recordTransition(1L, testOrder.getOrderCode(), FlowPhaseEnum.QC.getValue(),
+                FlowStatusEnum.PRINT_COMPLETED.getValue(), FlowStatusEnum.QC_IN_PROGRESS.getValue(),
+                action.getCode(), action.getName(), testOperator);
+    }
+
     // ==================== CREATE 动作测试 ====================
 
     @Nested

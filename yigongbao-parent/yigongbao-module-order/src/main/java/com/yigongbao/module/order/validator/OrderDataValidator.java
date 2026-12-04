@@ -51,6 +51,16 @@ import java.util.List;
 @Slf4j
 public class OrderDataValidator {
 
+    public static Integer resolveProvideUdi(Integer effectiveOrderType, Integer requested, Integer previous) {
+        if (requested != null && (requested < 0 || requested > 1)) {
+            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "提供UDI码只能为0或1");
+        }
+        if (!Integer.valueOf(1).equals(effectiveOrderType)) {
+            return 0;
+        }
+        return requested != null ? requested : (Integer.valueOf(1).equals(previous) ? 1 : 0);
+    }
+
     private final OrgService orgService;
     private final UserService userService;
     private final DoctorService doctorService;

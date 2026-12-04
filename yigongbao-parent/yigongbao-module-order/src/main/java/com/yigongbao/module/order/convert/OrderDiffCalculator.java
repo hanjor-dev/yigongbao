@@ -1,6 +1,9 @@
 package com.yigongbao.module.order.convert;
 
+import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.core.bean.copier.CopyOptions;
 import com.yigongbao.common.constant.PhysicalDeliveryConstants;
+import com.yigongbao.module.order.validator.OrderDataValidator;
 
 import cn.hutool.core.collection.CollUtil;
 import com.yigongbao.common.entity.BaseEntity;
@@ -68,7 +71,10 @@ public class OrderDiffCalculator {
         OrderModificationDiff diff = new OrderModificationDiff();
 
         // 1. 基础信息差异
-        diff.setInfoFields(calculateBasicInfoDiff(currentOrder, modifyDto));
+        // 仅用合并后的标量生成预览，审批指令保留原始缺省字段。
+        OrderModifyFullDTO preview = BeanUtil.copyProperties(currentOrder, OrderModifyFullDTO.class);
+        BeanUtil.copyProperties(modifyDto, preview, CopyOptions.create().ignoreNullValue());
+        diff.setInfoFields(calculateBasicInfoDiff(currentOrder, preview));
 
         // 2. 订单项差异
         diff.setItems(modifyDto.getItems() == null
@@ -139,14 +145,14 @@ public class OrderDiffCalculator {
         // 是否加急
         addDiffIfChanged(diffs, "isUrgent", "是否加急",
                 current.getIsUrgent(), dto.getIsUrgent(),
-                current.getIsUrgent() == StatusConstants.YES ? "是" : "否",
-                dto.getIsUrgent() == StatusConstants.YES ? "是" : "否");
+                Integer.valueOf(StatusConstants.YES).equals(current.getIsUrgent()) ? "是" : "否",
+                Integer.valueOf(StatusConstants.YES).equals(dto.getIsUrgent()) ? "是" : "否");
 
         // 是否邮寄
         addDiffIfChanged(diffs, "isPostal", "是否邮寄",
                 current.getIsPostal(), dto.getIsPostal(),
-                current.getIsPostal() == StatusConstants.YES ? "是" : "否",
-                dto.getIsPostal() == StatusConstants.YES ? "是" : "否");
+                Integer.valueOf(StatusConstants.YES).equals(current.getIsPostal()) ? "是" : "否",
+                Integer.valueOf(StatusConstants.YES).equals(dto.getIsPostal()) ? "是" : "否");
 
         // 邮寄地址
         addDiffIfChanged(diffs, "postalAddress", "邮寄地址",
@@ -175,6 +181,12 @@ public class OrderDiffCalculator {
                     String.valueOf(dto.getOrderType()),
                     oldDisplay, newDisplay));
         }
+
+        int oldProvideUdi = Integer.valueOf(1).equals(current.getProvideUdi()) ? 1 : 0;
+        int newProvideUdi = OrderDataValidator.resolveProvideUdi(
+                dto.getOrderType(), dto.getProvideUdi(), current.getProvideUdi());
+        addDiffIfChanged(diffs, "provideUdi", "提供UDI码", oldProvideUdi, newProvideUdi,
+                oldProvideUdi == 1 ? "是" : "否", newProvideUdi == 1 ? "是" : "否");
 
         // 业务类型
         if (!Objects.equals(current.getBusinessType(), dto.getBusinessType())) {

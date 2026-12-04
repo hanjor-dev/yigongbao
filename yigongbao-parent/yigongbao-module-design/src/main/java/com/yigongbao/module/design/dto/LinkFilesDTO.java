@@ -3,6 +3,7 @@ package com.yigongbao.module.design.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.io.Serial;
@@ -29,4 +30,8 @@ public class LinkFilesDTO implements Serializable {
     @Schema(description = "文件ID列表（已通过 FileController 上传）", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotEmpty(message = "文件ID列表不能为空")
     private List<String> fileIds;
+
+    @Schema(description = "订单的可视化模型整体备注")
+    @Size(max = 500, message = "备注不能超过500个字符")
+    private String remark;
 }

@@ -6,6 +6,9 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yigongbao.common.entity.OrderMainEntity;
+import com.yigongbao.common.event.OrderCancelledEvent;
+import com.yigongbao.common.event.OrderEligibilityChangedEvent;
+import com.yigongbao.common.event.OrderSubmittedEvent;
 import com.yigongbao.common.enums.DataScopeTypeEnum;
 import com.yigongbao.module.system.user.entity.UserEntity;
 import com.yigongbao.common.enums.ErrorCodeEnum;
@@ -70,6 +73,7 @@ class OrderMainServiceImplStateTransitionTest {
         Configuration configuration = new Configuration();
         GlobalConfigUtils.getGlobalConfig(configuration);
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(configuration, ""), OrderMainEntity.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(configuration, ""), OrderDraftEntity.class);
     }
 
     @Mock private OrderMainMapper orderMainMapper;
@@ -162,13 +166,16 @@ class OrderMainServiceImplStateTransitionTest {
     void updateOrder_allowsPhysicalDeliveryChangeFromZeroToOne() {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(106L);
+        order.setOrderType(1);
+        order.setProvideUdi(1);
         order.setPhase(FlowPhaseEnum.ORDER.getValue());
         order.setNeedsPhysicalDelivery(0);
         when(userHospitalService.getDataScopeType(anyLong())).thenReturn(DataScopeTypeEnum.ALL);
         when(orderQueryHelper.getCurrentUserId()).thenReturn(11L);
         doReturn(1L).when(service).count(any());
-        doReturn(order).when(service).getById(106L);
-        doNothing().when(service).checkNotClassicCase(106L, "修改");
+        order.setIsClassicCase(0);
+        doReturn(orderMainMapper).when(service).getBaseMapper();
+        when(orderMainMapper.selectByIdForUpdate(106L)).thenReturn(order);
         doReturn(true).when(service).updateById(order);
 
         UpdateOrderDTO dto = new UpdateOrderDTO();
@@ -178,6 +185,7 @@ class OrderMainServiceImplStateTransitionTest {
         service.updateOrder(106L, dto);
 
         assertThat(order.getNeedsPhysicalDelivery()).isEqualTo(1);
+        assertThat(order.getProvideUdi()).isEqualTo(1);
         assertThat(order.getPatientName()).isEqualTo("更新后");
         verify(service).updateById(order);
     }
@@ -191,8 +199,9 @@ class OrderMainServiceImplStateTransitionTest {
         when(userHospitalService.getDataScopeType(anyLong())).thenReturn(DataScopeTypeEnum.ALL);
         when(orderQueryHelper.getCurrentUserId()).thenReturn(11L);
         doReturn(1L).when(service).count(any());
-        doReturn(order).when(service).getById(107L);
-        doNothing().when(service).checkNotClassicCase(107L, "修改");
+        order.setIsClassicCase(0);
+        doReturn(orderMainMapper).when(service).getBaseMapper();
+        when(orderMainMapper.selectByIdForUpdate(107L)).thenReturn(order);
 
         UpdateOrderDTO dto = new UpdateOrderDTO();
         dto.setNeedsPhysicalDelivery(1);
@@ -249,7 +258,8 @@ class OrderMainServiceImplStateTransitionTest {
 
             verify(service).update(any(LambdaUpdateWrapper.class));
             verify(service, never()).updateById(any(OrderMainEntity.class));
-            verify(eventPublisher).publishEvent(any());
+            verify(eventPublisher).publishEvent(any(OrderCancelledEvent.class));
+            verify(eventPublisher).publishEvent(any(OrderEligibilityChangedEvent.class));
         }
     }
 
@@ -274,7 +284,8 @@ class OrderMainServiceImplStateTransitionTest {
         }
 
         verify(service).updateById(order);
-        verify(eventPublisher).publishEvent(any());
+        verify(eventPublisher).publishEvent(any(OrderSubmittedEvent.class));
+        verify(eventPublisher).publishEvent(any(OrderEligibilityChangedEvent.class));
         org.junit.jupiter.api.Assertions.assertEquals(FlowStatusEnum.PENDING_DATA_AUDIT.getValue(), order.getStatus());
     }
 
@@ -299,6 +310,11 @@ class OrderMainServiceImplStateTransitionTest {
 
         verify(service).updateById(order);
         org.junit.jupiter.api.Assertions.assertEquals(userId, order.getCurrentHandlerId());
+        ArgumentCaptor<OrderEligibilityChangedEvent> eventCaptor =
+                ArgumentCaptor.forClass(OrderEligibilityChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(OrderEligibilityChangedEvent.DRAFT,
+                eventCaptor.getValue().getTargetState());
     }
 
     @Test
@@ -378,6 +394,8 @@ class OrderMainServiceImplStateTransitionTest {
     void createFromDraft_copiesDraftAndCreatesPendingAuditOrder() {
         OrderDraftEntity draft = new OrderDraftEntity();
         draft.setId(30L);
+        draft.setProvideUdi(1);
+        draft.setCreateTime(java.time.LocalDateTime.of(2025, 12, 31, 23, 59));
         draft.setOperatorId(11L);
         draft.setOrgId(101L);
         draft.setOrderType(1);
@@ -404,7 +422,8 @@ class OrderMainServiceImplStateTransitionTest {
 
         org.junit.jupiter.api.Assertions.assertEquals(300L, orderId);
         verify(service).save(argThat(order ->
-                "ORD-30".equals(order.getOrderCode())
+                "ORD-30".equals(order.getOrderCode()) && Integer.valueOf(1).equals(order.getProvideUdi())
+                        && order.getCreateTime() == null
                         && FlowPhaseEnum.ORDER.getValue().equals(order.getPhase())
                         && FlowStatusEnum.PENDING_DATA_AUDIT.getValue().equals(order.getStatus())));
         verify(flowFacade).executeFlow(eq(300L), eq(FlowActionEnum.CREATE), any());
@@ -642,6 +661,7 @@ class OrderMainServiceImplStateTransitionTest {
         service.resubmit(orderId, 3);
 
         verify(eventPublisher).publishEvent(any(com.yigongbao.common.event.OrderSubmittedEvent.class));
+        verify(eventPublisher).publishEvent(any(OrderEligibilityChangedEvent.class));
     }
 
     @Test
@@ -680,8 +700,12 @@ class OrderMainServiceImplStateTransitionTest {
         verifyNoInteractions(orderDataValidator, flowFacade, eventPublisher);
     }
 
-    @Test
-    void createOrder_buildsPendingOrderAndRecordsCreateFlow() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(value = {
+            "null,1,null,0", "null,1,1,1", "null,1,0,0", "null,2,1,0",
+            "55,1,null,1", "55,1,0,0", "55,2,null,0"
+    }, nullValues = "null")
+    void createOrder_buildsPendingOrderAndRecordsCreateFlow(Long draftId, int type, Integer requested, int expected) {
         Long userId = 11L;
         UserEntity user = new UserEntity();
         user.setId(userId);
@@ -692,7 +716,17 @@ class OrderMainServiceImplStateTransitionTest {
         user.setDeptName("影像科");
 
         com.yigongbao.module.order.dto.order.CreateOrderDTO dto = new com.yigongbao.module.order.dto.order.CreateOrderDTO();
-        dto.setOrderType(1);
+        dto.setOrderType(type);
+        dto.setProvideUdi(requested);
+        dto.setId(draftId);
+        if (draftId != null) {
+            when(orderDraftMapper.update(isNull(), any())).thenReturn(1);
+            if (requested == null) {
+                OrderDraftEntity draft = new OrderDraftEntity();
+                draft.setProvideUdi(1);
+                when(orderDraftMapper.selectById(draftId)).thenReturn(draft);
+            }
+        }
         dto.setNeedsPhysicalDelivery(0);
         dto.setBusinessType("11.1");
         dto.setOrgId(101L);
@@ -715,8 +749,12 @@ class OrderMainServiceImplStateTransitionTest {
         Long orderId = service.createOrder(dto);
 
         org.junit.jupiter.api.Assertions.assertEquals(100L, orderId);
+        var savedOrder = ArgumentCaptor.forClass(OrderMainEntity.class);
+        verify(service).save(savedOrder.capture());
+        doReturn(savedOrder.getValue()).when(service).getById(orderId);
+        assertThat(service.getOrderDetail(orderId).getProvideUdi()).isEqualTo(expected);
         verify(service).save(argThat(order ->
-                "ORD-100".equals(order.getOrderCode())
+                "ORD-100".equals(order.getOrderCode()) && Integer.valueOf(expected).equals(order.getProvideUdi())
                         && "YG23456789AB".equals(order.getPublicOrderCode())
                         && FlowPhaseEnum.ORDER.getValue().equals(order.getPhase())
                         && FlowStatusEnum.PENDING_DATA_AUDIT.getValue().equals(order.getStatus())
@@ -725,7 +763,8 @@ class OrderMainServiceImplStateTransitionTest {
         verify(orderDataValidator).validateAndFillMasterForOrder(any(), eq(101L), eq(201L), eq(301L),
                 isNull(), isNull(), isNull(), eq(userId), eq(OrderDataValidator.ValidateMode.DIRECT));
         verify(flowFacade).executeFlow(eq(100L), eq(FlowActionEnum.CREATE), any());
-        verify(eventPublisher).publishEvent(any());
+        verify(eventPublisher).publishEvent(any(OrderSubmittedEvent.class));
+        verify(eventPublisher).publishEvent(any(OrderEligibilityChangedEvent.class));
     }
 
     @Test
@@ -827,6 +866,7 @@ class OrderMainServiceImplStateTransitionTest {
         assertThat(savedOrder.getDesignAuditStatus()).isEqualTo(0);
         assertThat(savedOrder.getRegionalAuditStatus()).isNull();
         verify(flowFacade).executeFlow(eq(101L), eq(FlowActionEnum.CREATE), any());
-        verify(eventPublisher).publishEvent(any());
+        verify(eventPublisher).publishEvent(any(OrderSubmittedEvent.class));
+        verify(eventPublisher).publishEvent(any(OrderEligibilityChangedEvent.class));
     }
 }

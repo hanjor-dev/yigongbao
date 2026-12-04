@@ -15,6 +15,7 @@ import com.yigongbao.module.system.auth.service.AuthService;
 import com.yigongbao.module.system.auth.vo.LoginLogVO;
 import com.yigongbao.module.system.auth.vo.LoginVO;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -34,6 +35,15 @@ import java.util.List;
 public class AuthController {
 
     private final AuthService authService;
+
+    @Value("${APP_VERSION:}")
+    private String appVersion;
+
+    @GetMapping("/version")
+    @Operation(summary = "获取当前部署版本")
+    public Result<String> getAppVersion() {
+        return Result.success(appVersion.trim());
+    }
 
     /**
      * 用户登录

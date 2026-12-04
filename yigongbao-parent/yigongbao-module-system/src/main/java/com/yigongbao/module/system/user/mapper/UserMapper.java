@@ -8,7 +8,9 @@ import com.yigongbao.module.system.user.vo.UserStatisticsVO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -19,6 +21,10 @@ import java.util.List;
  */
 @Mapper
 public interface UserMapper extends BaseMapper<UserEntity> {
+
+    /** 逻辑删除时同步推进更新时间，使备份账号增量接口能够可靠发送删除事件。 */
+    @Update("UPDATE sys_user SET is_deleted=1, update_time=#{updateTime} WHERE id=#{id} AND is_deleted=0")
+    int logicalDeleteForBackup(@Param("id") Long id, @Param("updateTime") LocalDateTime updateTime);
 
     @Select("""
         SELECT COUNT(*) AS total,

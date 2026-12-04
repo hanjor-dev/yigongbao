@@ -1,5 +1,7 @@
 package com.yigongbao.common.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -39,6 +41,9 @@ public class OrderMainEntity extends BaseEntity implements Serializable {
      * 【重要】此处仅定义一级分类，是否需要实体交付由 needsPhysicalDelivery 字段管理
      */
     private Integer orderType;
+
+    /** 提供UDI码：0否，1是。非医疗器械固定为0。 */
+    private Integer provideUdi;
 
     /**
      * 是否需要实体交付：0-不需要，1-需要，2-异地打印（按不需要实体交付流程处理）
@@ -288,6 +293,10 @@ public class OrderMainEntity extends BaseEntity implements Serializable {
      * 设计师备注
      */
     private String designerRemark;
+
+    /** 订单的可视化模型整体备注，通过备注保存流程显式更新。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private String visualModelRemark;
 
     // ==================== 审核信息（区域字段仅兼容历史订单） ====================
     /**

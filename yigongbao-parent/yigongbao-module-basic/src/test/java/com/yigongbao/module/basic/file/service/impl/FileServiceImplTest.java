@@ -9,6 +9,8 @@ import com.yigongbao.module.basic.file.service.FileService;
 import com.yigongbao.module.basic.file.vo.FileVO;
 import org.dromara.x.file.storage.core.FileInfo;
 import org.dromara.x.file.storage.core.FileStorageService;
+import org.dromara.x.file.storage.core.platform.FileStorage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.dromara.x.file.storage.core.upload.UploadPretreatment;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -315,17 +317,55 @@ class FileServiceImplTest {
     @DisplayName("deleteById 测试")
     class DeleteByIdTests {
 
+        private final FileStorage platform = mock();
+        private FileInfo stored;
+        private FileServiceImpl withRealDelete;
+
+        @BeforeEach
+        void setUpStorageChain() {
+            FileStorageService library = new FileStorageService();
+            library.setSelf(library);
+            library.setFileRecorder(fileRecorderService);
+            library.setFileStorageList(new CopyOnWriteArrayList<>(List.of(platform)));
+            library.setAspectList(new CopyOnWriteArrayList<>());
+            when(platform.getPlatform()).thenReturn("local");
+            stored = createFileInfo(testDetail.getId(), "10.15", "1");
+            when(fileRecorderService.getDetailById(testDetail.getId())).thenReturn(testDetail);
+            when(fileRecorderService.toFileInfo(testDetail)).thenReturn(stored);
+            withRealDelete = new FileServiceImpl(library, fileRecorderService, fileStorageProperties, fileUploadConfigProvider, null);
+        }
+
         @Test
-        @DisplayName("deleteById: 删除成功")
+        @DisplayName("deleteById: 存储平台删除成功后再清理记录")
         void deleteById_shouldSuccess() {
-            when(fileRecorderService.getDetailById("1926082412345678901")).thenReturn(testDetail);
-            when(fileStorageService.delete(testDetail.getUrl())).thenReturn(true);
-            when(fileRecorderService.removeById("1926082412345678901")).thenReturn(true);
+            when(platform.delete(stored)).thenReturn(true);
+            when(fileRecorderService.delete(stored.getUrl())).thenReturn(true);
 
-            assertDoesNotThrow(() -> fileService.deleteById("1926082412345678901"));
+            withRealDelete.deleteById(testDetail.getId());
 
-            verify(fileStorageService).delete(testDetail.getUrl());
-            verify(fileRecorderService).removeById("1926082412345678901");
+            var calls = inOrder(platform, fileRecorderService);
+            calls.verify(platform).delete(stored);
+            calls.verify(fileRecorderService).delete(stored.getUrl());
+            verify(fileRecorderService, never()).getByUrl(anyString());
+        }
+
+        @Test
+        void failedPlatformDeletionPreservesRecorderAndReportsFailure() {
+            when(platform.delete(stored)).thenReturn(false);
+
+            var ex = assertThrows(BusinessException.class, () -> withRealDelete.deleteById(testDetail.getId()));
+            assertEquals(ErrorCodeEnum.ATTACHMENT_DELETE_FAILED.getCode(), ex.getCode());
+            verify(fileRecorderService, never()).delete(anyString());
+            verify(fileRecorderService, never()).removeById(testDetail.getId());
+        }
+
+        @Test
+        void failedRecorderDeletionIsReported() {
+            when(platform.delete(stored)).thenReturn(true);
+            when(fileRecorderService.delete(stored.getUrl())).thenReturn(false);
+
+            var ex = assertThrows(BusinessException.class, () -> withRealDelete.deleteById(testDetail.getId()));
+            assertEquals(ErrorCodeEnum.ATTACHMENT_DELETE_FAILED.getCode(), ex.getCode());
         }
 
         @Test
