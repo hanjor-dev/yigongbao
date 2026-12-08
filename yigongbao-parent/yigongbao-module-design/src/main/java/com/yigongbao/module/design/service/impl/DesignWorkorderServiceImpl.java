@@ -303,7 +303,8 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         vo.setRejectReason(getLatestRejectReason(orderId));
 
         // 重建项目列表
-        vo.setRebuildProjectList(buildRebuildProjectList(orderId));
+        var items = orderItemService.listByOrderId(orderId);
+        vo.setRebuildProjectList(buildRebuildProjectList(items));
 
         // 提交校验状态（读取系统配置的设计模式）
         Integer designMode = getDesignMode();
@@ -315,7 +316,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                 .filter(pkg -> !pkg.isPrintCancellationHistory())
                 .filter(pkg -> pkg.getBatchId() == null || (pkg.getBatchStatus() != null && !"CANCELLED".equals(pkg.getBatchStatus())))
                 .map(DesignPackageVO::getProductionType).filter(Objects::nonNull).distinct().sorted().toList());
-        vo.setSubmitCheck(buildSubmitCheck(order, vo.getPackageList()));
+        vo.setSubmitCheck(buildSubmitCheck(order, vo.getPackageList(), items));
         return vo;
     }
 
@@ -738,8 +739,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
     /**
      * 构建详情页重建项目列表
      */
-    private List<DesignWorkorderDetailVO.RebuildProjectItemVO> buildRebuildProjectList(Long orderId) {
-        List<OrderItemEntity> items = orderItemService.listByOrderId(orderId);
+    private List<DesignWorkorderDetailVO.RebuildProjectItemVO> buildRebuildProjectList(List<OrderItemEntity> items) {
         return items.stream()
                 .map(item -> {
                     DesignWorkorderDetailVO.RebuildProjectItemVO projectVO = new DesignWorkorderDetailVO.RebuildProjectItemVO();
@@ -761,7 +761,17 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         return type == null ? "请为每个数据包填写医疗打印信息或加工申请单" : "数据包业务关联冲突，请核对关联单据";
     }
 
-    private SubmitCheckVO buildSubmitCheck(OrderMainEntity order, List<DesignPackageVO> displayed) {
+    /** 实体交付订单含支辅具/夹板明细时可无包完成设计，已有生产包或追加批次时按正常交接处理。 */
+    private boolean allowsFilelessBraceDesign(OrderMainEntity order, List<OrderItemEntity> items) {
+        return Objects.equals(order.getNeedsPhysicalDelivery(), PhysicalDeliveryConstants.NEEDS_PHYSICAL_DELIVERY)
+                && items.stream().anyMatch(item -> "支辅具/夹板".equals(item.getBodyPartName()))
+                && packageBatchService.findUnfinished(order.getId()) == null
+                && !designPackageMapper.exists(DesignPackageMapper.activePackages()
+                        .eq(DesignPackageEntity::getOrderId, order.getId()));
+    }
+
+    private SubmitCheckVO buildSubmitCheck(OrderMainEntity order, List<DesignPackageVO> displayed,
+                                          List<OrderItemEntity> items) {
         var check = new SubmitCheckVO();
         boolean physical = PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
         boolean designing = FlowStatusEnum.DESIGN_IN_PROGRESS.getValue().equals(order.getStatus());
@@ -797,7 +807,10 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
         boolean hasPackages = associationIssue != null || !medicalIds.isEmpty() || !processingIds.isEmpty();
         check.setHasPackage(hasPackages);
-        String issue = hasPackages ? associationIssue : "请先上传打印文件数据包";
+        String issue = associationIssue;
+        if (!hasPackages && !allowsFilelessBraceDesign(order, items)) {
+            issue = "请先上传打印文件数据包";
+        }
         if (!medicalIds.isEmpty()) {
             String medicalIssue = checkMedicalDocuments(medicalIds, check);
             if (issue == null) issue = medicalIssue;
@@ -868,8 +881,8 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
     /**
      * 完成设计
      * 根据 needsPhysicalDelivery 标志执行不同的校验路径：
-     * - 需要实体交付(needsPhysicalDelivery=1)：校验数据包、打印信息、指令单、图纸及确认状态
-     * - 不需要实体交付或异地打印(needsPhysicalDelivery=0/2)：只校验 STL 重建模型
+     * - 需要实体交付：按数据包校验生产资料，含支辅具/夹板明细的订单可无包完成设计
+     * - 不需要实体交付或异地打印：直接提交流程
      *
      * @param orderId 订单ID
      */
@@ -913,9 +926,10 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
             orderId, order.getOrderType(), order.getNeedsPhysicalDelivery(), order.getStatus());
 
         List<Long> issuedScope = List.of();
-        if (PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())) {
+        boolean physical = PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
+        if (physical) {
             var packages = handoffPackages(orderId);
-            if (packages.isEmpty()) {
+            if (packages.isEmpty() && !allowsFilelessBraceDesign(order, orderItemService.listByOrderId(orderId))) {
                 throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请上传本次生产的打印文件数据包");
             }
             var types = qualifications.associatedTypes(packages);
@@ -964,10 +978,10 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
         // 追加批次只有在用户完成全部设计校验后才收口，并只为新增数据包生成生产数据。
         List<Long> appended = packageBatchService.completeUnfinishedBatches(orderId);
-        var dispatched = issuedScope.isEmpty() ? appended : issuedScope;
-        eventPublisher.publishEvent(dispatched.isEmpty()
-                ? new com.yigongbao.common.event.DesignCompletedEvent(this, orderId)
-                : new com.yigongbao.common.event.DesignCompletedEvent(this, orderId, dispatched));
+        // 实体交付显式派发本次校验过的包；空集合表示本次没有投产内容。
+        var dispatched = physical ? issuedScope : appended;
+        eventPublisher.publishEvent(new com.yigongbao.common.event.DesignCompletedEvent(this, orderId,
+                !physical && dispatched.isEmpty() ? null : dispatched));
 
         log.info("完成设计: orderId={}, needsPhysicalDelivery={}, {} -> {}, userId={}",
                 orderId, order.getNeedsPhysicalDelivery(),

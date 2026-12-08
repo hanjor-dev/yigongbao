@@ -104,9 +104,9 @@ public class DesignCompletedListener {
         log.info("监听到设计完成事件: orderId={}, orderCode={}, orderType={}",
             orderId, order.getOrderCode(), order.getOrderType());
 
-        // 普通完成设计事件 packageIds=null 表示订单级全量处理；追加批次事件必须显式携带非空包集合。
+        // null 表示订单级处理，显式空集合表示无包交付。
         if (event.getPackageIds() != null && event.getPackageIds().isEmpty()) {
-            log.warn("追加设计完成事件未携带数据包，跳过流转卡创建: orderId={}", orderId);
+            log.info("本次设计完成无需创建生产流转卡: orderId={}", orderId);
             return;
         }
         if (!PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())) {

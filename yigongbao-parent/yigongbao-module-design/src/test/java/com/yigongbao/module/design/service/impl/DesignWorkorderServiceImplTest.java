@@ -149,6 +149,12 @@ class DesignWorkorderServiceImplTest {
         when(designQueryHelper.mergeWithDefault(any(), any())).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
+    private OrderItemEntity orderItem(String bodyPartName) {
+        var item = new OrderItemEntity();
+        item.setBodyPartName(bodyPartName);
+        return item;
+    }
+
     private OrderMainEntity buildOrder(Long id) {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(id);
@@ -624,6 +630,34 @@ class DesignWorkorderServiceImplTest {
         }
 
         @Test
+        void mixedOrderContainingBraceWithoutFilesCanPassPrecheck() {
+            var order = buildOrder(10L);
+            order.setStatus(2020);
+            when(orderMainService.getById(10L)).thenReturn(order);
+            when(orderItemService.listByOrderId(10L)).thenReturn(List.of(orderItem("脊柱"), orderItem("支辅具/夹板")));
+
+            var check = service.getWorkorderDetail(10L).getSubmitCheck();
+            assertFalse(check.getHasPackage());
+            assertTrue(check.getCanSubmit());
+            assertNull(check.getBlockReason());
+        }
+
+        @Test
+        void emptyAppendBatchStillRequiresItsOwnPackageForBraceOrder() {
+            var order = buildOrder(10L);
+            order.setStatus(2020);
+            when(orderMainService.getById(10L)).thenReturn(order);
+            when(orderItemService.listByOrderId(10L)).thenReturn(List.of(orderItem("支辅具/夹板")));
+            var batch = new com.yigongbao.module.design.entity.DesignPackageBatchEntity();
+            batch.setId(20L);
+            when(packageBatchService.findUnfinished(10L)).thenReturn(batch);
+
+            var check = service.getWorkorderDetail(10L).getSubmitCheck();
+            assertFalse(check.getCanSubmit());
+            assertEquals("请先上传打印文件数据包", check.getBlockReason());
+        }
+
+        @Test
         @DisplayName("无数据包时 submitCheck.hasPackage=false 且 canSubmit=false")
         void getWorkorderDetail_submitCheck_noPackage() {
             when(orderMainService.getById(10L)).thenReturn(buildOrder(10L));
@@ -1063,6 +1097,42 @@ class DesignWorkorderServiceImplTest {
     @Nested
     @DisplayName("completeDesign")
     class CompleteDesign {
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.ValueSource(strings = {"支辅具/夹板", "脊柱"})
+        void orderContainingBraceWithoutFilesCompletesWithEmptyProductionScope(String firstBodyPart) {
+            try (var login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+                var order = buildOrder(8L);
+                order.setStatus(2020);
+                when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                when(orderItemService.listByOrderId(8L)).thenReturn(List.of(orderItem(firstBodyPart), orderItem("支辅具/夹板")));
+                when(flowFacade.executeFlow(eq(8L), eq(FlowActionEnum.COMPLETE_DESIGN), any(), eq(0)))
+                        .thenReturn(TransitionResult.of(20, 2030));
+                when(orderMainService.update(any())).thenReturn(true);
+
+                service.completeDesign(8L, 0);
+
+                verify(orderMainService).update(any());
+                var event = ArgumentCaptor.forClass(com.yigongbao.common.event.DesignCompletedEvent.class);
+                verify(eventPublisher).publishEvent(event.capture());
+                assertEquals(List.of(), event.getValue().getPackageIds());
+            }
+        }
+
+        @Test
+        void orderWithoutBraceStillRequiresPrintPackage() {
+            try (var login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+                var order = buildOrder(8L);
+                order.setStatus(2020);
+                when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                when(orderItemService.listByOrderId(8L)).thenReturn(List.of(orderItem("脊柱")));
+                var error = assertThrows(BusinessException.class, () -> service.completeDesign(8L, 0));
+                assertTrue(error.getMessage().contains("数据包"));
+                verifyNoInteractions(flowFacade, eventPublisher);
+            }
+        }
+
         @Test
         void mixedHandoffRequiresMedicalDocumentsBeforeArchivingProcessingPackage() {
             try (var login = mockStatic(StpUtil.class)) {
@@ -1071,6 +1141,7 @@ class DesignWorkorderServiceImplTest {
                 order.setOrderType(2);
                 order.setStatus(2020);
                 when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                when(orderItemService.listByOrderId(8L)).thenReturn(List.of(orderItem("支辅具/夹板")));
                 var processing = new DesignPackageEntity();
                 processing.setId(21L);
                 var medical = new DesignPackageEntity();
