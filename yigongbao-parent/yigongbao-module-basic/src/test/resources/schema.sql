@@ -224,6 +224,14 @@ INSERT INTO rebuild_body_part (id, name, code, sort, status, remark, create_time
 (3, '脊柱', 'BP-0003', 3, 1, '脊柱区域', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0);
 
 -- ------------------------------------------------------------
+-- 部位允许的项目分类
+DROP TABLE IF EXISTS rebuild_body_part_category;
+CREATE TABLE rebuild_body_part_category (
+    body_part_id  BIGINT NOT NULL,
+    category_code VARCHAR(20) NOT NULL,
+    PRIMARY KEY (body_part_id, category_code)
+);
+
 -- 重建项目表（对应 RebuildProjectEntity）
 -- ------------------------------------------------------------
 DROP TABLE IF EXISTS rebuild_project;
@@ -237,6 +245,9 @@ CREATE TABLE rebuild_project (
     standard_price      DECIMAL(12,2)   DEFAULT 0 COMMENT '标准价格（元）',
     urgent_price        DECIMAL(12,2)   DEFAULT 0 COMMENT '加急价格（元）',
     category            VARCHAR(50)      COMMENT '项目分类（模型/导板等）',
+    category_code       VARCHAR(20),
+    category_name       VARCHAR(50),
+    points              INT,
     estimated_hours     DECIMAL(6,1)    DEFAULT 0 COMMENT '预计耗时（小时，支持小数）',
     description         TEXT COMMENT '项目说明模板',
     forming_requirements TEXT COMMENT '成形需求模板',
@@ -483,11 +494,13 @@ CREATE TABLE sys_dict (
     parent_id   BIGINT NOT NULL DEFAULT 0,
     dict_code   VARCHAR(64) NOT NULL,
     dict_name   VARCHAR(128),
+    sort        INT DEFAULT 0,
     status      TINYINT NOT NULL DEFAULT 1,
     is_deleted  TINYINT NOT NULL DEFAULT 0
 );
 
 INSERT INTO sys_dict (id, parent_id, dict_code, dict_name, status, is_deleted) VALUES
+(76, 0, '13', '项目分类', 1, 0),
 (1, 76, '13.2', '', 1, 0),
 (2, 76, '13.2', '已禁用导板', 0, 0),
 (3, 76, '13.2', '已删除导板', 1, 1),

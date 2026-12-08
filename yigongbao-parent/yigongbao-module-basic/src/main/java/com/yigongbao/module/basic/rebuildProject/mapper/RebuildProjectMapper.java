@@ -2,6 +2,7 @@ package com.yigongbao.module.basic.rebuildProject.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.yigongbao.module.basic.rebuildProject.entity.RebuildProjectEntity;
+import com.yigongbao.module.basic.bodyPart.mapper.BodyPartCategoryMapper;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -28,10 +29,10 @@ public interface RebuildProjectMapper extends BaseMapper<RebuildProjectEntity> {
     /**
      * 根据分类编码读取字典名称，避免分类名称与字典配置脱节。
      */
-    @Select("SELECT dict_name FROM sys_dict " +
-            "WHERE dict_code = #{categoryCode} " +
-            "AND status = 1 AND is_deleted = 0 " +
-            "AND dict_name IS NOT NULL AND TRIM(dict_name) <> '' " +
-            "LIMIT 1")
+    @Select("SELECT d.dict_name " + BodyPartCategoryMapper.ACTIVE_CATEGORY + "WHERE d.dict_code = #{categoryCode} LIMIT 1")
     String selectCategoryName(@Param("categoryCode") String categoryCode);
+
+    @Select("SELECT d.dict_name " + BodyPartCategoryMapper.ACTIVE_RELATION
+            + "WHERE b.id = #{bodyPartId} AND d.dict_code = #{categoryCode} LIMIT 1 FOR UPDATE")
+    String selectAllowedCategoryNameForUpdate(@Param("bodyPartId") Long bodyPartId, @Param("categoryCode") String categoryCode);
 }

@@ -1116,6 +1116,20 @@ VALUES
 ('BP-0013', '左足', 13, 1, '包括左侧跗骨、跖骨、趾骨等足部结构'),
 ('BP-0014', '右足', 14, 1, '包括右侧跗骨、跖骨、趾骨等足部结构');
 
+-- 新库首次初始化时，每个部位预先关联全部启用的重建类型，供管理员后续调整。
+START TRANSACTION;
+INSERT INTO rebuild_body_part_category (body_part_id, category_code)
+SELECT part.id AS body_part_id, category.dict_code AS category_code
+FROM rebuild_body_part part
+CROSS JOIN sys_dict category
+JOIN sys_dict category_group ON category_group.id = category.parent_id
+WHERE part.is_deleted = 0
+  AND category_group.dict_code = '13' AND category_group.parent_id = 0
+  AND category_group.status = 1 AND category_group.is_deleted = 0
+  AND category.status = 1 AND category.is_deleted = 0 AND TRIM(category.dict_name) <> '';
+INSERT INTO data_migration_history (migration_key) VALUES ('017_rebuild_body_part_all_categories');
+COMMIT;
+
 
 -- part_colors 初始数据（从 image-3d-ai 迁移，opacity 统一默认 1.00）
 INSERT INTO part_colors (id, part_detail, color_code, opacity) VALUES (1, '右肺上叶', '170,255,0', 1.00);

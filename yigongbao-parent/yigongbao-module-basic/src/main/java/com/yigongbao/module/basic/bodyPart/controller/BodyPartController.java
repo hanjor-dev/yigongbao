@@ -3,12 +3,14 @@ package com.yigongbao.module.basic.bodyPart.controller;
 import com.yigongbao.common.enums.OperationTypeEnum;
 import com.yigongbao.common.result.Result;
 import com.yigongbao.framework.annotation.OperationLog;
+import com.yigongbao.framework.annotation.RequirePermission;
 import com.yigongbao.framework.annotation.RequireSign;
 import com.yigongbao.module.basic.bodyPart.dto.CreateBodyPartDTO;
 import com.yigongbao.module.basic.bodyPart.dto.UpdateBodyPartDTO;
 import com.yigongbao.module.basic.bodyPart.service.BodyPartService;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartDetailVO;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartVO;
+import com.yigongbao.module.basic.bodyPart.vo.OrderCategoryVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
@@ -53,6 +55,12 @@ public class BodyPartController {
         return Result.success(bodyPartService.listAll());
     }
 
+    @Operation(summary = "获取可下单的部位及项目分类")
+    @GetMapping("/order-categories")
+    public Result<List<OrderCategoryVO>> orderCategories() {
+        return Result.success(bodyPartService.listOrderCategories());
+    }
+
     /**
      * 查询部位详情
      */
@@ -66,6 +74,7 @@ public class BodyPartController {
      * 创建部位
      */
     @Operation(summary = "创建部位")
+    @RequirePermission("project:Add")
     @OperationLog(
             module = "基础管理",
             businessType = OperationTypeEnum.CREATE,
@@ -81,6 +90,7 @@ public class BodyPartController {
      * 更新部位
      */
     @Operation(summary = "更新部位")
+    @RequirePermission("project:Edit")
     @OperationLog(
             module = "基础管理",
             businessType = OperationTypeEnum.UPDATE,

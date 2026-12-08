@@ -276,6 +276,28 @@ class OrderDiffCalculatorTest {
     }
 
     @Test
+    void previewsAnExplicitCategoryChangeAndPreservesAnOmittedHistoricalCategory() {
+        var existing = createItem(1L, "项目");
+        existing.setProjectId(13L);
+        existing.setCategoryCode("13.2");
+        var item = new OrderItemDraftItemDTO();
+        item.setId(1L);
+        item.setProjectId(13L);
+        item.setProjectName("项目");
+        var dto = createBaseModifyDTO();
+        dto.setItems(List.of(item));
+        var current = createBaseOrderDraft();
+        assertFalse(diffCalculator.calculateDiff(current, List.of(existing), List.of(), dto).getItems().isChanged());
+
+        item.setCategoryCode("13.1");
+        var project = new RebuildProjectDetailVO();
+        project.setCategoryName("模型");
+        when(rebuildProjectService.getDetailById(13L)).thenReturn(project);
+        var diff = diffCalculator.calculateDiff(current, List.of(existing), List.of(), dto);
+        assertEquals("模型", diff.getItems().getModified().get(0).getCategoryName());
+    }
+
+    @Test
     void calculateDiff_addedItemIncludesProjectCategoryName() {
         RebuildProjectDetailVO project = new RebuildProjectDetailVO();
         project.setCategoryName("模型");

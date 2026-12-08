@@ -490,6 +490,19 @@ CREATE TABLE rebuild_body_part (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='重建部位表';
 CREATE UNIQUE INDEX uk_body_part_code ON rebuild_body_part ((CASE WHEN is_deleted = 0 THEN code ELSE NULL END));
 
+DROP TABLE IF EXISTS data_migration_history;
+CREATE TABLE data_migration_history (
+    migration_key VARCHAR(100) NOT NULL PRIMARY KEY,
+    applied_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='已完成的一次性数据迁移';
+
+DROP TABLE IF EXISTS rebuild_body_part_category;
+CREATE TABLE rebuild_body_part_category (
+    body_part_id   BIGINT      NOT NULL COMMENT '重建部位ID',
+    category_code  VARCHAR(20) NOT NULL COMMENT '项目分类字典编码（字典组13）',
+    PRIMARY KEY (body_part_id, category_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='部位允许的重建项目分类';
+
 
 -- ============================================================
 -- 重建项目表（rebuild_project）

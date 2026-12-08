@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.util.List;
 
 /**
  * 更新部位 DTO
@@ -43,4 +44,7 @@ public class UpdateBodyPartDTO implements Serializable {
      * 范围值（JSON 字符串）
      */
     private String scope;
+
+    /** 此部位允许的项目分类编码，更新时省略保留现有配置，传空数组清空。 */
+    private List<@NotBlank @Size(max = 20) String> allowedCategoryCodes;
 }

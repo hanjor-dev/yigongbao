@@ -243,7 +243,9 @@ public class OrderDiffCalculator {
                 // 当前项在新数据中存在，检查是否有修改
                 OrderItemDraftItemDTO newItem = newMap.get(itemId);
                 if (isItemModified(currentItem, newItem)) {
-                    modified.add(createItemSummary(currentItem));
+                    boolean newSelection = newItem.hasCategoryChange(currentItem.getCategoryCode())
+                            || !Objects.equals(currentItem.getProjectId(), newItem.getProjectId());
+                    modified.add(newSelection ? createItemSummaryFromDTO(newItem) : createItemSummary(currentItem));
                 }
             }
         }
@@ -267,6 +269,7 @@ public class OrderDiffCalculator {
      */
     private boolean isItemModified(OrderItemEntity current, OrderItemDraftItemDTO newItem) {
         return !Objects.equals(current.getBodyPartId(), newItem.getBodyPartId())
+                || newItem.hasCategoryChange(current.getCategoryCode())
                 || !Objects.equals(current.getProjectId(), newItem.getProjectId())
                 || !Objects.equals(current.getProjectDesc(), newItem.getProjectDesc())
                 || !Objects.equals(current.getFormingRequirement(), newItem.getFormingRequirement())

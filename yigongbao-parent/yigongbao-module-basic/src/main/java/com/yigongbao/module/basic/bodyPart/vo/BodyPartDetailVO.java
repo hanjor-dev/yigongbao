@@ -3,6 +3,7 @@ package com.yigongbao.module.basic.bodyPart.vo;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.util.List;
 import java.time.LocalDateTime;
 
 /**
@@ -56,6 +57,9 @@ public class BodyPartDetailVO implements Serializable {
      * 范围值（JSON 字符串）
      */
     private String scope;
+
+    /** 此部位允许的项目分类编码。 */
+    private List<String> allowedCategoryCodes = List.of();
 
     /**
      * 创建时间

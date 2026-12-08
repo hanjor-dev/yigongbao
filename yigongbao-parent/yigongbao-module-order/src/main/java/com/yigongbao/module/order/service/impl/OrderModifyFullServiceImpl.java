@@ -510,6 +510,11 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             changes.add("项目已变更");
         }
 
+        if (newItem.hasCategoryChange(oldItem.getCategoryCode())) {
+            changes.add("分类：" + formatFieldValue(oldItem.getCategoryCode())
+                    + "→" + newItem.getCategoryCode());
+        }
+
         // 对比描述字段
         List<String> descChanges = new ArrayList<>();
 
@@ -689,9 +694,6 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
      * 应用重建项目变更
      */
     private void applyItemsChange(Long orderId, String orderCode, List<OrderItemDraftItemDTO> newItems) {
-        List<OrderItemEntity> validatedItems = newItems.stream().map(this::toOrderItemEntity).collect(Collectors.toList());
-        orderDataValidator.validateAndFillItemsForOrder(validatedItems, OrderDataValidator.ValidateMode.DIRECT);
-
         // 查询当前项目
         List<OrderItemEntity> oldItems = orderItemMapper.selectList(
             new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<OrderItemEntity>()
@@ -716,44 +718,33 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         }
 
         // 更新或新增项目
-        for (int i = 0; i < newItems.size(); i++) {
-            OrderItemDraftItemDTO newItem = newItems.get(i);
-            OrderItemEntity validatedItem = validatedItems.get(i);
-            if (newItem.getId() != null) {
-                // 更新
-                OrderItemEntity entity = oldItemMap.get(newItem.getId());
-                if (entity != null) {
-                    entity.setBodyPartId(validatedItem.getBodyPartId());
-                    entity.setBodyPartName(validatedItem.getBodyPartName());
-                    entity.setProjectId(validatedItem.getProjectId());
-                    entity.setProjectName(validatedItem.getProjectName());
-                    entity.setCategoryCode(validatedItem.getCategoryCode());
-                    entity.setCategoryName(validatedItem.getCategoryName());
-                    entity.setProjectEstimatedHours(validatedItem.getProjectEstimatedHours());
-                    entity.setProjectDesc(validatedItem.getProjectDesc());
-                    entity.setFormingRequirement(validatedItem.getFormingRequirement());
-                    entity.setOtherRequirement(validatedItem.getOtherRequirement());
-                    if (orderItemMapper.updateById(entity) <= 0) {
-                        throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单项目更新失败");
-                    }
-                }
+        for (var item : newItems) {
+            var existing = oldItemMap.get(item.getId());
+            if (item.getId() != null && existing == null) {
+                throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "订单明细已变化，请刷新后重试");
+            }
+            var entity = toOrderItemEntity(item);
+            if (existing != null && Objects.equals(existing.getBodyPartId(), item.getBodyPartId())
+                    && Objects.equals(existing.getProjectId(), item.getProjectId())
+                    && !item.hasCategoryChange(existing.getCategoryCode())) {
+                // 只改描述或其他明细时，保留历史部位、项目和分类快照。
+                existing.setProjectDesc(item.getProjectDesc());
+                existing.setFormingRequirement(item.getFormingRequirement());
+                existing.setOtherRequirement(item.getOtherRequirement());
+                entity = existing;
             } else {
-                // 新增
-                OrderItemEntity entity = new OrderItemEntity();
+                orderDataValidator.validateAndFillItemsForOrder(List.of(entity), OrderDataValidator.ValidateMode.DIRECT);
+            }
+            if (existing == null) {
                 entity.setOrderId(orderId);
                 entity.setOrderCode(orderCode);
-                entity.setBodyPartId(validatedItem.getBodyPartId());
-                entity.setBodyPartName(validatedItem.getBodyPartName());
-                entity.setProjectId(validatedItem.getProjectId());
-                entity.setProjectName(validatedItem.getProjectName());
-                entity.setCategoryCode(validatedItem.getCategoryCode());
-                entity.setCategoryName(validatedItem.getCategoryName());
-                entity.setProjectEstimatedHours(validatedItem.getProjectEstimatedHours());
-                entity.setProjectDesc(validatedItem.getProjectDesc());
-                entity.setFormingRequirement(validatedItem.getFormingRequirement());
-                entity.setOtherRequirement(validatedItem.getOtherRequirement());
                 if (orderItemMapper.insert(entity) <= 0) {
                     throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单项目新增失败");
+                }
+            } else {
+                entity.setId(existing.getId());
+                if (orderItemMapper.updateById(entity) <= 0) {
+                    throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单项目更新失败");
                 }
             }
         }
@@ -858,6 +849,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
     private OrderItemEntity toOrderItemEntity(OrderItemDraftItemDTO item) {
         OrderItemEntity entity = new OrderItemEntity();
         entity.setBodyPartId(item.getBodyPartId());
+        entity.setCategoryCode(item.getCategoryCode());
         entity.setProjectId(item.getProjectId());
         entity.setProjectDesc(item.getProjectDesc());
         entity.setFormingRequirement(item.getFormingRequirement());

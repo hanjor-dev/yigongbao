@@ -14,6 +14,9 @@ import com.yigongbao.module.basic.bodyPart.dto.UpdateBodyPartDTO;
 import com.yigongbao.module.basic.code.service.CodeGeneratorService;
 import com.yigongbao.module.basic.bodyPart.entity.BodyPartEntity;
 import com.yigongbao.module.basic.bodyPart.mapper.BodyPartMapper;
+import com.yigongbao.module.basic.bodyPart.mapper.BodyPartCategoryMapper;
+import com.yigongbao.module.basic.bodyPart.entity.BodyPartCategory;
+import com.yigongbao.module.basic.bodyPart.vo.OrderCategoryVO;
 import com.yigongbao.module.basic.bodyPart.service.BodyPartService;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartDetailVO;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartVO;
@@ -23,6 +26,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -40,6 +46,7 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
 
     private final CodeGeneratorService codeGeneratorService;
     private final RebuildProjectMapper rebuildProjectMapper;
+    private final BodyPartCategoryMapper categoryMapper;
 
     /**
      * 获取所有部位平级列表
@@ -51,7 +58,27 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
         List<BodyPartEntity> allList = list(new LambdaQueryWrapper<BodyPartEntity>()
                 .orderByAsc(BodyPartEntity::getSort)
                 .orderByDesc(BodyPartEntity::getCreateTime));
-        return allList.stream().map(this::toVO).collect(Collectors.toList());
+        if (allList.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, List<String>> codesByPart = categoryMapper.selectConfigured(null).stream()
+                .collect(Collectors.groupingBy(BodyPartCategory::bodyPartId,
+                        Collectors.mapping(BodyPartCategory::categoryCode, Collectors.toList())));
+        return allList.stream().map(entity -> {
+            BodyPartVO vo = toVO(entity);
+            vo.setAllowedCategoryCodes(codesByPart.getOrDefault(entity.getId(), List.of()));
+            return vo;
+        }).toList();
+    }
+
+    @Override
+    public List<OrderCategoryVO> listOrderCategories() {
+        return categoryMapper.selectOrderCategories();
+    }
+
+    @Override
+    public boolean isCategoryAllowed(Long bodyPartId, String categoryCode) {
+        return bodyPartId != null && categoryCode != null && categoryMapper.isCategoryAllowed(bodyPartId, categoryCode);
     }
 
     /**
@@ -67,7 +94,9 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
             log.warn("部位不存在: id={}", id);
             throw new BusinessException(ErrorCodeEnum.BODY_PART_NOT_FOUND);
         }
-        return toDetailVO(entity);
+        BodyPartDetailVO vo = toDetailVO(entity);
+        vo.setAllowedCategoryCodes(categoryMapper.selectConfigured(id).stream().map(BodyPartCategory::categoryCode).toList());
+        return vo;
     }
 
     /**
@@ -90,6 +119,7 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
             entity.setStatus(Objects.requireNonNullElse(dto.getStatus(), StatusConstants.NORMAL));
             entity.setSort(Objects.requireNonNullElse(dto.getSort(), 0));
             save(entity);
+            replaceCategories(entity.getId(), dto.getAllowedCategoryCodes());
             log.info("创建部位成功，id={}", entity.getId());
         } catch (BusinessException e) {
             throw e;
@@ -110,7 +140,7 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
     public void updateBodyPart(Long id, UpdateBodyPartDTO dto) {
         log.info("更新部位，id={}", id);
         try {
-            BodyPartEntity entity = getById(id);
+            BodyPartEntity entity = baseMapper.selectForUpdate(id);
             if (entity == null) {
                 log.warn("部位不存在，id={}", id);
                 throw new BusinessException(ErrorCodeEnum.BODY_PART_NOT_FOUND);
@@ -132,6 +162,7 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
             entity.setRemark(dto.getRemark());
             entity.setScope(dto.getScope());
             updateById(entity);
+            replaceCategories(id, dto.getAllowedCategoryCodes());
             log.info("更新部位成功，id={}", id);
         } catch (BusinessException e) {
             throw e;
@@ -151,7 +182,7 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
     public void removeBodyPart(Long id) {
         log.info("删除部位，id={}", id);
         try {
-            BodyPartEntity entity = getById(id);
+            BodyPartEntity entity = baseMapper.selectForUpdate(id);
             if (entity == null) {
                 log.warn("部位不存在，id={}", id);
                 throw new BusinessException(ErrorCodeEnum.BODY_PART_NOT_FOUND);
@@ -162,6 +193,7 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
                 throw new BusinessException(ErrorCodeEnum.DATA_HAS_CHILDREN);
             }
             removeById(id);
+            categoryMapper.deleteByBodyPartId(id);
             log.info("删除部位成功，id={}", id);
         } catch (BusinessException e) {
             throw e;
@@ -186,7 +218,7 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
                 log.warn("状态值不合法，status={}", status);
                 throw new BusinessException(ErrorCodeEnum.PARAM_ERROR);
             }
-            BodyPartEntity entity = getById(id);
+            BodyPartEntity entity = baseMapper.selectForUpdate(id);
             if (entity == null) {
                 log.warn("部位不存在，id={}", id);
                 throw new BusinessException(ErrorCodeEnum.BODY_PART_NOT_FOUND);
@@ -236,6 +268,25 @@ public class BodyPartServiceImpl extends ServiceImpl<BodyPartMapper, BodyPartEnt
         vo.setCreateTime(entity.getCreateTime());
         vo.setUpdateTime(entity.getUpdateTime());
         return vo;
+    }
+
+    private void replaceCategories(Long bodyPartId, List<String> requestedCodes) {
+        if (requestedCodes == null) {
+            return;
+        }
+        Set<String> configured = new LinkedHashSet<>(categoryMapper.selectConfiguredCodesForUpdate(bodyPartId));
+        Set<String> requested = new LinkedHashSet<>(requestedCodes);
+        List<String> added = requested.stream().filter(code -> !configured.contains(code)).toList();
+        List<String> removed = configured.stream().filter(code -> !requested.contains(code)).toList();
+        if (!added.isEmpty() && !categoryMapper.selectActiveCodesForUpdate(added).containsAll(added)) {
+            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "请选择已启用的项目分类");
+        }
+        if (!removed.isEmpty()) {
+            categoryMapper.deleteCodes(bodyPartId, removed);
+        }
+        if (!added.isEmpty()) {
+            categoryMapper.insertCodes(bodyPartId, added);
+        }
     }
 
     private boolean isNameExists(String name) {

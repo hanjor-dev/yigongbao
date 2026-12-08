@@ -1261,6 +1261,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
                 item.setOrderId(orderId);
                 item.setOrderCode(orderCode);
                 item.setBodyPartId(itemDTO.getBodyPartId());
+                item.setCategoryCode(itemDTO.getCategoryCode());
                 item.setProjectId(itemDTO.getProjectId());
                 item.setFormingRequirement(itemDTO.getFormingRequirement());
                 item.setOtherRequirement(itemDTO.getOtherRequirement());
