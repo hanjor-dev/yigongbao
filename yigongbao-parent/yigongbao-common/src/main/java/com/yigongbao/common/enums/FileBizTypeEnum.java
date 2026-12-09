@@ -148,7 +148,12 @@ public enum FileBizTypeEnum {
     /**
      * 图纸二维码图片：前端生成后按订单保存，供图纸 Excel 嵌入使用
      */
-    DRAWING_QR_IMAGE("drawing_qr_image", "10.21", "图纸二维码图片", null);
+    DRAWING_QR_IMAGE("drawing_qr_image", "10.21", "图纸二维码图片", null),
+
+    /**
+     * 大屏教学视频：设计中心大屏 16:9 区域投放的教学视频（mp4/webm）
+     */
+    DESIGN_SCREEN_VIDEO("design_screen_video", "10.23", "大屏教学视频", "design.screen.video");
 
     /**
      * 枚举标识，用于存储路径前缀（如 "image_data"）

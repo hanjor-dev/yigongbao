@@ -13,6 +13,7 @@
 | [15](15_2026-12-03-production-list-column-widths.sql) | 加宽生产、质检和仓储列表列宽 | 同步系统默认和已保存的用户列宽。历史实例先执行 11 合并订单号列，再执行 15。 |
 | [16](16_2026-12-03-production-order-label-quality-hospital-width.sql) | 生产列表表头改为“订单编号”，质检医院列加宽至 260 px | 同步系统和个人列配置，保留自定义表头和更大的列宽。 |
 | [17](17_2026-12-08-rebuild-body-part-category.sql) | 初始化部位允许的重建项目分类 | 执行过旧版 17 的库也须执行本版一次。首次执行会为所有未删除部位补齐字典 13 的全部启用类型，包括此前未勾选的类型。完成记录与回填在同一事务提交，之后重跑保留管理员的勾选和清空操作。 |
+| [18](18_2026-12-09-design-screen.sql) | 设计信息大屏新表、字典 `10.23`、参数配置及「模块管理 → 设计大屏管理」菜单授权 | 仅新建 3 张 `design_screen_*` 表并追加配置与菜单，不改动已有业务表结构；发布后核对 `/dashboard/design-screen/overview` 免登录访问及「模块管理 → 设计大屏管理」菜单可见性。 |
 
 生产增量使用 `upload-release-sql.ps1 -Mode upgrade -Numbers <本批编号数组> -Target <目标>` 准备所选文件及 SHA256，依照[发布手册](../deploy/native/RELEASE_RUNBOOK.md)区分上传、核对和执行。无编号维修脚本须按其具体用途单独处理。
 

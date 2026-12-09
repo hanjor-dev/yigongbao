@@ -68,7 +68,9 @@ public class SaTokenConfig implements WebMvcConfigurer {
                 .addExclude("/basic/device/**")
                 .addExclude("/imaging/v1/**")
                 .addExclude("/imaging/v1/stl")
-                .addExclude("/imaging/v1/mark");
+                .addExclude("/imaging/v1/mark")
+                .addExclude("/dashboard/design-screen/overview")
+                .addExclude("/dashboard/design-screen/content");
                 // 注意：不设置 setAuth()，Filter 只做路径过滤，认证由 Interceptor 负责
     }
 
@@ -126,7 +128,10 @@ public class SaTokenConfig implements WebMvcConfigurer {
                 // 影像查看器适配接口（二维码传播，无需登录）
                 "/imaging/v1/**",
                 "/imaging/v1/stl",
-                "/imaging/v1/mark"
+                "/imaging/v1/mark",
+                // 设计大屏公开展示接口（无需登录，后台管理 /admin/** 仍需登录认证）
+                "/dashboard/design-screen/overview",
+                "/dashboard/design-screen/content"
         );
     }
 }
