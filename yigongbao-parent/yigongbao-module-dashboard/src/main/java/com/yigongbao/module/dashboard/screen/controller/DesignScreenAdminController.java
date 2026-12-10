@@ -1,12 +1,10 @@
 package com.yigongbao.module.dashboard.screen.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.yigongbao.common.enums.OperationTypeEnum;
 import com.yigongbao.common.result.Result;
 import com.yigongbao.framework.annotation.OperationLog;
 import com.yigongbao.module.dashboard.screen.dto.DesignScreenDTO;
-import com.yigongbao.module.dashboard.screen.dto.ErrorRecordDTO;
 import com.yigongbao.module.dashboard.screen.dto.NoticeAndVideoDTO;
 import com.yigongbao.module.dashboard.screen.service.IDesignScreenAdminService;
 import com.yigongbao.module.dashboard.screen.service.IDesignScreenService;
@@ -15,18 +13,15 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
-import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * 设计信息大屏-后台维护控制器（出错台账、底部轮播、教学视频、运行参数）
+ * 设计信息大屏-后台维护控制器（部门工作安排、底部轮播、教学视频、运行参数）
  */
 @Tag(name = "设计信息大屏-后台维护")
 @RestController
@@ -37,61 +32,51 @@ public class DesignScreenAdminController {
     private final IDesignScreenAdminService adminService;
     private final IDesignScreenService screenService;
 
-    // ==================== 出错信息台账 ====================
+    // ==================== 部门工作安排 ====================
 
-    @Operation(summary = "分页查询设计师出错信息")
-    @PostMapping("/error-record/page")
-    public Result<IPage<DesignScreenAdminVO.ErrorRecord>> pageErrorRecords(@RequestBody(required = false) ErrorRecordDTO.PageQuery query) {
-        return Result.success(adminService.pageErrorRecords(query));
+    @Operation(summary = "分页查询部门工作安排")
+    @PostMapping("/schedule/page")
+    public Result<IPage<DesignScreenAdminVO.Schedule>> pageSchedules(@RequestBody(required = false) NoticeAndVideoDTO.SchedulePageQuery query) {
+        return Result.success(adminService.pageSchedules(query));
     }
 
-    @Operation(summary = "新增设计师出错信息")
-    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.CREATE, operation = "新增设计师出错信息")
-    @PostMapping("/error-record/create")
-    public Result<Long> createErrorRecord(@RequestBody @Valid ErrorRecordDTO.Save dto) {
-        return Result.success(adminService.createErrorRecord(dto, StpUtil.getLoginIdAsLong(), resolveCurrentRealName()));
+    @Operation(summary = "新增部门工作安排")
+    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.CREATE, operation = "新增部门工作安排")
+    @PostMapping("/schedule/create")
+    public Result<Long> createSchedule(@RequestBody @Valid NoticeAndVideoDTO.ScheduleSave dto) {
+        return Result.success(adminService.createSchedule(dto));
     }
 
-    @Operation(summary = "编辑设计师出错信息")
-    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.UPDATE, operation = "编辑设计师出错信息")
-    @PostMapping("/error-record/update")
-    public Result<Void> updateErrorRecord(@RequestBody @Valid ErrorRecordDTO.Save dto) {
-        adminService.updateErrorRecord(dto, StpUtil.getLoginIdAsLong(), resolveCurrentRealName());
+    @Operation(summary = "编辑部门工作安排")
+    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.UPDATE, operation = "编辑部门工作安排")
+    @PostMapping("/schedule/update")
+    public Result<Void> updateSchedule(@RequestBody @Valid NoticeAndVideoDTO.ScheduleSave dto) {
+        adminService.updateSchedule(dto);
         return Result.success();
     }
 
-    @Operation(summary = "批量删除设计师出错信息")
-    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.DELETE, operation = "删除设计师出错信息")
-    @PostMapping("/error-record/delete")
-    public Result<Void> deleteErrorRecords(@RequestBody @Valid DesignScreenDTO.IdsRequest dto) {
-        adminService.deleteErrorRecords(dto.getIds());
+    @Operation(summary = "切换工作安排进度状态（待开始/进行中/已完成）")
+    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.UPDATE, operation = "切换部门工作安排进度状态")
+    @PostMapping("/schedule/task-status")
+    public Result<Void> updateScheduleTaskStatus(@RequestBody @Valid NoticeAndVideoDTO.ScheduleTaskStatusRequest dto) {
+        adminService.updateScheduleTaskStatus(dto.getId(), dto.getTaskStatus());
         return Result.success();
     }
 
-    @Operation(summary = "根据订单号自动带出患者、设计师与项目信息")
-    @PostMapping("/error-record/order-autofill")
-    public Result<DesignScreenAdminVO.ErrorRecordAutofill> orderAutofill(@RequestBody @Valid DesignScreenDTO.OrderCodeRequest dto) {
-        return Result.success(adminService.autofillByOrderCode(dto.getOrderCode()));
+    @Operation(summary = "启用/隐藏部门工作安排")
+    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.UPDATE, operation = "切换部门工作安排显示状态")
+    @PostMapping("/schedule/status")
+    public Result<Void> updateScheduleStatus(@RequestBody @Valid DesignScreenDTO.StatusRequest dto) {
+        adminService.updateScheduleStatus(dto.getId(), dto.getStatus());
+        return Result.success();
     }
 
-    @Operation(summary = "下载出错信息Excel导入模板")
-    @GetMapping("/error-record/template")
-    public ResponseEntity<byte[]> downloadErrorRecordTemplate() {
-        return buildExcelResponse(adminService.buildErrorRecordTemplate(), "设计师出错信息导入模板.xlsx");
-    }
-
-    @Operation(summary = "批量导入出错信息Excel")
-    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.IMPORT, operation = "导入设计师出错信息Excel", logParams = false)
-    @PostMapping(value = "/error-record/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public Result<DesignScreenAdminVO.ImportResult> importErrorRecordsExcel(@RequestPart("file") MultipartFile file) {
-        return Result.success(adminService.importErrorRecordsExcel(file, StpUtil.getLoginIdAsLong(), resolveCurrentRealName()));
-    }
-
-    @Operation(summary = "导出出错信息Excel")
-    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.EXPORT, operation = "导出设计师出错信息Excel")
-    @PostMapping("/error-record/export")
-    public ResponseEntity<byte[]> exportErrorRecordsExcel(@RequestBody(required = false) ErrorRecordDTO.PageQuery query) {
-        return buildExcelResponse(adminService.exportErrorRecordsExcel(query), "设计师出错信息.xlsx");
+    @Operation(summary = "批量删除部门工作安排")
+    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.DELETE, operation = "删除部门工作安排")
+    @PostMapping("/schedule/delete")
+    public Result<Void> deleteSchedules(@RequestBody @Valid DesignScreenDTO.IdsRequest dto) {
+        adminService.deleteSchedules(dto.getIds());
+        return Result.success();
     }
 
     // ==================== 底部轮播信息 ====================
@@ -165,9 +150,9 @@ public class DesignScreenAdminController {
     }
 
     @Operation(summary = "批量调整教学视频播放顺序")
-    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.UPDATE, operation = "调整教学视频顺序")
+    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.UPDATE, operation = "调整教学视频排序")
     @PostMapping("/video/sort")
-    public Result<Void> sortVideos(@RequestBody @Valid List<DesignScreenDTO.VideoSortItem> items) {
+    public Result<Void> updateVideoSort(@RequestBody @Valid List<DesignScreenDTO.VideoSortItem> items) {
         adminService.updateVideoSort(items);
         return Result.success();
     }
@@ -180,39 +165,18 @@ public class DesignScreenAdminController {
         return Result.success();
     }
 
-    // ==================== 运行参数配置 ====================
+    // ==================== 大屏运行参数 ====================
 
-    @Operation(summary = "获取大屏运行参数配置")
+    @Operation(summary = "获取设计大屏运行参数")
     @PostMapping("/config/get")
     public Result<DesignScreenAdminVO.Config> getConfig() {
         return Result.success(screenService.getConfig());
     }
 
-    @Operation(summary = "更新大屏运行参数配置")
-    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.UPDATE, operation = "更新设计大屏运行配置")
+    @Operation(summary = "更新设计大屏运行参数")
+    @OperationLog(module = "设计信息大屏", businessType = OperationTypeEnum.UPDATE, operation = "更新设计大屏运行参数")
     @PostMapping("/config/update")
-    public Result<DesignScreenAdminVO.Config> updateConfig(@RequestBody @Valid DesignScreenDTO.ConfigUpdate dto) {
+    public Result<DesignScreenAdminVO.Config> updateConfig(@RequestBody DesignScreenDTO.ConfigUpdate dto) {
         return Result.success(screenService.updateConfig(dto));
-    }
-
-    private String resolveCurrentRealName() {
-        try {
-            Object realName = StpUtil.getSession().get("realName");
-            if (realName != null && !realName.toString().isBlank()) {
-                return realName.toString();
-            }
-            Object username = StpUtil.getSession().get("username");
-            return username != null ? username.toString() : "管理员";
-        } catch (Exception e) {
-            return "管理员";
-        }
-    }
-
-    private ResponseEntity<byte[]> buildExcelResponse(byte[] bytes, String filename) {
-        String encoded = URLEncoder.encode(filename, StandardCharsets.UTF_8).replaceAll("\\+", "%20");
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encoded)
-                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-                .body(bytes);
     }
 }

@@ -120,11 +120,28 @@ public interface DesignScreenQueryMapper {
     long countUrgentOrdersBetween(@Param("startTime") LocalDateTime startTime,
                                   @Param("endTime") LocalDateTime endTime);
 
+    @Data
+    class CategoryCountRow {
+        private String categoryCode;
+        private Long itemCount;
+    }
+
+    /**
+     * 统计指定时间范围内有效订单（排除草稿1010与已取消9010）各项目分类数量
+     */
     @Select("""
-            SELECT GROUP_CONCAT(DISTINCT project_name ORDER BY sort_order ASC SEPARATOR '、')
-            FROM order_item
-            WHERE order_id = #{orderId}
-              AND is_deleted = 0
+            SELECT
+                COALESCE(NULLIF(oi.category_code, ''), rp.category_code, '13.4') AS categoryCode,
+                COUNT(*) AS itemCount
+            FROM order_item oi
+            INNER JOIN order_main om ON om.id = oi.order_id AND om.is_deleted = 0
+            LEFT JOIN rebuild_project rp ON rp.id = oi.project_id AND rp.is_deleted = 0
+            WHERE oi.is_deleted = 0
+              AND om.status NOT IN (1010, 9010)
+              AND om.create_time >= #{startTime}
+              AND om.create_time < #{endTime}
+            GROUP BY COALESCE(NULLIF(oi.category_code, ''), rp.category_code, '13.4')
             """)
-    String selectOrderProjectNames(@Param("orderId") Long orderId);
+    List<CategoryCountRow> selectProjectCategoryCounts(@Param("startTime") LocalDateTime startTime,
+                                                       @Param("endTime") LocalDateTime endTime);
 }

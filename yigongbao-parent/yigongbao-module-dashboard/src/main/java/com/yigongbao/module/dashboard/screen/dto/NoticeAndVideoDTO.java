@@ -4,14 +4,55 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
- * 底部轮播信息与教学视频 DTO 集合
+ * 部门工作安排、底部轮播信息与教学视频 DTO 集合
  */
 public final class NoticeAndVideoDTO {
 
     private NoticeAndVideoDTO() {
+    }
+
+    @Data
+    public static class SchedulePageQuery {
+        private Integer current = 1;
+        private Integer size = 20;
+        @JsonFormat(pattern = "yyyy-MM-dd")
+        private LocalDate scheduleDate;
+        private String deptName;
+        private String taskStatus;
+        private Integer status;
+        private String keyword;
+    }
+
+    @Data
+    public static class ScheduleSave {
+        private Long id;
+
+        @JsonFormat(pattern = "yyyy-MM-dd")
+        private LocalDate scheduleDate;
+
+        @NotBlank(message = "时间不能为空")
+        private String scheduleTime;
+
+        @NotBlank(message = "部门名称不能为空")
+        private String deptName;
+
+        @NotBlank(message = "工作事项不能为空")
+        private String taskContent;
+
+        private String taskStatus = "todo";
+        private Integer sortOrder = 0;
+        private Integer status = 1;
+    }
+
+    @Data
+    public static class ScheduleTaskStatusRequest {
+        private Long id;
+        @NotBlank(message = "进度状态不能为空")
+        private String taskStatus;
     }
 
     @Data

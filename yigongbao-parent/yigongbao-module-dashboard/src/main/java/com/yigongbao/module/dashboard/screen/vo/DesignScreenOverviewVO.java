@@ -26,6 +26,7 @@ public class DesignScreenOverviewVO {
     private List<DesignerTaskVO> designerTasks;
     private PressureChartVO pressureChart;
     private List<PriorityOrderVO> priorityOrders;
+    private List<ProjectCategoryVO> projectCategories;
 
     @Data
     @Builder
@@ -126,5 +127,16 @@ public class DesignScreenOverviewVO {
         private BigDecimal estimatedHours;
         private BigDecimal elapsedHours;
         private Boolean isOverdue;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ProjectCategoryVO {
+        private String key;
+        private String name;
+        private Long count;
+        private Integer sharePct;
     }
 }

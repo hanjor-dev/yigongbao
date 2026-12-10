@@ -1,8 +1,8 @@
 package com.yigongbao.module.dashboard.screen.service.impl;
 
 import com.yigongbao.module.dashboard.screen.dto.DesignScreenDTO;
-import com.yigongbao.module.dashboard.screen.entity.DesignScreenErrorRecordEntity;
 import com.yigongbao.module.dashboard.screen.entity.DesignScreenNoticeEntity;
+import com.yigongbao.module.dashboard.screen.entity.DesignScreenScheduleEntity;
 import com.yigongbao.module.dashboard.screen.entity.DesignScreenVideoEntity;
 import com.yigongbao.module.dashboard.screen.mapper.*;
 import com.yigongbao.module.dashboard.screen.vo.DesignScreenContentVO;
@@ -40,7 +40,7 @@ class DesignScreenServiceImplTest {
     @Mock
     private DesignScreenQueryMapper queryMapper;
     @Mock
-    private DesignScreenErrorRecordMapper errorRecordMapper;
+    private DesignScreenScheduleMapper scheduleMapper;
     @Mock
     private DesignScreenNoticeMapper noticeMapper;
     @Mock
@@ -173,23 +173,15 @@ class DesignScreenServiceImplTest {
     }
 
     @Test
-    void getContent_returnsMonthlyErrorsNoticesAndPermanentVideos() {
-        DesignScreenErrorRecordEntity err = new DesignScreenErrorRecordEntity();
-        err.setId(1L);
-        err.setOccurTime(LocalDateTime.of(2026, 12, 2, 10, 0));
-        err.setOccurMonth("2026-12");
-        err.setDesignerName("张工");
-        err.setProjectName("下颌骨重建");
-        err.setOrderCode("ORD001");
-        err.setPatientName("王某");
-        err.setErrorType("尺寸偏差");
-        err.setErrorDesc("偏移1.2mm");
-        err.setErrorLevel("一般");
-        err.setDeductPoints(new BigDecimal("3.00"));
-        err.setHandleMethod("返工重做");
-        err.setRecorderName("李主管");
-        err.setImpactAssessment("未影响交付");
-        when(errorRecordMapper.selectList(any())).thenReturn(List.of(err));
+    void getContent_returnsDeptSchedulesNoticesAndPermanentVideos() {
+        DesignScreenScheduleEntity schedule = new DesignScreenScheduleEntity();
+        schedule.setId(1L);
+        schedule.setScheduleTime("08:30");
+        schedule.setDeptName("设计部");
+        schedule.setTaskContent("晨会 · 昨日病例复盘");
+        schedule.setTaskStatus("done");
+        schedule.setStatus(1);
+        when(scheduleMapper.selectList(any())).thenReturn(List.of(schedule));
 
         DesignScreenNoticeEntity notice = new DesignScreenNoticeEntity();
         notice.setId(10L);
@@ -208,13 +200,10 @@ class DesignScreenServiceImplTest {
         video.setSortOrder(1);
         when(videoMapper.selectList(any())).thenReturn(List.of(video));
 
-        DesignScreenDTO.ContentQuery query = new DesignScreenDTO.ContentQuery();
-        query.setMonth("2026-12");
-        DesignScreenContentVO content = screenService.getContent(query);
+        DesignScreenContentVO content = screenService.getContent(new DesignScreenDTO.ContentQuery());
 
-        assertEquals("2026-12", content.getErrorMonth());
-        assertEquals(1, content.getErrorSummary().getTotalCount());
-        assertEquals(new BigDecimal("3.00"), content.getErrorSummary().getTotalDeductPoints());
+        assertEquals(1, content.getDeptSchedules().size());
+        assertEquals("已完成", content.getDeptSchedules().get(0).getStatusName());
         assertEquals("培训安排", content.getNotices().get(0).getCategoryName());
         assertEquals("https://cdn.example.com/demo.mp4", content.getVideos().get(0).getVideoUrl());
     }

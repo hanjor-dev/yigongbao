@@ -6,8 +6,8 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.List;
 
 /**
  * 设计大屏后台管理 VO 集合
@@ -18,54 +18,18 @@ public final class DesignScreenAdminVO {
     }
 
     @Data
-    public static class ErrorRecord {
+    public static class Schedule {
         private Long id;
-        private LocalDateTime occurTime;
-        private String occurMonth;
-        private Long designerId;
-        private String designerName;
-        private Long orderId;
-        private String orderCode;
-        private Long projectId;
-        private String projectName;
-        private String patientName;
-        private String errorType;
-        private String errorDesc;
-        private String errorLevel;
-        private BigDecimal deductPoints;
-        private String handleMethod;
-        private Long recorderId;
-        private String recorderName;
-        private String impactAssessment;
+        private LocalDate scheduleDate;
+        private String scheduleTime;
+        private String deptName;
+        private String taskContent;
+        private String taskStatus;
+        private String taskStatusName;
         private Integer sortOrder;
-        private Integer visibleOnScreen;
+        private Integer status;
         private LocalDateTime createTime;
         private LocalDateTime updateTime;
-    }
-
-    @Data
-    @Builder
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class ErrorRecordAutofill {
-        private Long orderId;
-        private String orderCode;
-        private String publicOrderCode;
-        private String patientName;
-        private Long designerId;
-        private String designerName;
-        private String projectName;
-    }
-
-    @Data
-    @Builder
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class ImportResult {
-        private Integer totalRows;
-        private Integer successCount;
-        private Integer failCount;
-        private List<String> errors;
     }
 
     @Data

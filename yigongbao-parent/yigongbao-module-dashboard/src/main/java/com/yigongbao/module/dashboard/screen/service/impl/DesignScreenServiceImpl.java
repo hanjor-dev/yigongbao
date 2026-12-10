@@ -3,8 +3,8 @@ package com.yigongbao.module.dashboard.screen.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.flow.enums.FlowStatusEnum;
 import com.yigongbao.module.dashboard.screen.dto.DesignScreenDTO;
-import com.yigongbao.module.dashboard.screen.entity.DesignScreenErrorRecordEntity;
 import com.yigongbao.module.dashboard.screen.entity.DesignScreenNoticeEntity;
+import com.yigongbao.module.dashboard.screen.entity.DesignScreenScheduleEntity;
 import com.yigongbao.module.dashboard.screen.entity.DesignScreenVideoEntity;
 import com.yigongbao.module.dashboard.screen.enums.PressureLevelEnum;
 import com.yigongbao.module.dashboard.screen.enums.ScreenNoticeCategoryEnum;
@@ -55,7 +55,7 @@ public class DesignScreenServiceImpl implements IDesignScreenService {
     private static final int DEFAULT_REFRESH_INTERVAL_SECONDS = 30;
 
     private final DesignScreenQueryMapper queryMapper;
-    private final DesignScreenErrorRecordMapper errorRecordMapper;
+    private final DesignScreenScheduleMapper scheduleMapper;
     private final DesignScreenNoticeMapper noticeMapper;
     private final DesignScreenVideoMapper videoMapper;
     private final UserMapper userMapper;
@@ -301,6 +301,12 @@ public class DesignScreenServiceImpl implements IDesignScreenService {
                 .points(points)
                 .build();
 
+        // 8. 本月项目分类统计（模型 / 导板 / 假体 / 支辅具）
+        LocalDate firstDayOfMonth = LocalDate.now().withDayOfMonth(1);
+        List<DesignScreenOverviewVO.ProjectCategoryVO> projectCategories = buildMonthlyProjectCategories(
+                firstDayOfMonth.atStartOfDay(),
+                firstDayOfMonth.plusMonths(1).atStartOfDay());
+
         return DesignScreenOverviewVO.builder()
                 .serverTime(now.format(DATETIME_FMT))
                 .refreshIntervalSeconds(config.getRefreshIntervalSeconds())
@@ -310,49 +316,78 @@ public class DesignScreenServiceImpl implements IDesignScreenService {
                 .designerTasks(designerTasks)
                 .pressureChart(pressureChart)
                 .priorityOrders(priorityOrders)
+                .projectCategories(projectCategories)
+                .build();
+    }
+
+    private List<DesignScreenOverviewVO.ProjectCategoryVO> buildMonthlyProjectCategories(LocalDateTime monthStart,
+                                                                                         LocalDateTime monthEnd) {
+        List<DesignScreenQueryMapper.CategoryCountRow> rows = queryMapper.selectProjectCategoryCounts(monthStart, monthEnd);
+        long model = 0L;
+        long guide = 0L;
+        long prosthesis = 0L;
+        long brace = 0L;
+        if (rows != null) {
+            for (DesignScreenQueryMapper.CategoryCountRow row : rows) {
+                long cnt = row.getItemCount() != null ? row.getItemCount() : 0L;
+                String code = row.getCategoryCode() != null ? row.getCategoryCode().trim() : "";
+                if ("13.1".equals(code)) {
+                    model += cnt;
+                } else if ("13.2".equals(code)) {
+                    guide += cnt;
+                } else if ("13.3".equals(code) || "13.6".equals(code)) {
+                    prosthesis += cnt;
+                } else {
+                    brace += cnt;
+                }
+            }
+        }
+        long total = model + guide + prosthesis + brace;
+        return List.of(
+                makeCategoryVO("model", "模型", model, total),
+                makeCategoryVO("guide", "导板", guide, total),
+                makeCategoryVO("prosthesis", "假体", prosthesis, total),
+                makeCategoryVO("brace", "支辅具", brace, total)
+        );
+    }
+
+    private DesignScreenOverviewVO.ProjectCategoryVO makeCategoryVO(String key, String name, long count, long total) {
+        int pct = total > 0 ? (int) Math.round(count * 100.0 / total) : 0;
+        return DesignScreenOverviewVO.ProjectCategoryVO.builder()
+                .key(key)
+                .name(name)
+                .count(count)
+                .sharePct(pct)
                 .build();
     }
 
     @Override
     public DesignScreenContentVO getContent(DesignScreenDTO.ContentQuery query) {
-        String month = (query != null && query.getMonth() != null && !query.getMonth().isBlank())
-                ? query.getMonth().trim()
-                : YearMonth.now().format(MONTH_FMT);
         LocalDateTime now = LocalDateTime.now();
+        LocalDate today = now.toLocalDate();
 
-        List<DesignScreenErrorRecordEntity> errorEntities = errorRecordMapper.selectList(
-                new LambdaQueryWrapper<DesignScreenErrorRecordEntity>()
-                        .eq(DesignScreenErrorRecordEntity::getOccurMonth, month)
-                        .eq(DesignScreenErrorRecordEntity::getVisibleOnScreen, 1)
-                        .orderByAsc(DesignScreenErrorRecordEntity::getSortOrder)
-                        .orderByDesc(DesignScreenErrorRecordEntity::getOccurTime)
-                        .orderByDesc(DesignScreenErrorRecordEntity::getId));
+        List<DesignScreenScheduleEntity> scheduleEntities = scheduleMapper.selectList(
+                new LambdaQueryWrapper<DesignScreenScheduleEntity>()
+                        .eq(DesignScreenScheduleEntity::getStatus, 1)
+                        .and(w -> w.isNull(DesignScreenScheduleEntity::getScheduleDate)
+                                .or().eq(DesignScreenScheduleEntity::getScheduleDate, today))
+                        .orderByAsc(DesignScreenScheduleEntity::getSortOrder)
+                        .orderByAsc(DesignScreenScheduleEntity::getScheduleTime)
+                        .orderByAsc(DesignScreenScheduleEntity::getId));
 
-        BigDecimal totalDeductPoints = BigDecimal.ZERO;
-        List<DesignScreenContentVO.ScreenErrorRecordVO> errorRecords = new ArrayList<>();
-        int seq = 0;
-        for (DesignScreenErrorRecordEntity e : errorEntities) {
-            seq++;
-            BigDecimal pts = e.getDeductPoints() != null ? e.getDeductPoints().abs() : BigDecimal.ZERO;
-            totalDeductPoints = totalDeductPoints.add(pts);
-            errorRecords.add(DesignScreenContentVO.ScreenErrorRecordVO.builder()
-                    .id(e.getId())
-                    .seqNo(seq)
-                    .occurTime(e.getOccurTime() != null ? e.getOccurTime().format(DATETIME_FMT) : null)
-                    .designerId(e.getDesignerId())
-                    .designerName(e.getDesignerName())
-                    .projectName(e.getProjectName())
-                    .orderCode(e.getOrderCode())
-                    .patientName(e.getPatientName())
-                    .errorType(e.getErrorType())
-                    .errorDesc(e.getErrorDesc())
-                    .errorLevel(e.getErrorLevel())
-                    .deductPoints(pts)
-                    .handleMethod(e.getHandleMethod())
-                    .recorderName(e.getRecorderName())
-                    .impactAssessment(e.getImpactAssessment())
-                    .build());
-        }
+        List<DesignScreenContentVO.ScreenScheduleVO> deptSchedules = scheduleEntities.stream()
+                .map(s -> {
+                    String st = normalizeTaskStatus(s.getTaskStatus());
+                    return DesignScreenContentVO.ScreenScheduleVO.builder()
+                            .id(s.getId())
+                            .time(s.getScheduleTime())
+                            .dept(s.getDeptName())
+                            .task(s.getTaskContent())
+                            .status(st)
+                            .statusName(taskStatusLabel(st))
+                            .build();
+                })
+                .toList();
 
         List<DesignScreenNoticeEntity> noticeEntities = noticeMapper.selectList(
                 new LambdaQueryWrapper<DesignScreenNoticeEntity>()
@@ -397,15 +432,28 @@ public class DesignScreenServiceImpl implements IDesignScreenService {
                 .toList();
 
         return DesignScreenContentVO.builder()
-                .errorMonth(month)
-                .errorSummary(DesignScreenContentVO.ErrorSummaryVO.builder()
-                        .totalCount(errorRecords.size())
-                        .totalDeductPoints(totalDeductPoints.setScale(2, RoundingMode.HALF_UP))
-                        .build())
-                .errorRecords(errorRecords)
+                .deptSchedules(deptSchedules)
                 .notices(notices)
                 .videos(videos)
                 .build();
+    }
+
+    private String normalizeTaskStatus(String raw) {
+        if ("done".equalsIgnoreCase(raw)) {
+            return "done";
+        }
+        if ("doing".equalsIgnoreCase(raw)) {
+            return "doing";
+        }
+        return "todo";
+    }
+
+    private String taskStatusLabel(String status) {
+        return switch (status) {
+            case "done" -> "已完成";
+            case "doing" -> "进行中";
+            default -> "待开始";
+        };
     }
 
     @Override

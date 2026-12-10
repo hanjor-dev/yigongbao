@@ -1,6 +1,6 @@
 -- MySQL 8，设计信息大屏增量脚本（幂等可重复执行；不改动 order_main / sys_user 等任何已有业务表结构）。
 -- 包含：
---   1. 新建 3 张大屏表：design_screen_error_record、design_screen_notice、design_screen_video
+--   1. 新建 3 张大屏表：design_screen_schedule、design_screen_notice、design_screen_video
 --   2. sys_dict 补充文件业务类型 10.23（大屏教学视频）
 --   3. sys_config 补充 6 项大屏运行参数与视频上传限制
 --   4. sys_resource 在「模块管理」下新增「设计大屏管理」菜单，并授权 admin / designer-manager / company-admin
@@ -10,38 +10,24 @@ SET NAMES utf8mb4;
 -- 一、新建大屏业务表（3 张）
 -- ============================================================
 
-CREATE TABLE IF NOT EXISTS design_screen_error_record (
+CREATE TABLE IF NOT EXISTS design_screen_schedule (
     id                  BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键ID',
-    occur_time          DATETIME        NOT NULL COMMENT '发生时间',
-    occur_month         CHAR(7)         NOT NULL COMMENT '发生月份（格式：yyyy-MM，冗余字段用于按月高速查询）',
-    designer_id         BIGINT          DEFAULT NULL COMMENT '设计师ID（关联sys_user.id，可空）',
-    designer_name       VARCHAR(64)     NOT NULL COMMENT '设计师姓名',
-    order_id            BIGINT          DEFAULT NULL COMMENT '订单ID（关联order_main.id，可空）',
-    order_code          VARCHAR(64)     DEFAULT NULL COMMENT '订单号',
-    project_id          BIGINT          DEFAULT NULL COMMENT '重建项目ID（关联rebuild_project.id，可空）',
-    project_name        VARCHAR(200)    DEFAULT NULL COMMENT '项目名称',
-    patient_name        VARCHAR(100)    DEFAULT NULL COMMENT '患者姓名',
-    error_type          VARCHAR(64)     NOT NULL COMMENT '错误类型',
-    error_desc          VARCHAR(1000)   NOT NULL COMMENT '犯错情况描述',
-    error_level         VARCHAR(32)     NOT NULL COMMENT '错误等级（轻微/一般/严重/重大）',
-    deduct_points       DECIMAL(6,2)    NOT NULL DEFAULT 0.00 COMMENT '扣分（统一存正数，前端展示加负号）',
-    handle_method       VARCHAR(500)    DEFAULT NULL COMMENT '处理方式',
-    recorder_id         BIGINT          DEFAULT NULL COMMENT '记录人ID（关联sys_user.id）',
-    recorder_name       VARCHAR(64)     NOT NULL COMMENT '记录人姓名',
-    impact_assessment   VARCHAR(500)    DEFAULT NULL COMMENT '影响评估',
-    sort_order          INT             NOT NULL DEFAULT 0 COMMENT '手工排序号（升序）',
-    visible_on_screen   TINYINT         NOT NULL DEFAULT 1 COMMENT '是否在大屏显示（0=隐藏，1=显示）',
+    schedule_date       DATE            DEFAULT NULL COMMENT '安排日期（为空表示每日固定安排）',
+    schedule_time       VARCHAR(16)     NOT NULL COMMENT '时间（如 08:30 或 09:00-10:30）',
+    dept_name           VARCHAR(64)     NOT NULL COMMENT '部门名称（如 设计部/生产部/质量部）',
+    task_content        VARCHAR(200)    NOT NULL COMMENT '工作事项描述',
+    task_status         VARCHAR(16)     NOT NULL DEFAULT 'todo' COMMENT '进度状态：todo=待开始，doing=进行中，done=已完成',
+    sort_order          INT             NOT NULL DEFAULT 0 COMMENT '排序号（升序）',
+    status              TINYINT         NOT NULL DEFAULT 1 COMMENT '大屏显示状态（0=隐藏，1=显示）',
     create_time         DATETIME        DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     update_time         DATETIME        DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     create_by           BIGINT          DEFAULT NULL COMMENT '创建人ID',
     update_by           BIGINT          DEFAULT NULL COMMENT '更新人ID',
     is_deleted          TINYINT         NOT NULL DEFAULT 0 COMMENT '是否删除（0=否，1=是）',
     PRIMARY KEY (id),
-    KEY idx_dser_month_visible (occur_month, visible_on_screen, is_deleted),
-    KEY idx_dser_designer_month (designer_id, occur_month),
-    KEY idx_dser_order_code (order_code),
-    KEY idx_dser_occur_time (occur_time)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设计大屏-设计师出错信息记录表';
+    KEY idx_dss_date_status (schedule_date, status, is_deleted),
+    KEY idx_dss_sort (sort_order ASC, schedule_time ASC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设计大屏-部门工作安排表';
 
 CREATE TABLE IF NOT EXISTS design_screen_notice (
     id                  BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键ID',
@@ -122,9 +108,15 @@ FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key = 'design.screen.refresh_interval_seconds' AND is_deleted = 0);
 
 INSERT INTO sys_config (config_key, config_name, config_value, config_type, config_group, config_desc, is_system, is_public, sort, status)
-SELECT 'design.screen.video.allowed_extensions', '大屏教学视频允许格式', 'mp4,webm', 'string', 'file', '大屏教学视频上传允许的文件扩展名（逗号分隔）', 1, 1, 5, 1
+SELECT 'design.screen.video.allowed_extensions', '大屏教学视频允许格式', '.mp4,.webm', 'string', 'file', '大屏教学视频上传允许的文件扩展名（逗号分隔，需带前导点）', 1, 1, 5, 1
 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key = 'design.screen.video.allowed_extensions' AND is_deleted = 0);
+
+UPDATE sys_config
+SET config_value = '.mp4,.webm'
+WHERE config_key = 'design.screen.video.allowed_extensions'
+  AND config_value = 'mp4,webm'
+  AND is_deleted = 0;
 
 INSERT INTO sys_config (config_key, config_name, config_value, config_type, config_group, config_desc, is_system, is_public, sort, status)
 SELECT 'design.screen.video.max_size_mb', '大屏教学视频单文件上限(MB)', '500', 'number', 'file', '大屏教学视频单文件最大上传大小（MB）', 1, 1, 6, 1
