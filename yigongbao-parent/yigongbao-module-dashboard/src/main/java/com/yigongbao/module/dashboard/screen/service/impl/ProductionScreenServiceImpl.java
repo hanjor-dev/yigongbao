@@ -1,5 +1,6 @@
 package com.yigongbao.module.dashboard.screen.service.impl;
 
+import com.yigongbao.common.enums.PrinterDeviceStateEnum;
 import com.yigongbao.module.dashboard.enums.TimeRangeEnum;
 import com.yigongbao.module.dashboard.screen.mapper.ProductionScreenQueryMapper;
 import com.yigongbao.module.dashboard.screen.mapper.ProductionScreenQueryMapper.*;
@@ -36,9 +37,17 @@ public class ProductionScreenServiceImpl implements IProductionScreenService {
 
     @Override
     public ProductionScreenOverviewVO getOverview(OverviewQuery query) {
-        String rawRange = query != null && query.getTimeRange() != null
+        String defaultTimeRange = normalizeTimeRangeKey(queryMapper.selectSysConfigValue("production.screen.default_time_range"));
+        String autoSwitchRaw = queryMapper.selectSysConfigValue("production.screen.auto_switch_enabled");
+        boolean autoSwitchEnabled = "1".equals(autoSwitchRaw) || "true".equalsIgnoreCase(autoSwitchRaw);
+        int autoSwitchIntervalSeconds = Math.max(5, Math.min(3600,
+                readConfigMinutes("production.screen.auto_switch_interval_seconds", DEFAULT_REFRESH_SECONDS)));
+        int refreshIntervalSeconds = Math.max(5, Math.min(3600,
+                readConfigMinutes("design.screen.refresh_interval_seconds", DEFAULT_REFRESH_SECONDS)));
+
+        String rawRange = (query != null && query.getTimeRange() != null && !query.getTimeRange().isBlank())
                 ? query.getTimeRange().trim().toLowerCase(Locale.ROOT)
-                : "week";
+                : defaultTimeRange;
         TimeRangeEnum timeRange = resolveTimeRange(rawRange);
         String granularity = toGranularity(timeRange);
         Long centerId = query != null ? query.getCenterId() : null;
@@ -57,19 +66,13 @@ public class ProductionScreenServiceImpl implements IProductionScreenService {
         PeriodStatsRow currentStats = safeStats(queryMapper.selectPeriodStats(currentRange[0], currentRange[1], centerId));
         PeriodStatsRow prevStats = safeStats(queryMapper.selectPeriodStats(prevRange[0], prevRange[1], centerId));
 
-        // 2. 今日概况 & 工序分布（前5道实时在制，入库完成固定按当天）
+        // 2. 今日概况（4项全部只统计今日 vs 昨日） & 工序分布（前5道实时在制，入库完成固定按当天）
         PeriodStatsRow todayPeriodStats = safeStats(queryMapper.selectPeriodStats(todayStart, todayEnd, centerId));
         PeriodStatsRow yesterdayPeriodStats = safeStats(queryMapper.selectPeriodStats(yesterdayStart, todayStart, centerId));
-        long todayCompleted = safeLong(queryMapper.selectCompletedCountByUpdateTime(todayStart, todayEnd, centerId));
-        long yesterdayCompleted = safeLong(queryMapper.selectCompletedCountByUpdateTime(yesterdayStart, todayStart, centerId));
 
         ProcessCountsRow processCounts = queryMapper.selectProcessCounts(todayStart, todayEnd, centerId);
         if (processCounts == null) {
             processCounts = new ProcessCountsRow();
-        }
-        ActiveCountsRow yesterdayActive = queryMapper.selectYesterdayActiveCounts(todayStart, centerId);
-        if (yesterdayActive == null) {
-            yesterdayActive = new ActiveCountsRow();
         }
 
         // 3. 产能趋势
@@ -93,9 +96,12 @@ public class ProductionScreenServiceImpl implements IProductionScreenService {
         // 6. 组装响应
         ProductionScreenOverviewVO vo = new ProductionScreenOverviewVO();
         vo.setServerTime(now.format(DATETIME_FMT));
-        vo.setRefreshIntervalSeconds(DEFAULT_REFRESH_SECONDS);
+        vo.setRefreshIntervalSeconds(refreshIntervalSeconds);
+        vo.setDefaultTimeRange(defaultTimeRange);
+        vo.setAutoSwitchEnabled(autoSwitchEnabled);
+        vo.setAutoSwitchIntervalSeconds(autoSwitchIntervalSeconds);
         vo.setStats(buildProductionStats(currentStats, prevStats));
-        vo.setTodayStats(buildTodayStats(todayPeriodStats, yesterdayPeriodStats, todayCompleted, yesterdayCompleted, processCounts, yesterdayActive));
+        vo.setTodayStats(buildTodayStats(todayPeriodStats, yesterdayPeriodStats));
         vo.setProcessSteps(buildProcessSteps(processCounts));
         vo.setDayCapacity(buildDayCapacity(granularity, bucketRows));
 
@@ -108,6 +114,18 @@ public class ProductionScreenServiceImpl implements IProductionScreenService {
         vo.setWorkOrders(buildWorkOrders(workOrderRows, deviceResult.deviceProcessingMinutesMap, now));
 
         return vo;
+    }
+
+    private String normalizeTimeRangeKey(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "today";
+        }
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "week" -> "week";
+            case "month" -> "month";
+            case "year" -> "year";
+            default -> "today";
+        };
     }
 
     private TimeRangeEnum resolveTimeRange(String raw) {
@@ -165,17 +183,15 @@ public class ProductionScreenServiceImpl implements IProductionScreenService {
     }
 
     private TodayStatsVO buildTodayStats(PeriodStatsRow todayStats,
-                                         PeriodStatsRow yesterdayStats,
-                                         long todayCompleted,
-                                         long yesterdayCompleted,
-                                         ProcessCountsRow processCounts,
-                                         ActiveCountsRow yesterdayActive) {
+                                         PeriodStatsRow yesterdayStats) {
         long todayOrders = safeLong(todayStats.getTotalOrders());
         long yesterdayOrders = safeLong(yesterdayStats.getTotalOrders());
-        long inProgress = safeLong(processCounts.getActiveTotal());
-        long urgent = safeLong(processCounts.getActiveUrgent());
-        long prevInProgress = safeLong(yesterdayActive.getActiveTotal());
-        long prevUrgent = safeLong(yesterdayActive.getActiveUrgent());
+        long todayCompleted = safeLong(todayStats.getCompletedOrders());
+        long yesterdayCompleted = safeLong(yesterdayStats.getCompletedOrders());
+        long inProgress = safeLong(todayStats.getInProgressOrders());
+        long prevInProgress = safeLong(yesterdayStats.getInProgressOrders());
+        long urgent = safeLong(todayStats.getUrgentOrders());
+        long prevUrgent = safeLong(yesterdayStats.getUrgentOrders());
 
         TodayChangesVO changes = new TodayChangesVO();
         changes.setTodayOrders(calcPctChange(todayOrders, yesterdayOrders));
@@ -353,9 +369,6 @@ public class ProductionScreenServiceImpl implements IProductionScreenService {
                 centerDevices.sort(Comparator.comparingInt(this::deviceSortPriority).thenComparing(DeviceRow::getId));
 
                 List<DeviceItemVO> itemVOs = new ArrayList<>(centerDevices.size());
-                List<String> alerts = new ArrayList<>();
-                boolean hasAlarm = false;
-                int centerOfflineCount = 0;
 
                 for (DeviceRow d : centerDevices) {
                     DeviceItemVO item = new DeviceItemVO();
@@ -366,65 +379,36 @@ public class ProductionScreenServiceImpl implements IProductionScreenService {
                     item.setName(displayName);
 
                     int state = d.getState() != null ? d.getState() : 0;
-                    if (isDeviceOffline(d)) {
-                        item.setStatus("offline");
-                        item.setTask("离线");
-                        centerOfflineCount++;
-                    } else if (state == 3) {
-                        item.setStatus("offline");
-                        item.setTask("设备报警");
-                        hasAlarm = true;
-                        alerts.add(displayName + " 设备报警");
-                    } else if (state == 1) {
-                        item.setStatus("busy");
-                        PrintingRecordRow pr = printingByDeviceId.get(d.getId());
-                        if (pr == null && d.getDeviceId() != null) {
-                            pr = printingByDeviceCode.get(d.getDeviceId());
-                        }
-                        if (pr != null && pr.getProductionBatchNo() != null && !pr.getProductionBatchNo().isBlank()) {
-                            item.setTask("批次#" + pr.getProductionBatchNo());
-                        } else if (pr != null && pr.getRecordNo() != null) {
-                            item.setTask(pr.getRecordNo());
+                    boolean isPrinter = "PRINTER_SLA".equalsIgnoreCase(d.getDeviceType());
+                    if (isPrinter) {
+                        PrinterDeviceStateEnum stateEnum = PrinterDeviceStateEnum.fromCode(state);
+                        if (isDeviceOffline(d)) {
+                            item.setStatus("offline");
+                            item.setTask(PrinterDeviceStateEnum.OFFLINE.getName());
                         } else {
-                            item.setTask("工作中");
+                            item.setTask(stateEnum != null ? stateEnum.getName() : "未知");
+                            item.setStatus(switch (state) {
+                                case 1 -> "busy";
+                                case 3, 6 -> "offline";
+                                case 4 -> "idle";
+                                default -> "online";
+                            });
                         }
-                    } else if (state == 4) {
-                        item.setStatus("idle");
-                        item.setTask("暂停");
-                    } else if (state == 5) {
-                        item.setStatus("online");
-                        item.setTask("准备就绪");
                     } else {
-                        item.setStatus("online");
-                        item.setTask("空闲");
+                        // 非打印设备：按 DeviceConvert 实际状态（0=空闲，1=占用）
+                        if (state == 1) {
+                            item.setStatus("busy");
+                            item.setTask("占用");
+                        } else {
+                            item.setStatus("online");
+                            item.setTask("空闲");
+                        }
                     }
                     itemVOs.add(item);
                 }
 
-                if (Integer.valueOf(0).equals(c.getConnectionStatus())) {
-                    alerts.add(0, "加工中心通讯断开");
-                }
-                if (centerOfflineCount > 0) {
-                    alerts.add(centerOfflineCount + " 台设备通讯离线");
-                }
-                CenterTimeoutRow timeout = timeoutMap.get(c.getId());
-                if (timeout != null) {
-                    if (safeLong(timeout.getPendingTimeoutCount()) > 0) {
-                        alerts.add(timeout.getPendingTimeoutCount() + " 个待打印工单超时");
-                    }
-                    if (safeLong(timeout.getPrintingTimeoutCount()) > 0) {
-                        alerts.add(timeout.getPrintingTimeoutCount() + " 个打印中工单超时");
-                    }
-                }
-
-                String centerStatus;
-                if (Integer.valueOf(0).equals(c.getConnectionStatus()) || hasAlarm) {
-                    centerStatus = "error";
-                } else if (!alerts.isEmpty()) {
-                    centerStatus = "warning";
-                } else {
-                    centerStatus = "online";
-                }
+                String centerStatus = Integer.valueOf(0).equals(c.getConnectionStatus()) ? "error" : "online";
+                List<String> alerts = Collections.emptyList();
 
                 CenterStatusVO centerVO = new CenterStatusVO();
                 centerVO.setCenterId(c.getId());

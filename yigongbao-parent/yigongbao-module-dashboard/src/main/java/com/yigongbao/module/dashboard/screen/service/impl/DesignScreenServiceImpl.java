@@ -491,18 +491,29 @@ public class DesignScreenServiceImpl implements IDesignScreenService {
                         KEY_OVERDUE_WARN_RATIO,
                         KEY_DEFAULT_ESTIMATED_HOURS,
                         KEY_ONLINE_TTL_SECONDS,
-                        KEY_REFRESH_INTERVAL_SECONDS))
+                        KEY_REFRESH_INTERVAL_SECONDS,
+                        KEY_PRODUCTION_DEFAULT_TIME_RANGE,
+                        KEY_PRODUCTION_AUTO_SWITCH_ENABLED,
+                        KEY_PRODUCTION_AUTO_SWITCH_INTERVAL_SECONDS))
                 .eq(ConfigEntity::getStatus, 1));
 
         Map<String, String> valueMap = entities == null ? Collections.emptyMap() : entities.stream()
                 .filter(e -> e.getConfigKey() != null && e.getConfigValue() != null)
                 .collect(Collectors.toMap(ConfigEntity::getConfigKey, ConfigEntity::getConfigValue, (a, b) -> b));
 
+        String prodRange = normalizeProductionTimeRange(valueMap.get(KEY_PRODUCTION_DEFAULT_TIME_RANGE));
+        boolean prodAutoSwitch = "1".equals(valueMap.get(KEY_PRODUCTION_AUTO_SWITCH_ENABLED))
+                || "true".equalsIgnoreCase(valueMap.get(KEY_PRODUCTION_AUTO_SWITCH_ENABLED));
+        int prodSwitchInterval = parseInt(valueMap.get(KEY_PRODUCTION_AUTO_SWITCH_INTERVAL_SECONDS), DEFAULT_REFRESH_INTERVAL_SECONDS);
+
         return DesignScreenAdminVO.Config.builder()
                 .overdueWarnRatio(parseDecimal(valueMap.get(KEY_OVERDUE_WARN_RATIO), DEFAULT_WARN_RATIO))
                 .defaultEstimatedHours(parseDecimal(valueMap.get(KEY_DEFAULT_ESTIMATED_HOURS), DEFAULT_ESTIMATED_HOURS))
                 .onlineTtlSeconds(parseInt(valueMap.get(KEY_ONLINE_TTL_SECONDS), DEFAULT_ONLINE_TTL_SECONDS))
                 .refreshIntervalSeconds(parseInt(valueMap.get(KEY_REFRESH_INTERVAL_SECONDS), DEFAULT_REFRESH_INTERVAL_SECONDS))
+                .productionDefaultTimeRange(prodRange)
+                .productionAutoSwitchEnabled(prodAutoSwitch)
+                .productionAutoSwitchIntervalSeconds(Math.max(5, Math.min(3600, prodSwitchInterval)))
                 .build();
     }
 
@@ -532,7 +543,35 @@ public class DesignScreenServiceImpl implements IDesignScreenService {
                     String.valueOf(dto.getRefreshIntervalSeconds()),
                     "前端大屏轮询实时数据接口的默认间隔", 4);
         }
+        if (dto.getProductionDefaultTimeRange() != null) {
+            upsertConfig(KEY_PRODUCTION_DEFAULT_TIME_RANGE, "生产大屏默认统计维度",
+                    normalizeProductionTimeRange(dto.getProductionDefaultTimeRange()),
+                    "生产大屏默认查询维度：today=今日，week=本周，month=本月，year=本年", 7);
+        }
+        if (dto.getProductionAutoSwitchEnabled() != null) {
+            upsertConfig(KEY_PRODUCTION_AUTO_SWITCH_ENABLED, "生产大屏自动切换维度开关",
+                    Boolean.TRUE.equals(dto.getProductionAutoSwitchEnabled()) ? "1" : "0",
+                    "是否开启生产大屏自动轮播切换今日/本周/本月/本年：0=关闭，1=开启", 8);
+        }
+        if (dto.getProductionAutoSwitchIntervalSeconds() != null) {
+            int sec = Math.max(5, Math.min(3600, dto.getProductionAutoSwitchIntervalSeconds()));
+            upsertConfig(KEY_PRODUCTION_AUTO_SWITCH_INTERVAL_SECONDS, "生产大屏自动切换间隔(秒)",
+                    String.valueOf(sec),
+                    "开启自动切换后每隔多少秒切换到下一个统计维度", 9);
+        }
         return getConfig();
+    }
+
+    private String normalizeProductionTimeRange(String raw) {
+        if (raw == null) {
+            return "today";
+        }
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "week" -> "week";
+            case "month" -> "month";
+            case "year" -> "year";
+            default -> "today";
+        };
     }
 
     private Set<Long> getOnlineUserIds(Collection<Long> userIds) {

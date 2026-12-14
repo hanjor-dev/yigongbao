@@ -21,6 +21,7 @@ public interface ProductionScreenQueryMapper {
                 COALESCE(SUM(CASE WHEN is_urgent = 1 THEN 1 ELSE 0 END), 0) AS urgentOrders,
                 COALESCE(SUM(COALESCE(total_product_count, 0)), 0) AS totalProducts,
                 COALESCE(SUM(CASE WHEN status IN (6020, 6030, 8010) THEN 1 ELSE 0 END), 0) AS completedOrders,
+                COALESCE(SUM(CASE WHEN status IN (3010, 3020, 3030, 4010, 5010, 5020, 5030, 5040, 5050, 6010) THEN 1 ELSE 0 END), 0) AS inProgressOrders,
                 COALESCE(SUM(CASE WHEN order_type = 1 THEN 1 ELSE 0 END), 0) AS medicalCount,
                 COALESCE(SUM(CASE WHEN order_type = 2 THEN 1 ELSE 0 END), 0) AS nonMedicalCount,
                 AVG(CASE WHEN print_start_time IS NOT NULL AND print_finish_time IS NOT NULL
@@ -163,8 +164,9 @@ public interface ProductionScreenQueryMapper {
 
     @Select("""
             <script>
-            SELECT id, device_id AS deviceId, device_name AS deviceName, center_id AS centerId,
-                   state, connection_status AS connectionStatus, processing_minutes AS processingMinutes
+            SELECT id, device_id AS deviceId, device_name AS deviceName, device_type AS deviceType,
+                   center_id AS centerId, state, connection_status AS connectionStatus,
+                   processing_minutes AS processingMinutes
             FROM device
             WHERE is_deleted = 0
               <if test="centerId != null">
@@ -242,6 +244,7 @@ public interface ProductionScreenQueryMapper {
         private Long urgentOrders;
         private Long totalProducts;
         private Long completedOrders;
+        private Long inProgressOrders;
         private Long medicalCount;
         private Long nonMedicalCount;
         private Double avgPrintMinutes;
@@ -287,6 +290,7 @@ public interface ProductionScreenQueryMapper {
         private Long id;
         private String deviceId;
         private String deviceName;
+        private String deviceType;
         private Long centerId;
         private Integer state;
         private Integer connectionStatus;

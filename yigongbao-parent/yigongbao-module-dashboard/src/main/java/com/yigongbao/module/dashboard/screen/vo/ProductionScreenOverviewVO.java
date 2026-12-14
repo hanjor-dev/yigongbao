@@ -18,6 +18,15 @@ public class ProductionScreenOverviewVO {
     @Schema(description = "建议前端轮询刷新间隔（秒）")
     private Integer refreshIntervalSeconds;
 
+    @Schema(description = "后台配置的默认查询时间维度：today / week / month / year")
+    private String defaultTimeRange;
+
+    @Schema(description = "后台配置的是否开启自动切换时间维度")
+    private Boolean autoSwitchEnabled;
+
+    @Schema(description = "后台配置的自动切换时间维度间隔（秒）")
+    private Integer autoSwitchIntervalSeconds;
+
     @Schema(description = "生产概览（随 timeRange 变化）")
     private ProductionStatsVO stats;
 

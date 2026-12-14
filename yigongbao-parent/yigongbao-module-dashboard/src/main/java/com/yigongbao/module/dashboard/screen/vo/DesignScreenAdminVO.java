@@ -73,5 +73,8 @@ public final class DesignScreenAdminVO {
         private BigDecimal defaultEstimatedHours;
         private Integer onlineTtlSeconds;
         private Integer refreshIntervalSeconds;
+        private String productionDefaultTimeRange;
+        private Boolean productionAutoSwitchEnabled;
+        private Integer productionAutoSwitchIntervalSeconds;
     }
 }

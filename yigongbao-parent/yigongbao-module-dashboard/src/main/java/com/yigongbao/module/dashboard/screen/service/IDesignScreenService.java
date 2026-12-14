@@ -14,6 +14,9 @@ public interface IDesignScreenService {
     String KEY_DEFAULT_ESTIMATED_HOURS = "design.screen.default_estimated_hours";
     String KEY_ONLINE_TTL_SECONDS = "design.screen.online_ttl_seconds";
     String KEY_REFRESH_INTERVAL_SECONDS = "design.screen.refresh_interval_seconds";
+    String KEY_PRODUCTION_DEFAULT_TIME_RANGE = "production.screen.default_time_range";
+    String KEY_PRODUCTION_AUTO_SWITCH_ENABLED = "production.screen.auto_switch_enabled";
+    String KEY_PRODUCTION_AUTO_SWITCH_INTERVAL_SECONDS = "production.screen.auto_switch_interval_seconds";
 
     DesignScreenOverviewVO getOverview(DesignScreenDTO.OverviewQuery query);
 

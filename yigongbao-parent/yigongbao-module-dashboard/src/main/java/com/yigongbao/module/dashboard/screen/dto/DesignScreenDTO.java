@@ -42,6 +42,15 @@ public final class DesignScreenDTO {
         @Min(value = 5, message = "刷新间隔不能小于5秒")
         @Max(value = 3600, message = "刷新间隔不能大于3600秒")
         private Integer refreshIntervalSeconds;
+
+        @Pattern(regexp = "^(today|week|month|year)$", message = "生产大屏默认维度仅支持 today/week/month/year")
+        private String productionDefaultTimeRange;
+
+        private Boolean productionAutoSwitchEnabled;
+
+        @Min(value = 5, message = "自动切换间隔不能小于5秒")
+        @Max(value = 3600, message = "自动切换间隔不能大于3600秒")
+        private Integer productionAutoSwitchIntervalSeconds;
     }
 
     @Data

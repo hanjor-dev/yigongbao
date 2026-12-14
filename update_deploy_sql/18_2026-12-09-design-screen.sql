@@ -123,6 +123,21 @@ SELECT 'design.screen.video.max_size_mb', '大屏教学视频单文件上限(MB)
 FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key = 'design.screen.video.max_size_mb' AND is_deleted = 0);
 
+INSERT INTO sys_config (config_key, config_name, config_value, config_type, config_group, config_desc, is_system, is_public, sort, status)
+SELECT 'production.screen.default_time_range', '生产大屏默认统计维度', 'today', 'string', 'design_screen', '生产大屏默认查询维度：today=今日，week=本周，month=本月，year=本年', 1, 1, 7, 1
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key = 'production.screen.default_time_range' AND is_deleted = 0);
+
+INSERT INTO sys_config (config_key, config_name, config_value, config_type, config_group, config_desc, is_system, is_public, sort, status)
+SELECT 'production.screen.auto_switch_enabled', '生产大屏自动切换维度开关', '0', 'string', 'design_screen', '是否开启生产大屏自动轮播切换今日/本周/本月/本年：0=关闭，1=开启', 1, 1, 8, 1
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key = 'production.screen.auto_switch_enabled' AND is_deleted = 0);
+
+INSERT INTO sys_config (config_key, config_name, config_value, config_type, config_group, config_desc, is_system, is_public, sort, status)
+SELECT 'production.screen.auto_switch_interval_seconds', '生产大屏自动切换间隔(秒)', '30', 'number', 'design_screen', '开启自动切换后每隔多少秒切换到下一个统计维度', 1, 1, 9, 1
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM sys_config WHERE config_key = 'production.screen.auto_switch_interval_seconds' AND is_deleted = 0);
+
 -- 3. 菜单资源：模块管理（resource_code = 'Module'）-> 设计大屏管理
 INSERT INTO sys_resource (parent_id, resource_name, resource_code, resource_type, icon, path, component, sort, visible, status)
 SELECT m.id, '设计大屏管理', 'DesignScreenManage', 2, '&#xe62e;', '/designScreenManage', 'business/designScreenManage.vue', 10, 1, 1
