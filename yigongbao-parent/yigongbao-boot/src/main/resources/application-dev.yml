@@ -123,7 +123,7 @@ sa-token:
 dromara:
   x-file-storage:
     # 默认存储平台（使用阿里云 OSS）
-    default-platform: tencent-cos-1
+    default-platform: aliyun-oss-1
     #缩略图后缀
     thumbnail-suffix: ".min.jpg"
     # 腾讯云 COS 配置

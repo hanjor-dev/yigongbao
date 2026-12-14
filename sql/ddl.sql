@@ -490,6 +490,19 @@ CREATE TABLE rebuild_body_part (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='重建部位表';
 CREATE UNIQUE INDEX uk_body_part_code ON rebuild_body_part ((CASE WHEN is_deleted = 0 THEN code ELSE NULL END));
 
+DROP TABLE IF EXISTS data_migration_history;
+CREATE TABLE data_migration_history (
+    migration_key VARCHAR(100) NOT NULL PRIMARY KEY,
+    applied_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='已完成的一次性数据迁移';
+
+DROP TABLE IF EXISTS rebuild_body_part_category;
+CREATE TABLE rebuild_body_part_category (
+    body_part_id   BIGINT      NOT NULL COMMENT '重建部位ID',
+    category_code  VARCHAR(20) NOT NULL COMMENT '项目分类字典编码（字典组13）',
+    PRIMARY KEY (body_part_id, category_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='部位允许的重建项目分类';
+
 
 -- ============================================================
 -- 重建项目表（rebuild_project）
@@ -1046,7 +1059,7 @@ CREATE TABLE order_main (
     -- ==================== 主键与编码 ====================
     id              BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键ID',
     order_code     VARCHAR(50)     NOT NULL COMMENT '订单编号',
-    public_order_code VARCHAR(12)  NOT NULL COMMENT '订单虚拟单号',
+    public_order_code VARCHAR(32)  NOT NULL COMMENT '订单虚拟单号',
 
     -- ==================== 订单类型 ====================
     order_type      TINYINT         NOT NULL COMMENT '订单类型：1-医疗器械，2-非医疗器械',
@@ -1162,7 +1175,7 @@ CREATE TABLE order_main (
     KEY idx_order_main_has_pending_cancel_apply (has_pending_cancel_apply)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='订单主表';
 CREATE UNIQUE INDEX uk_order_main_code ON order_main ((CASE WHEN is_deleted = 0 THEN order_code ELSE NULL END));
-CREATE UNIQUE INDEX uk_order_main_public_code ON order_main ((CASE WHEN is_deleted = 0 THEN public_order_code ELSE NULL END));
+CREATE UNIQUE INDEX uk_order_main_public_code ON order_main ((CASE WHEN is_deleted = 0 OR CHAR_LENGTH(public_order_code) = 15 THEN public_order_code ELSE NULL END));
 ALTER TABLE order_main ADD FULLTEXT INDEX ft_order_search (order_code, org_name, operator_name, hospital_name, patient_name);
 CREATE INDEX idx_order_classic_case ON order_main(is_classic_case, create_time DESC);
 
@@ -1428,7 +1441,8 @@ CREATE TABLE design_package_file (
     is_deleted      TINYINT         DEFAULT 0 COMMENT '是否删除（0=否，1=是）',
 
     PRIMARY KEY (id),
-    KEY idx_design_package_file_package_id (package_id)
+    KEY idx_design_package_file_package_id (package_id),
+    KEY idx_design_package_file_file_id (file_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='数据包内文件表';
 
 
@@ -1921,6 +1935,7 @@ CREATE TABLE production_record (
     KEY idx_status (status),
     KEY idx_print_device_status (print_device_id, status, is_deleted),
     KEY idx_production_batch_no (production_batch_no),
+    KEY idx_production_flow_card_url (flow_card_file_url),
     KEY idx_processing_center_id (processing_center_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='生产流转卡表';
 CREATE UNIQUE INDEX uk_record_no ON production_record ((CASE WHEN is_deleted = 0 THEN record_no ELSE NULL END));
@@ -1968,6 +1983,21 @@ CREATE TABLE production_product (
     KEY idx_record_status (production_record_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='生产产品记录表';
 CREATE UNIQUE INDEX uk_product_no ON production_product ((CASE WHEN is_deleted = 0 THEN product_no ELSE NULL END));
+
+DROP TABLE IF EXISTS production_product_model;
+CREATE TABLE production_product_model (
+    production_product_id BIGINT NOT NULL,
+    design_product_id BIGINT NOT NULL,
+    print_file_id BIGINT NOT NULL,
+    file_name VARCHAR(256) NOT NULL,
+    sort_order INT NOT NULL,
+    legacy_product_id BIGINT NULL,
+    legacy_product_no VARCHAR(50) NULL,
+    legacy_weight DECIMAL(10,2) NULL,
+    PRIMARY KEY (production_product_id, print_file_id),
+    UNIQUE KEY uk_legacy_product (legacy_product_id),
+    KEY idx_legacy_number (legacy_product_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 
 -- 工序记录表
@@ -2045,7 +2075,7 @@ CREATE TABLE order_modification_apply (
 
     -- ==================== 修改内容（双JSON存储）====================
     modification_content TEXT        NOT NULL COMMENT '修改内容（完整OrderModifyFullDTO的JSON，用于审核通过后执行）',
-    modification_diff    TEXT        COMMENT '变更差异（结构化差异JSON，用于审核界面展示）',
+    modification_diff    MEDIUMTEXT        COMMENT '变更差异（结构化差异JSON，用于审核界面展示）',
 
     -- ==================== 申请信息 ====================
     apply_user_id   BIGINT          NOT NULL COMMENT '申请人ID',

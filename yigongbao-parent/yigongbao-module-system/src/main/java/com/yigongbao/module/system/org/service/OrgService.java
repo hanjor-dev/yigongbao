@@ -106,7 +106,8 @@ public interface OrgService extends IService<OrgEntity> {
     /**
      * 导出机构列表为 Excel
      *
+     * @param orgTypes 选中的机构类型编码
      * @param response HTTP 响应
      */
-    void exportOrgs(HttpServletResponse response);
+    void exportOrgs(List<String> orgTypes, HttpServletResponse response);
 }

@@ -12,6 +12,8 @@ import com.yigongbao.flow.enums.FlowStatusEnum;
 import com.yigongbao.module.production.enums.ProductStatusEnum;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper.ModelFile;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import com.yigongbao.module.production.record.service.IProductionRecordService;
@@ -32,6 +34,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -44,6 +47,7 @@ class WarehouseServiceImplTest {
     @Mock private OrderMainMapper orderMainMapper;
     @Mock private FlowStatusColorResolver flowStatusColorResolver;
     @Mock private ProductionProductMapper productMapper;
+    @Mock private ProductionProductModelMapper productModelMapper;
     @Mock private ProductionRecordMapper recordMapper;
     @Mock private IProductionRecordService recordService;
 
@@ -51,18 +55,42 @@ class WarehouseServiceImplTest {
     private WarehouseServiceImpl warehouseService;
 
     @Test
+    void detailCountsPiecesAndListsTheirModelsIndividually() {
+        when(recordMapper.selectById(10L)).thenReturn(record(10L, FlowStatusEnum.PENDING_WAREHOUSE_IN, 100L));
+        when(orderMainMapper.selectById(100L)).thenReturn(new OrderMainEntity());
+        var first = product(1L, 10L, ProductStatusEnum.PENDING_WAREHOUSE_IN);
+        var second = product(2L, 10L, ProductStatusEnum.WAREHOUSED);
+        second.setFileName("legacy.stl");
+        when(productMapper.selectList(any())).thenReturn(List.of(first, second));
+        when(productModelMapper.listFilesForRecord(10L)).thenReturn(List.of(
+                new ModelFile(1L, "main.stl"), new ModelFile(1L, "a.stl"), new ModelFile(1L, "b.stl")));
+
+        var detail = warehouseService.getWarehouseDetail(10L);
+
+        assertEquals(2, detail.getTotalCount());
+        assertEquals(1, detail.getPendingWarehouseInCount());
+        assertEquals(1, detail.getWarehousedCount());
+        assertEquals(List.of("main.stl", "a.stl", "b.stl"), detail.getProducts().getFirst().getModelFileNames());
+        assertEquals(List.of("legacy.stl"), detail.getProducts().getLast().getModelFileNames());
+    }
+
+    @Test
     void detailResolvesUdiPerCardOnTheSameOrder() {
         OrderMainEntity order = new OrderMainEntity();
         order.setProvideUdi(1);
         var medical = record(10L, FlowStatusEnum.WAREHOUSED, 100L);
         medical.setOrderType(1);
+        medical.setOrderCode("REAL-009");
+        order.setPublicOrderCode("PUBLIC-009");
         var processing = record(20L, FlowStatusEnum.WAREHOUSED, 100L);
         processing.setOrderType(2);
         when(recordMapper.selectById(10L)).thenReturn(medical);
         when(recordMapper.selectById(20L)).thenReturn(processing);
         when(orderMainMapper.selectById(100L)).thenReturn(order);
 
-        assertEquals(1, warehouseService.getWarehouseDetail(10L).getProvideUdi());
+        var detail = warehouseService.getWarehouseDetail(10L);
+        assertEquals("PUBLIC-009", detail.getOrderCode());
+        assertEquals(1, detail.getProvideUdi());
         assertEquals(0, warehouseService.getWarehouseDetail(20L).getProvideUdi());
     }
 

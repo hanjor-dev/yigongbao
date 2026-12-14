@@ -190,4 +190,22 @@ class OperationLogServiceImplTest {
         assertEquals(testEntity.getIp(), vo.getIp());
         assertEquals(testEntity.getRealName(), vo.getRealName());
     }
+    @Test
+    void projectsOrderNumbersWithoutChangingAuditEvidence() {
+        testEntity.setDescription("查看订单20261202000001");
+        testEntity.setRequestParams("{\"orderCode\":\"20261202000001\"}");
+        Page<OperationLogEntity> page = new Page<>(1, 10);
+        page.setRecords(Collections.singletonList(testEntity));
+        when(operationLogMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class))).thenReturn(page);
+        when(operationLogMapper.findOrderNumbers(any())).thenReturn(java.util.List.of(
+                new OperationLogMapper.OrderNumber("20261202000001", "PUBLIC")));
+        OperationLogQueryDTO query = new OperationLogQueryDTO();
+        query.setPageNum(1);
+        query.setPageSize(10);
+        var row = operationLogService.pageLogs(query).getRecords().get(0);
+        assertEquals("查看订单PUBLIC", row.getDescription());
+        assertTrue(row.getRequestParams().contains("PUBLIC"));
+        assertTrue(testEntity.getRequestParams().contains("20261202000001"));
+    }
+
 }

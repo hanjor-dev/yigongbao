@@ -99,12 +99,18 @@ class OrderMainServiceImplListOrdersTest {
     @Test
     void buildOrderListSnapshot_shouldReuseListAssemblyWithoutUserDataScope() {
         OrderMainEntity order = buildEntity(7L);
+        order.setOrderCode("REAL");
+        order.setPublicOrderCode("PUBLIC");
         OrderListVO expected = buildVO(7L);
+        expected.setOrderCode("PUBLIC");
+        expected.setPublicOrderCode("PUBLIC");
         when(orderQueryHelper.toOrderListVO(order)).thenReturn(expected);
 
         OrderListVO actual = orderMainService.buildOrderListSnapshot(order);
 
         assertThat(actual).isSameAs(expected);
+        assertThat(actual.getOrderCode()).isEqualTo("REAL");
+        assertThat(actual.getPublicOrderCode()).isEqualTo("PUBLIC");
         verify(orderQueryHelper).fillRebuildProjectList(List.of(expected));
         verify(orderConvert).fillAuditInfo(order, expected);
         verify(orderQueryHelper, never()).getCurrentUserId();
@@ -383,7 +389,8 @@ class OrderMainServiceImplListOrdersTest {
             orderMainService.listOrders(dto);
 
             verify(orderMainMapper).selectPage(any(), captor.capture());
-            assertThat(captor.getValue().getSqlSegment()).contains("doctorName");
+            assertThat(captor.getValue().getSqlSegment()).contains("doctorName", "publicOrderCode")
+                    .doesNotContain(" orderCode LIKE");
         }
 
         @Test

@@ -200,7 +200,7 @@ public class OrgController {
             businessType = OperationTypeEnum.EXPORT,
             operation = "导出机构列表"
     )
-    public void export(HttpServletResponse response) {
-        orgService.exportOrgs(response);
+    public void export(@RequestParam("orgTypes") List<String> orgTypes, HttpServletResponse response) {
+        orgService.exportOrgs(orgTypes, response);
     }
 }

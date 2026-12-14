@@ -36,6 +36,8 @@ import com.yigongbao.module.production.process.entity.ProductionProcessEntity;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper.ModelFile;
 import com.yigongbao.module.production.record.dto.ProductionRecordPageDTO;
 import com.yigongbao.module.production.record.dto.SaveProductionColumnConfigDTO;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
@@ -98,9 +100,11 @@ class ProductionRecordServiceImplTest {
     @Mock private com.yigongbao.module.design.mapper.ProcessingApplicationDocumentMapper applicationDocumentMapper;
     @Mock private DesignPackageFileMapper designPackageFileMapper;
     @Mock private OrderMainMapper orderMainMapper;
+    @Mock private com.yigongbao.module.order.mapper.OrderModificationApplyMapper modificationApplies;
     @Mock private com.yigongbao.module.order.helper.OrderQueryHelper orderQueryHelper;
     @Mock private DeviceMapper deviceMapper;
     @Mock private ProductionProductMapper productMapper;
+    @Mock private ProductionProductModelMapper productModelMapper;
     @Mock private ProductionProcessMapper processMapper;
     @Mock private FlowFacade flowFacade;
     @Mock private FlowStatusColorResolver flowStatusColorResolver;
@@ -125,6 +129,12 @@ class ProductionRecordServiceImplTest {
         Field f = ServiceImpl.class.getDeclaredField("baseMapper");
         f.setAccessible(true);
         f.set(recordService, recordMapper);
+        lenient().when(recordMapper.findOrderIdForCard(1L)).thenReturn(10L);
+        lenient().when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
+        lenient().when(fileService.generateDownloadUrl("https://file/package.zip", "YG000001-001.zip"))
+                .thenReturn("https://file/signed-package");
+        lenient().when(orderMainMapper.selectById(10L)).thenReturn(order(10L, 1));
+        lenient().when(orderMainMapper.selectByIdForUpdate(10L)).thenReturn(order(10L, ProductionConstants.ORDER_TYPE_MEDICAL));
         lenient().when(recordMapper.selectLatestDispatchedAppendId(anyLong())).thenReturn(null);
         PrinterAvailabilityService realAvailabilityService = new PrinterAvailabilityService();
         lenient().when(availabilityService.toPrinterVOs(any())).thenAnswer(invocation ->
@@ -158,9 +168,50 @@ class ProductionRecordServiceImplTest {
 
     // ---- getRecordDetail ----
 
+    @Mock private com.yigongbao.module.design.mapper.DesignInstructionMapper designInstructionMapper;
+    @Mock private com.yigongbao.module.design.mapper.DesignDrawingMapper designDrawingMapper;
+
+    @ParameterizedTest
+    @CsvSource({"pdf,application/pdf", "xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"})
+    void cardDocumentsKeepRegisteredFormatAndDisplayName(String extension, String mime) {
+        var card = record(1L, 10L, 3030);
+        card.setProcessingCenterId(88L);
+        card.setDesignPackageId(1L);
+        when(recordMapper.selectDetailById(1L)).thenReturn(card);
+        var manual = new com.yigongbao.module.design.entity.DesignInstructionEntity();
+        manual.setTemplateFileId("current");
+        manual.setTemplateFileUrl("https://file/object");
+        manual.setSourceType("MANUAL");
+        when(designInstructionMapper.selectOne(any())).thenReturn(manual);
+        var drawing = new com.yigongbao.module.design.entity.DesignDrawingEntity();
+        drawing.setTemplateFileId("previous");
+        drawing.setRevisedFileId("current");
+        drawing.setRevisedFileUrl("https://file/object");
+        when(designDrawingMapper.selectOne(any())).thenReturn(drawing);
+        var metadata = new com.yigongbao.module.basic.file.vo.FileVO();
+        metadata.setFileName("修订-ORD-001." + extension);
+        metadata.setFileExt(extension);
+        metadata.setFileType(mime);
+        metadata.setFileUrl("https://file/object");
+        when(fileService.getMetadataByUrl("https://file/object")).thenReturn(metadata);
+        String expectedName = "修订-YG000001." + extension;
+        when(fileService.generateDownloadUrl("https://file/object", expectedName)).thenReturn("https://file/download");
+        try (var stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            var detail = recordService.getRecordDetail(1L);
+            for (var file : List.of(detail.getInstructionFile(), detail.getDrawingFile())) {
+                assertEquals(expectedName, file.getFileName());
+                assertEquals(mime, file.getFileType());
+                assertEquals(extension, file.getFileExt());
+                assertEquals("https://file/object", file.getFileUrl());
+                assertEquals("https://file/download", file.getDownloadUrl());
+            }
+        }
+    }
+
     @Test
     void getRecordDetail_recordNotFound_throwsException() {
-        when(recordMapper.selectById(99L)).thenReturn(null);
+        when(recordMapper.selectDetailById(99L)).thenReturn(null);
         assertEquals(ErrorCodeEnum.PRODUCTION_RECORD_NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class, () -> recordService.getRecordDetail(99L)).getCode());
     }
@@ -182,8 +233,10 @@ class ProductionRecordServiceImplTest {
         record.setOrderType(cardType);
         OrderMainEntity order = order(10L, ProductionConstants.ORDER_TYPE_MEDICAL);
         order.setProvideUdi(orderUdi);
+        order.setPublicOrderCode("PUBLIC-007");
+        record.setOrderCode("REAL");
         when(orderMainMapper.selectById(10L)).thenReturn(order);
-        when(recordMapper.selectById(1L)).thenReturn(record);
+        when(recordMapper.selectDetailById(1L)).thenReturn(record);
         when(productMapper.selectList(any())).thenReturn(List.of(product));
 
         record.setProcessingCenterId(88L);
@@ -196,9 +249,38 @@ class ProductionRecordServiceImplTest {
         assertNotNull(vo);
         assertEquals("REC-001", vo.getRecordNo());
         assertEquals(expectedUdi, vo.getProvideUdi());
+        assertEquals("PUBLIC-007", vo.getOrderCode());
         assertEquals("PRODUCT-UDI", vo.getProducts().get(0).getUdiCode());
         assertEquals(1, vo.getProducts().size());
         assertEquals(new BigDecimal("12.35"), vo.getProducts().get(0).getWeight());
+    }
+
+    @Test
+    void recordDetailGroupsOrderedModelsByProductAndFallsBackToLegacyFile() {
+        var card = new ProductionRecordEntity();
+        card.setId(1L);
+        card.setOrderId(10L);
+        card.setProcessingCenterId(88L);
+        var guide = new ProductionProductEntity();
+        guide.setId(71L);
+        guide.setFileName("定位导板.stl");
+        var legacy = new ProductionProductEntity();
+        legacy.setId(72L);
+        legacy.setFileName("截骨导板.stl");
+        when(recordMapper.selectDetailById(1L)).thenReturn(card);
+        when(productMapper.selectList(any())).thenReturn(List.of(guide, legacy));
+        when(productModelMapper.listFilesForRecord(1L)).thenReturn(List.of(
+                new ModelFile(71L, "定位导板.stl"), new ModelFile(71L, "槽10.stl")));
+
+        try (var stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            var products = recordService.getRecordDetail(1L).getProducts();
+            assertEquals(2, products.size());
+            assertEquals(List.of("定位导板.stl", "槽10.stl"),
+                    products.get(0).getModelFileNames());
+            assertEquals(List.of("截骨导板.stl"),
+                    products.get(1).getModelFileNames());
+        }
     }
 
     @Test
@@ -222,8 +304,8 @@ class ProductionRecordServiceImplTest {
         card.setProcessingApplicationId(40L);
         card.setDesignPackageId(50L);
         card.setProcessingCenterId(9L);
-        when(recordMapper.selectById(1L)).thenReturn(card);
-        when(recordMapper.selectOne(any(), anyBoolean())).thenReturn(card);
+        when(recordMapper.selectDetailById(1L)).thenReturn(card);
+        when(recordMapper.selectDetailByRecordNo("REC-1")).thenReturn(card);
         when(designPackageMapper.selectById(50L)).thenReturn(pkg(50L, 10L));
         var order = order(10L, 2);
         order.setCenterId(9L);
@@ -298,7 +380,8 @@ class ProductionRecordServiceImplTest {
         record.setId(2L);
         record.setOrderId(20L);
         record.setFlowCardFileUrl("/latest-flow-card.xlsx");
-        when(recordMapper.selectById(2L)).thenReturn(record);
+        when(orderMainMapper.selectById(20L)).thenReturn(order(20L, 1));
+        when(recordMapper.selectDetailById(2L)).thenReturn(record);
         when(productMapper.selectList(any())).thenReturn(Collections.emptyList());
 
         record.setProcessingCenterId(88L);
@@ -440,6 +523,48 @@ class ProductionRecordServiceImplTest {
     }
 
     @Test
+    void regeneratesFlowCardWithOrderedModelsAndOneQuantityPerFinishedProduct() throws Exception {
+        var card = flowCardRecord(41L, 88L);
+        card.setFlowCardFileUrl("/old-flow-card.xlsx");
+        card.setTotalProductCount(2);
+        var multi = new ProductionProductEntity();
+        multi.setId(71L);
+        multi.setProductNo("NO-1");
+        multi.setFileName("folder/髋骨.stl");
+        var legacy = new ProductionProductEntity();
+        legacy.setId(72L);
+        legacy.setProductNo("NO-2");
+        legacy.setFileName("old/导板.stl");
+        when(recordMapper.selectById(41L)).thenReturn(card);
+        when(productMapper.selectList(any())).thenReturn(List.of(multi, legacy));
+        when(productModelMapper.listFilesForRecord(41L)).thenReturn(List.of(
+                new ModelFile(71L, "folder/ORD-001-髋骨.stl"), new ModelFile(71L, "nested/股骨.v2.stl")));
+        when(flowCardExcelBuilder.build(any())).thenCallRealMethod();
+        var newFile = new com.yigongbao.module.basic.file.vo.FileVO();
+        newFile.setFileUrl("/new-flow-card.xlsx");
+        when(fileService.uploadBytes(any(), anyString(), anyString())).thenReturn(newFile);
+
+        assertEquals(newFile.getFileUrl(), recordService.generateFlowCardExcel(41L).getFileUrl());
+        var uploaded = ArgumentCaptor.forClass(byte[].class);
+        verify(fileService).uploadBytes(uploaded.capture(), anyString(), anyString());
+        try (var workbook = new org.apache.poi.xssf.usermodel.XSSFWorkbook(
+                new java.io.ByteArrayInputStream(uploaded.getValue()))) {
+            var sheet = workbook.getSheetAt(0);
+            assertEquals("YG000001-001", sheet.getRow(2).getCell(2).getStringCellValue());
+            assertEquals("2", sheet.getRow(2).getCell(5).getStringCellValue());
+            assertEquals("YG000001-髋骨", sheet.getRow(16).getCell(5).getStringCellValue());
+            assertEquals("股骨.v2", sheet.getRow(17).getCell(5).getStringCellValue());
+            assertEquals("导板", sheet.getRow(18).getCell(5).getStringCellValue());
+            assertEquals("NO-1", sheet.getRow(16).getCell(0).getStringCellValue());
+            assertEquals("1", sheet.getRow(16).getCell(4).getStringCellValue());
+            assertEquals("NO-2", sheet.getRow(18).getCell(0).getStringCellValue());
+            assertEquals("1", sheet.getRow(18).getCell(4).getStringCellValue());
+            assertTrue(sheet.getMergedRegions().stream().anyMatch(r -> r.formatAsString().equals("E17:E18")));
+            sheet.validateMergedRegions();
+        }
+    }
+
+    @Test
     void generateFlowCardExcel_prefersAssignedProcessDeviceNo_withoutFallbackQuery() throws Exception {
         ProductionRecordEntity record = flowCardRecord(1L, 88L);
         ProductionProcessEntity process = process("print", "ASSIGNED-PRINTER", null);
@@ -465,8 +590,8 @@ class ProductionRecordServiceImplTest {
         verify(deviceMapper).selectOne(queryCaptor.capture());
         LambdaQueryWrapper<DeviceEntity> query = queryCaptor.getValue();
         assertThat(query.getSqlSegment()).contains("LIMIT 1");
-        assertThat(query.getSqlSelect()).contains("deviceId");
-        assertThat(query.getSqlSegment()).contains("centerId", "deviceType");
+        assertThat(query.getSqlSelect().replace("_", "")).containsIgnoringCase("deviceId");
+        assertThat(query.getSqlSegment().replace("_", "")).containsIgnoringCase("centerId").containsIgnoringCase("deviceType");
     }
 
     @Test
@@ -498,8 +623,8 @@ class ProductionRecordServiceImplTest {
         assertEquals("AIR-88", context.getProcesses().get(0).getSecondaryDeviceNo());
         ArgumentCaptor<LambdaQueryWrapper<DeviceEntity>> queryCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
         verify(deviceMapper).selectOne(queryCaptor.capture());
-        assertThat(queryCaptor.getValue().getSqlSegment())
-                .contains("centerId", "deviceType")
+        assertThat(queryCaptor.getValue().getSqlSegment().replace("_", ""))
+                .containsIgnoringCase("centerId").containsIgnoringCase("deviceType")
                 .doesNotContain(DeviceTypeEnum.DRYER.getCode());
     }
 
@@ -528,8 +653,8 @@ class ProductionRecordServiceImplTest {
         assertEquals(5, queries.size());
         queries.forEach(query -> {
             assertThat(query.getSqlSegment()).contains("LIMIT 1");
-            assertThat(query.getSqlSelect()).contains("deviceId");
-            assertThat(query.getSqlSegment()).contains("centerId", "deviceType");
+            assertThat(query.getSqlSelect().replace("_", "")).containsIgnoringCase("deviceId");
+            assertThat(query.getSqlSegment().replace("_", "")).containsIgnoringCase("centerId").containsIgnoringCase("deviceType");
         });
         assertNull(ReflectionTestUtils.invokeMethod(
                 recordService, "getFlowCardDeviceType", "print"));
@@ -679,6 +804,7 @@ class ProductionRecordServiceImplTest {
         when(recordMapper.selectById(101L)).thenReturn(record);
         when(productMapper.selectList(any())).thenReturn(Collections.emptyList());
         when(processMapper.selectList(any())).thenReturn(Collections.emptyList());
+        when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 201L));
         when(orderMainMapper.selectById(201L)).thenReturn(order(201L, ProductionConstants.ORDER_TYPE_MEDICAL));
         when(flowCardExcelBuilder.build(any())).thenReturn(new byte[] {1});
         when(fileService.uploadBytes(any(), anyString(), anyString()))
@@ -756,8 +882,7 @@ class ProductionRecordServiceImplTest {
 
     @Test
     void getByRecordNo_notFound_throwsException() {
-        when(recordMapper.selectOne(any())).thenReturn(null);
-        when(recordMapper.selectOne(any(), anyBoolean())).thenReturn(null);
+        when(recordMapper.selectDetailByRecordNo("REC-X")).thenReturn(null);
         assertEquals(ErrorCodeEnum.PRODUCTION_RECORD_NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class, () -> recordService.getByRecordNo("REC-X")).getCode());
     }
@@ -770,9 +895,7 @@ class ProductionRecordServiceImplTest {
         record.setFlowCardFileUrl("/flow-card.xlsx");
         record.setFlowCardGenerateTime(java.time.LocalDateTime.now());
         record.setContentUpdateTime(record.getFlowCardGenerateTime());
-        when(recordMapper.selectOne(any())).thenReturn(record);
-        when(recordMapper.selectOne(any(), anyBoolean())).thenReturn(record);
-        when(recordMapper.selectById(5L)).thenReturn(record);
+        when(recordMapper.selectDetailByRecordNo("REC-005")).thenReturn(record);
         when(productMapper.selectList(any())).thenReturn(Collections.emptyList());
 
         record.setProcessingCenterId(88L);
@@ -972,18 +1095,32 @@ class ProductionRecordServiceImplTest {
         assertEquals("data:image/png;base64,abc", recordService.getQrCodeUrl(1L));
     }
 
+    @Test
+    void firstClaimLocksParentBeforeChangingCard() {
+        prepareDownloadClaim(productionWorker(1L, 88L, "生产中心A"));
+        when(recordMapper.update(isNull(), any())).thenReturn(1);
+        when(orderMainMapper.update(isNull(), any())).thenReturn(1);
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            mockStp(stp);
+            recordService.downloadDataPackage(1L);
+        }
+        var locks = inOrder(orderMainMapper, recordMapper);
+        locks.verify(orderMainMapper).selectByIdForUpdate(10L);
+        locks.verify(recordMapper).update(isNull(), any());
+    }
+
     // ---- downloadDataPackage ----
 
     @Test
     void downloadDataPackage_success_persistsProducerAndProcessingCenterSnapshot() {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.DESIGN_COMPLETED.getValue());
         record.setDesignPackageId(1L);
-        when(recordMapper.selectOne(any())).thenReturn(record);
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
         when(recordMapper.update(isNull(), any())).thenReturn(1);
         when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
         OrderMainEntity order = order(10L, ProductionConstants.ORDER_TYPE_MEDICAL);
         order.setStatus(FlowStatusEnum.DESIGN_COMPLETED.getValue());
-        when(orderMainMapper.selectById(10L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(10L)).thenReturn(order);
         when(orderMainMapper.update(isNull(), any())).thenReturn(1);
         when(userMapper.selectById(1L)).thenReturn(productionWorker(1L, 88L, "生产中心A"));
         when(flowFacade.getAvailableActions(10L)).thenReturn(List.of("OTHER_ACTION"));
@@ -1102,20 +1239,23 @@ class ProductionRecordServiceImplTest {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.PENDING_PRINT.getValue());
         record.setProcessingCenterId(88L);
         record.setDesignPackageId(1L);
-        when(recordMapper.selectOne(any())).thenReturn(record);
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
 
         DesignPackageEntity designPackage = pkg(1L, 10L);
-        designPackage.setFileUrl("https://file/package.zip");
+        designPackage.setFileUrl("https://file/ORD-001/package.zip");
+        designPackage.setFileId("package-file-id");
+        when(fileService.createDisplayUrl("package-file-id", "https://file/ORD-001/package.zip", "YG000001-001.zip"))
+                .thenReturn("/files/display/opaque-token");
         when(designPackageMapper.selectById(1L)).thenReturn(designPackage);
 
         OrderMainEntity order = order(10L, ProductionConstants.ORDER_TYPE_MEDICAL);
         order.setStatus(FlowStatusEnum.PENDING_PRINT.getValue());
-        when(orderMainMapper.selectById(10L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(10L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             mockStp(stp);
 
-            assertEquals("https://file/package.zip", recordService.downloadDataPackage(1L));
+            assertEquals("/files/display/opaque-token", recordService.downloadDataPackage(1L));
         }
 
         verify(recordMapper, never()).update(any(), any());
@@ -1128,9 +1268,9 @@ class ProductionRecordServiceImplTest {
     void downloadDataPackage_cancelledRecordDoesNotUseRedownloadBranch() {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.CANCELLED.getValue());
         record.setDesignPackageId(1L);
-        when(recordMapper.selectOne(any())).thenReturn(record);
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
         when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
-        when(orderMainMapper.selectById(10L)).thenReturn(order(10L, ProductionConstants.ORDER_TYPE_MEDICAL));
+        when(orderMainMapper.selectByIdForUpdate(10L)).thenReturn(order(10L, ProductionConstants.ORDER_TYPE_MEDICAL));
         when(userMapper.selectById(1L)).thenReturn(productionWorker(1L, 88L, "生产中心A"));
         when(recordMapper.update(isNull(), any())).thenReturn(0);
 
@@ -1163,7 +1303,7 @@ class ProductionRecordServiceImplTest {
 
     @Test
     void downloadDataPackage_designPackageNotFound_throwsException() {
-        when(recordMapper.selectOne(any())).thenReturn(record(1L, 10L, FlowStatusEnum.DESIGN_COMPLETED.getValue()));
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record(1L, 10L, FlowStatusEnum.DESIGN_COMPLETED.getValue()));
         when(designPackageMapper.selectById(1L)).thenReturn(null);
         assertEquals(ErrorCodeEnum.DESIGN_PACKAGE_NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class, () -> recordService.downloadDataPackage(1L)).getCode());
@@ -1173,9 +1313,9 @@ class ProductionRecordServiceImplTest {
     void downloadDataPackage_orderNotFound_throwsException() {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.DESIGN_COMPLETED.getValue());
         record.setDesignPackageId(1L);
-        when(recordMapper.selectOne(any())).thenReturn(record);
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
         when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
-        when(orderMainMapper.selectById(10L)).thenReturn(null);
+        when(orderMainMapper.selectByIdForUpdate(10L)).thenReturn(null);
         assertEquals(ErrorCodeEnum.ORDER_NOT_FOUND.getCode(),
                 assertThrows(BusinessException.class, () -> recordService.downloadDataPackage(1L)).getCode());
     }
@@ -1185,7 +1325,7 @@ class ProductionRecordServiceImplTest {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.PENDING_PRINT.getValue());
         record.setProcessingCenterId(88L);
         record.setDesignPackageId(1L);
-        when(recordMapper.selectOne(any())).thenReturn(record);
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
         when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -1204,7 +1344,7 @@ class ProductionRecordServiceImplTest {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.PENDING_PRINT.getValue());
         record.setProcessingCenterId(88L);
         record.setDesignPackageId(1L);
-        when(recordMapper.selectOne(any())).thenReturn(record);
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
         when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -1642,7 +1782,10 @@ class ProductionRecordServiceImplTest {
         DesignPackageEntity p = new DesignPackageEntity();
         p.setId(id);
         p.setOrderId(orderId);
-        p.setPackageCode("PKG-001");
+        p.setPackageCode("ORD-001-001");
+        p.setFileName("ORD-001-001.zip");
+        p.setPackageSeq(1);
+        p.setFileUrl("https://file/package.zip");
         return p;
     }
 
@@ -1650,6 +1793,7 @@ class ProductionRecordServiceImplTest {
         OrderMainEntity o = new OrderMainEntity();
         o.setId(id);
         o.setOrderCode("ORD-001");
+        o.setPublicOrderCode("YG000001");
         o.setOrderType(orderType);
         return o;
     }
@@ -1658,12 +1802,13 @@ class ProductionRecordServiceImplTest {
         ProductionRecordEntity r = new ProductionRecordEntity();
         r.setId(id);
         r.setOrderId(orderId);
+        r.setDesignPackageId(1L);
         r.setStatus(status);
         return r;
     }
 
     private Object queryParamByColumn(LambdaQueryWrapper<DeviceEntity> query, String column) {
-        String sqlSegment = query.getSqlSegment();
+        String sqlSegment = query.getSqlSegment().replace("_", "");
         Matcher matcher = Pattern.compile("(?i)(?:`)?" + Pattern.quote(column)
                 + "(?:`)?\\s*=\\s*#\\{ew\\.paramNameValuePairs\\.([^}]+)}")
                 .matcher(sqlSegment);
@@ -1716,11 +1861,11 @@ class ProductionRecordServiceImplTest {
     private void prepareDownloadClaim(UserEntity currentUser) {
         ProductionRecordEntity record = record(1L, 10L, FlowStatusEnum.DESIGN_COMPLETED.getValue());
         record.setDesignPackageId(1L);
-        when(recordMapper.selectOne(any())).thenReturn(record);
+        when(recordMapper.selectByIdForUpdate(1L)).thenReturn(record);
         when(designPackageMapper.selectById(1L)).thenReturn(pkg(1L, 10L));
         OrderMainEntity order = order(10L, ProductionConstants.ORDER_TYPE_MEDICAL);
         order.setStatus(FlowStatusEnum.DESIGN_COMPLETED.getValue());
-        when(orderMainMapper.selectById(10L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(10L)).thenReturn(order);
         when(userMapper.selectById(1L)).thenReturn(currentUser);
         when(flowFacade.getAvailableActions(10L)).thenReturn(List.of("OTHER_ACTION"));
     }

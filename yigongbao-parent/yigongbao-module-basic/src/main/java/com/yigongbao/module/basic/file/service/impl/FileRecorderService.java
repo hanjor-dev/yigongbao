@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yigongbao.module.basic.file.entity.FileDetail;
 import com.yigongbao.module.basic.file.entity.FilePartDetail;
 import com.yigongbao.module.basic.file.mapper.FileDetailMapper;
+import com.yigongbao.module.basic.file.mapper.FileDetailMapper.FileOrder;
 import com.yigongbao.module.basic.file.service.FileService;
 import com.yigongbao.module.basic.file.vo.FileVO;
 import lombok.RequiredArgsConstructor;
@@ -25,8 +26,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.util.Map;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 文件记录服务
@@ -172,6 +177,71 @@ public class FileRecorderService extends ServiceImpl<FileDetailMapper, FileDetai
             return null;
         }
         return baseMapper.selectById(id);
+    }
+
+    private static final int OWNER_BATCH_SIZE = 500;
+
+    public String downloadName(FileDetail detail) {
+        if (!isOrderFileType(detail.getObjectType())) return detail.getOriginalFilename();
+        return downloadNames(List.of(detail)).get(detail.getId());
+    }
+
+    Map<String, String> downloadNames(List<FileDetail> details) {
+        Map<String, String> names = new HashMap<>();
+        var orderFiles = details.stream().filter(file -> isOrderFileType(file.getObjectType()))
+                .collect(Collectors.groupingBy(FileDetail::getObjectType));
+        orderFiles.forEach((kind, files) -> {
+            for (int start = 0; start < files.size(); start += OWNER_BATCH_SIZE) {
+                var batch = files.subList(start, Math.min(start + OWNER_BATCH_SIZE, files.size()));
+                resolveDownloadNames(kind, batch, names);
+            }
+        });
+        return names;
+    }
+
+    private void resolveDownloadNames(String kind, List<FileDetail> files, Map<String, String> names) {
+        List<String> ids = files.stream().map(FileDetail::getId).toList();
+        Map<String, Set<FileOrder>> owners = baseMapper.selectFileOrders(ids, kind).stream()
+                .collect(Collectors.groupingBy(FileOrder::fileKey, Collectors.toSet()));
+        if ("10.8".equals(kind)) {
+            // 文件记录中的 URL 来自存储登记；对象键区分大小写，数据库排序规则可能忽略大小写。
+            var byUrl = files.stream().filter(file -> StrUtil.isNotBlank(file.getUrl()))
+                    .collect(Collectors.groupingBy(FileDetail::getUrl));
+            if (!byUrl.isEmpty()) {
+                for (FileOrder card : baseMapper.selectFlowCardOrders(List.copyOf(byUrl.keySet()))) {
+                    for (FileDetail file : byUrl.getOrDefault(card.fileKey(), List.of())) {
+                        owners.computeIfAbsent(file.getId(), ignored -> new HashSet<>()).add(card.forFile(file.getId()));
+                    }
+                }
+            }
+        }
+        for (FileDetail file : files) {
+            names.put(file.getId(), downloadName(file, owners.getOrDefault(file.getId(), Set.of())));
+        }
+    }
+
+    private String downloadName(FileDetail detail, Set<FileOrder> owners) {
+        String original = detail.getOriginalFilename();
+        String extension = detail.getExt() == null || detail.getExt().isBlank() ? "" : "." + detail.getExt();
+        if (owners.size() != 1) return "download" + extension;
+        var owner = owners.iterator().next();
+        if (owner.publicCode() == null || owner.publicCode().isBlank()) return "download" + extension;
+        if ("10.4".equals(detail.getObjectType())) {
+            String stored = owner.packageCode();
+            int dash = stored == null ? -1 : stored.lastIndexOf('-');
+            String prefix = dash < 1 ? "" : stored.substring(0, dash);
+            String code = com.yigongbao.common.util.OrderDisplayCodes.packageCode(owner.publicCode(),
+                    prefix.equals(owner.realCode()) || prefix.equals(owner.publicCode()) ? stored : null, owner.packageSeq());
+            return (code == null ? "download" : code) + extension;
+        }
+        return com.yigongbao.common.util.OrderDisplayCodes.fileName(original, owner.realCode(), owner.publicCode());
+    }
+
+    private static final java.util.Set<String> ORDER_FILE_TYPES = java.util.Set.of(
+            "10.1", "10.2", "10.3", "10.4", "10.5", "10.6", "10.7", "10.8", "10.18", "10.19", "10.20", "10.21", "10.22");
+
+    static boolean isOrderFileType(String kind) {
+        return kind != null && ORDER_FILE_TYPES.contains(kind);
     }
 
     /**

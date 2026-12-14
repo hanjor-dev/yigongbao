@@ -1,11 +1,14 @@
 package com.yigongbao.module.production.warehouse.service.impl;
 
+import com.yigongbao.module.production.helper.ProductionDisplay;
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yigongbao.common.enums.ErrorCodeEnum;
@@ -19,6 +22,7 @@ import com.yigongbao.flow.service.FlowStatusColorResolver;
 import com.yigongbao.module.production.enums.ProductStatusEnum;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
 import com.yigongbao.module.production.product.vo.ProductionProductVO;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
@@ -61,7 +65,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class WarehouseServiceImpl implements IWarehouseService {
 
+    private final com.yigongbao.module.design.mapper.DesignPackageMapper designPackageMapper;
     private final ProductionProductMapper productMapper;
+    private final ProductionProductModelMapper productModelMapper;
     private final ProductionRecordMapper recordMapper;
     private final IProductionRecordService recordService;
     private final UserService userService;
@@ -82,6 +88,7 @@ public class WarehouseServiceImpl implements IWarehouseService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public IPage<WarehouseRecordVO> listWarehouse(ListWarehouseDTO dto) {
         dto.setWarehouseInTimeEnd(toExclusiveEndTime(dto.getWarehouseInTimeEnd()));
         dto.setWarehouseOutTimeEnd(toExclusiveEndTime(dto.getWarehouseOutTimeEnd()));
@@ -149,10 +156,12 @@ public class WarehouseServiceImpl implements IWarehouseService {
         }
 
         WarehouseColumnConfigVO configVO = new WarehouseColumnConfigVO();
+        configVO.extensions().putAll(dto.extensions());
         if (dto.getColumns() != null) {
             List<WarehouseColumnConfigVO.ColumnItemVO> columnItems = dto.getColumns().stream()
                     .map(item -> {
                         WarehouseColumnConfigVO.ColumnItemVO column = new WarehouseColumnConfigVO.ColumnItemVO();
+                        column.extensions().putAll(item.extensions());
                         column.setField(item.getField());
                         column.setLabel(item.getLabel());
                         column.setVisible(item.getVisible());
@@ -163,17 +172,28 @@ public class WarehouseServiceImpl implements IWarehouseService {
                     }).collect(Collectors.toList());
             configVO.setColumns(columnItems);
         }
+        configVO.retainExtensions(user.getWarehouseColumnSettings(),
+                source -> objectMapper.readValue(source, WarehouseColumnConfigVO.class));
         configVO = mergeWithDefault(configVO, getSystemDefaultColumnConfig());
         configVO.setVersion(ColumnConfigConstants.CURRENT_VERSION);
 
         try {
-            user.setWarehouseColumnSettings(objectMapper.writeValueAsString(configVO));
-            userService.updateById(user);
+            UserEntity patch = new UserEntity();
+            patch.setId(currentUserId);
+            patch.setWarehouseColumnSettings(objectMapper.writeValueAsString(configVO));
+            userService.updateById(patch);
             log.info("保存仓储列配置成功: userId={}", currentUserId);
         } catch (JsonProcessingException e) {
             log.error("序列化仓储列配置失败: userId={}", currentUserId, e);
             throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR);
         }
+    }
+
+    @Override
+    public void resetColumnConfig() {
+        userService.update(new LambdaUpdateWrapper<UserEntity>()
+                .eq(UserEntity::getId, StpUtil.getLoginIdAsLong())
+                .set(UserEntity::getWarehouseColumnSettings, null));
     }
 
     @Override
@@ -186,8 +206,10 @@ public class WarehouseServiceImpl implements IWarehouseService {
         WarehouseDetailVO vo = BeanUtil.copyProperties(record, WarehouseDetailVO.class);
         vo.setStatusColor(flowStatusColorResolver.getColor(record.getStatus()));
         vo.setRecordId(record.getId());
-        vo.setOrderCode(record.getOrderCode());
         OrderMainEntity order = orderMainMapper.selectById(record.getOrderId());
+        vo.setOrderCode(ProductionDisplay.code(order));
+        var pkg = record.getDesignPackageId() == null ? null : designPackageMapper.selectById(record.getDesignPackageId());
+        vo.setDesignPackageCode(DesignDisplayFiles.packageCode(order, pkg));
         vo.setProvideUdi(record.resolveProvideUdi(order));
         if (order != null) {
             vo.setPublicOrderCode(order.getPublicOrderCode());
@@ -209,9 +231,9 @@ public class WarehouseServiceImpl implements IWarehouseService {
         vo.setCancelledCount((int) products.stream()
             .filter(p -> ProductStatusEnum.CANCELLED.getCode().equals(p.getStatus())).count());
 
-        vo.setProducts(products.stream()
-            .map(p -> BeanUtil.copyProperties(p, ProductionProductVO.class))
-            .collect(Collectors.toList()));
+        vo.setProducts(ProductionDisplay.projectProducts(products.stream()
+                .map(p -> BeanUtil.copyProperties(p, ProductionProductVO.class)).toList(),
+                productModelMapper.listFilesForRecord(recordId), order));
 
         return vo;
     }
@@ -238,6 +260,7 @@ public class WarehouseServiceImpl implements IWarehouseService {
         userConfig.setColumns(ColumnConfigMergeUtil.mergeMissingColumns(userConfig.getColumns(), defaultConfig.getColumns(),
                 WarehouseColumnConfigVO.ColumnItemVO::getField,
                 column -> { WarehouseColumnConfigVO.ColumnItemVO copy = new WarehouseColumnConfigVO.ColumnItemVO();
+                    copy.extensions().putAll(column.extensions());
                     copy.setField(column.getField()); copy.setLabel(column.getLabel()); copy.setVisible(column.getVisible());
                     copy.setSort(column.getSort()); copy.setWidth(column.getWidth()); copy.setFixed(column.getFixed()); return copy; },
                 WarehouseColumnConfigVO.ColumnItemVO::getSort,

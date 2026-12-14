@@ -81,8 +81,8 @@ class ConfigServiceImplTest {
     }
 
     @Test
-    @DisplayName("getConfigValue: 订单列配置兜底包含虚拟单号")
-    void getConfigValue_orderColumnConfigFallback_containsPublicOrderCode() throws Exception {
+    @DisplayName("getConfigValue: 订单列配置兜底仅含原订单列")
+    void getConfigValue_orderColumnConfigFallback_usesSingleOrderColumn() throws Exception {
         Field defaultConfigField = ConfigServiceImpl.class.getDeclaredField("defaultConfigProperties");
         defaultConfigField.setAccessible(true);
         defaultConfigField.set(configService, new DefaultConfigProperties());
@@ -91,7 +91,7 @@ class ConfigServiceImplTest {
         String result = configService.getConfigValue(SystemConfigKeyEnum.ORDER_COLUMN_CONFIG.getKey());
 
         assertNotNull(result);
-        assertTrue(result.contains("publicOrderCode"));
+        assertFalse(result.contains("publicOrderCode"));
     }
 
     // ==================== pageConfig 测试 ====================

@@ -1,5 +1,6 @@
 package com.yigongbao.module.production.qc.dto;
 
+import com.yigongbao.common.util.OrderDisplayColumns;
 import com.yigongbao.module.production.util.ColumnConfigItem;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -13,14 +14,19 @@ import java.util.List;
 /**
  * 保存质检列表列配置参数
  */
+@com.fasterxml.jackson.annotation.JsonIgnoreProperties({"module", "version"})
 @Data
-public class SaveQcColumnConfigDTO {
+public class SaveQcColumnConfigDTO extends OrderDisplayColumns.Extensible {
 
     @NotNull(message = "列配置不能为空")
     private List<@Valid ColumnItemDTO> columns;
 
+    public void setColumns(List<ColumnItemDTO> columns) {
+        this.columns = OrderDisplayColumns.merge(columns, "orderCode", "订单号");
+    }
+
     @Data
-    public static class ColumnItemDTO implements ColumnConfigItem {
+    public static class ColumnItemDTO extends OrderDisplayColumns.Extensible implements ColumnConfigItem, OrderDisplayColumns.Column {
         @NotBlank(message = "字段名不能为空")
         private String field;
 

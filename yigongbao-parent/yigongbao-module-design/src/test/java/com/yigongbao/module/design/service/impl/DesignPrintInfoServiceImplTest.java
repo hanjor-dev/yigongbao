@@ -121,7 +121,7 @@ class DesignPrintInfoServiceImplTest {
     @BeforeEach
     void setUp() {
         var qualification = new com.yigongbao.module.design.helper.PackageProductionQualifications(
-                mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations);
+                mock(com.yigongbao.module.system.org.mapper.OrgMapper.class), associations, mock());
         org.springframework.test.util.ReflectionTestUtils.setField(printInfoService, "qualifications", qualification);
         when(associations.selectAssociatedType(any(), any())).thenReturn(1);
 
@@ -337,6 +337,21 @@ class DesignPrintInfoServiceImplTest {
                         () -> printInfoService.savePrintInfo(ORDER_ID, PACKAGE_ID, buildSavePrintInfoDTO()));
             }
             verifyNoInteractions(designProductService, productFileService);
+        }
+
+        @Test
+        void rejectRepeatedFileInOneProductBeforeReplacingSavedRows() {
+            try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(DESIGNER_ID);
+                when(orderMainService.getById(ORDER_ID)).thenReturn(designInProgressOrder);
+                when(packageService.getById(PACKAGE_ID)).thenReturn(testPackage);
+                SavePrintInfoDTO dto = buildSavePrintInfoDTO();
+                dto.getItems().get(0).setPackageFileIds(List.of(FILE_ID, FILE_ID));
+                var error = assertThrows(BusinessException.class,
+                        () -> printInfoService.savePrintInfo(ORDER_ID, PACKAGE_ID, dto));
+                assertTrue(error.getMessage().contains("重复"));
+                verify(designProductService, never()).remove(any(Wrapper.class));
+            }
         }
 
         @Test

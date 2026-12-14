@@ -1,6 +1,8 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.common.enums.OrderTypeEnum;
 import com.yigongbao.module.order.service.OrderProductionRouteGuard;
+import com.yigongbao.module.order.mapper.OrderModificationApplyMapper;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
 import com.yigongbao.common.constant.DictCodeConstants;
@@ -64,6 +66,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             RoleCodeEnum.SALESMAN_SELF.getCode(), RoleCodeEnum.REGIONAL_MANAGER.getCode());
 
     private final OrderProductionRouteGuard productionRouteGuard;
+    private final OrderModificationApplyMapper modificationApplyMapper;
     private final OrderMainMapper orderMainMapper;
     private final OrderItemMapper orderItemMapper;
     private final OrderFileMapper orderFileMapper;
@@ -120,8 +123,14 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         // 文件列表和 items 保留独立语义：null=不修改，空数组=清空，非空数组=替换。
         mergeMissingScalarFields(order, dto);
         validatePhysicalDeliveryValue(dto.getNeedsPhysicalDelivery());
-        validatePhysicalDeliveryChange(order, dto.getNeedsPhysicalDelivery());
-        productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
+        if (skipPermissionCheck && applyId != null && DesignPrintCancellation.requested(order, dto.getNeedsPhysicalDelivery())
+                && modificationApplyMapper.hasClaimedPrintCancellation(orderId, applyId)) {
+            DesignPrintCancellation.requireEligible(order);
+            productionRouteGuard.check(order, dto.getOrderType(), null);
+        } else {
+            validatePhysicalDeliveryChange(order, dto.getNeedsPhysicalDelivery());
+            productionRouteGuard.check(order, dto.getOrderType(), dto.getNeedsPhysicalDelivery());
+        }
 
         // 2. 获取当前用户角色（用于权限校验）
         Long currentUserId = StpUtil.getLoginIdAsLong();
@@ -211,7 +220,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         }
 
         // 7. 递增版本号并更新订单
-        order.setVersion(order.getVersion() + 1);
+        order.setVersion(order.getVersion() == null ? 1 : order.getVersion() + 1);
         if (orderMainMapper.updateById(order) <= 0) {
             throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单主表更新失败");
         }
@@ -228,7 +237,9 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             logEntity.setNewValue(change.getNewValue());
             logEntity.setModifierId(modifierId);
             logEntity.setModifierName(modifierName);
-            orderModificationLogMapper.insert(logEntity);
+            if (orderModificationLogMapper.insert(logEntity) != 1) {
+                throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单修改留痕保存失败");
+            }
         }
 
         log.info("订单修改完成: orderId={}, changeCount={}, version={}", orderId, actualChanges.size(), order.getVersion());
@@ -242,8 +253,8 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         List<String> newParts = new ArrayList<>();
 
         if (!Objects.equals(order.getOrderType(), dto.getOrderType())) {
-            oldParts.add("订单类型=" + getOrderTypeDisplay(order.getOrderType()));
-            newParts.add("订单类型=" + getOrderTypeDisplay(dto.getOrderType()));
+            oldParts.add("订单类型=" + StrUtil.blankToDefault(OrderTypeEnum.displayNameOf(order.getOrderType()), "无"));
+            newParts.add("订单类型=" + StrUtil.blankToDefault(OrderTypeEnum.displayNameOf(dto.getOrderType()), "无"));
         }
         if (!Objects.equals(order.getBusinessType(), dto.getBusinessType())) {
             oldParts.add("业务类型=" + getBusinessTypeDisplay(order.getBusinessType()));
@@ -302,16 +313,6 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             StrUtil.blankToDefault(name, "无"),
             genderText,
             age == null ? 0 : age);
-    }
-
-    private String getOrderTypeDisplay(Integer orderType) {
-        if (orderType == null) {
-            return "无";
-        }
-        com.yigongbao.module.system.dict.vo.DictVO dict =
-                dictService.getByDictCode(String.valueOf(orderType));
-        return dict != null && StrUtil.isNotBlank(dict.getDictName())
-                ? dict.getDictName() : String.valueOf(orderType);
     }
 
     private String getBusinessTypeDisplay(String businessType) {
@@ -509,6 +510,11 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
             changes.add("项目已变更");
         }
 
+        if (newItem.hasCategoryChange(oldItem.getCategoryCode())) {
+            changes.add("分类：" + formatFieldValue(oldItem.getCategoryCode())
+                    + "→" + newItem.getCategoryCode());
+        }
+
         // 对比描述字段
         List<String> descChanges = new ArrayList<>();
 
@@ -688,9 +694,6 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
      * 应用重建项目变更
      */
     private void applyItemsChange(Long orderId, String orderCode, List<OrderItemDraftItemDTO> newItems) {
-        List<OrderItemEntity> validatedItems = newItems.stream().map(this::toOrderItemEntity).collect(Collectors.toList());
-        orderDataValidator.validateAndFillItemsForOrder(validatedItems, OrderDataValidator.ValidateMode.DIRECT);
-
         // 查询当前项目
         List<OrderItemEntity> oldItems = orderItemMapper.selectList(
             new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<OrderItemEntity>()
@@ -715,44 +718,33 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
         }
 
         // 更新或新增项目
-        for (int i = 0; i < newItems.size(); i++) {
-            OrderItemDraftItemDTO newItem = newItems.get(i);
-            OrderItemEntity validatedItem = validatedItems.get(i);
-            if (newItem.getId() != null) {
-                // 更新
-                OrderItemEntity entity = oldItemMap.get(newItem.getId());
-                if (entity != null) {
-                    entity.setBodyPartId(validatedItem.getBodyPartId());
-                    entity.setBodyPartName(validatedItem.getBodyPartName());
-                    entity.setProjectId(validatedItem.getProjectId());
-                    entity.setProjectName(validatedItem.getProjectName());
-                    entity.setCategoryCode(validatedItem.getCategoryCode());
-                    entity.setCategoryName(validatedItem.getCategoryName());
-                    entity.setProjectEstimatedHours(validatedItem.getProjectEstimatedHours());
-                    entity.setProjectDesc(validatedItem.getProjectDesc());
-                    entity.setFormingRequirement(validatedItem.getFormingRequirement());
-                    entity.setOtherRequirement(validatedItem.getOtherRequirement());
-                    if (orderItemMapper.updateById(entity) <= 0) {
-                        throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单项目更新失败");
-                    }
-                }
+        for (var item : newItems) {
+            var existing = oldItemMap.get(item.getId());
+            if (item.getId() != null && existing == null) {
+                throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "订单明细已变化，请刷新后重试");
+            }
+            var entity = toOrderItemEntity(item);
+            if (existing != null && Objects.equals(existing.getBodyPartId(), item.getBodyPartId())
+                    && Objects.equals(existing.getProjectId(), item.getProjectId())
+                    && !item.hasCategoryChange(existing.getCategoryCode())) {
+                // 只改描述或其他明细时，保留历史部位、项目和分类快照。
+                existing.setProjectDesc(item.getProjectDesc());
+                existing.setFormingRequirement(item.getFormingRequirement());
+                existing.setOtherRequirement(item.getOtherRequirement());
+                entity = existing;
             } else {
-                // 新增
-                OrderItemEntity entity = new OrderItemEntity();
+                orderDataValidator.validateAndFillItemsForOrder(List.of(entity), OrderDataValidator.ValidateMode.DIRECT);
+            }
+            if (existing == null) {
                 entity.setOrderId(orderId);
                 entity.setOrderCode(orderCode);
-                entity.setBodyPartId(validatedItem.getBodyPartId());
-                entity.setBodyPartName(validatedItem.getBodyPartName());
-                entity.setProjectId(validatedItem.getProjectId());
-                entity.setProjectName(validatedItem.getProjectName());
-                entity.setCategoryCode(validatedItem.getCategoryCode());
-                entity.setCategoryName(validatedItem.getCategoryName());
-                entity.setProjectEstimatedHours(validatedItem.getProjectEstimatedHours());
-                entity.setProjectDesc(validatedItem.getProjectDesc());
-                entity.setFormingRequirement(validatedItem.getFormingRequirement());
-                entity.setOtherRequirement(validatedItem.getOtherRequirement());
                 if (orderItemMapper.insert(entity) <= 0) {
                     throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单项目新增失败");
+                }
+            } else {
+                entity.setId(existing.getId());
+                if (orderItemMapper.updateById(entity) <= 0) {
+                    throw new BusinessException(ErrorCodeEnum.SYSTEM_ERROR, "订单项目更新失败");
                 }
             }
         }
@@ -857,6 +849,7 @@ public class OrderModifyFullServiceImpl implements OrderModifyFullService {
     private OrderItemEntity toOrderItemEntity(OrderItemDraftItemDTO item) {
         OrderItemEntity entity = new OrderItemEntity();
         entity.setBodyPartId(item.getBodyPartId());
+        entity.setCategoryCode(item.getCategoryCode());
         entity.setProjectId(item.getProjectId());
         entity.setProjectDesc(item.getProjectDesc());
         entity.setFormingRequirement(item.getFormingRequirement());

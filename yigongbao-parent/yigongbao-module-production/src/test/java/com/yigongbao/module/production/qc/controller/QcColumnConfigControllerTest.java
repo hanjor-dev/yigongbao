@@ -57,4 +57,10 @@ class QcColumnConfigControllerTest {
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(qcService);
     }
+    @Test
+    void resetClearsCurrentUserPreference() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/production/qc/column-config"))
+                .andExpect(status().isOk());
+        verify(qcService).resetColumnConfig();
+    }
 }

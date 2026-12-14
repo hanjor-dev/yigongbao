@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ProcessingApplicationDocumentsTest {
+    private final com.yigongbao.common.entity.OrderMainEntity order = new com.yigongbao.common.entity.OrderMainEntity();
     private final ProcessingApplicationDocumentMapper mapper = mock();
     private final ProcessingApplicationExcelBuilder excel = mock();
     private final FileService files = mock();
@@ -84,7 +85,7 @@ class ProcessingApplicationDocumentsTest {
         var edited = new FileVO();
         edited.setId("edited"); edited.setFileUrl("/edited.xlsx");
         when(files.listByIds(java.util.List.of("edited", "first"))).thenReturn(java.util.List.of(first, edited));
-        var versions = docs.history(app);
+        var versions = docs.history(order, app);
         assertEquals(11L, versions.getFirst().documentId());
         assertEquals("MANUAL", versions.getFirst().source());
         assertEquals("/edited.xlsx", versions.getFirst().downloadUrl());
@@ -97,11 +98,11 @@ class ProcessingApplicationDocumentsTest {
         doc.setId(42L); doc.setRevision(2); doc.setFileId("edited");
         when(files.getById("edited")).thenReturn(new FileVO());
         when(mapper.updateById(doc)).thenReturn(1);
-        assertFalse(docs.view(doc).confirmed());
-        assertTrue(docs.confirm(doc).confirmed());
+        assertFalse(docs.view(order, doc).confirmed());
+        assertTrue(docs.confirm(order, doc).confirmed());
         var confirmedAt = doc.getConfirmedAt();
         assertNotNull(confirmedAt);
-        assertTrue(docs.confirm(doc).confirmed());
+        assertTrue(docs.confirm(order, doc).confirmed());
         assertEquals(confirmedAt, doc.getConfirmedAt());
         verify(mapper).updateById(doc);
     }
@@ -119,7 +120,7 @@ class ProcessingApplicationDocumentsTest {
         var file = new FileVO();
         file.setFileName("申请单.xlsx"); file.setFileUrl("/api/files/public/local.xlsx");
         when(files.getById("local")).thenReturn(file);
-        assertEquals(file.getFileUrl(), docs.view(doc).downloadUrl());
+        assertEquals(file.getFileUrl(), docs.view(order, doc).downloadUrl());
     }
 
     @Test void uploadAndAssociationUseTheOuterTransaction() {
@@ -175,7 +176,7 @@ class ProcessingApplicationDocumentsTest {
                     } catch (Exception e) {
                         throw new AssertionError(e);
                     }
-                    assertNotNull(docs.view(docs.ensure(app, "P2", snapshot)));
+                    assertNotNull(docs.view(order, docs.ensure(app, "P2", snapshot)));
                 })));
             }
             for (var task : tasks) task.get(10, TimeUnit.SECONDS);

@@ -37,7 +37,8 @@ public class OrderModifyApplyCleanTask {
             LambdaUpdateWrapper<OrderModificationApplyEntity> wrapper = new LambdaUpdateWrapper<>();
             wrapper.set(OrderModificationApplyEntity::getStatus, ApplyStatusEnum.EXPIRED.getCode())
                    .eq(OrderModificationApplyEntity::getStatus, ApplyStatusEnum.PENDING.getCode())
-                   .lt(OrderModificationApplyEntity::getExpireTime, LocalDateTime.now());
+                   .and(w -> w.isNull(OrderModificationApplyEntity::getExpireTime)
+                           .or().le(OrderModificationApplyEntity::getExpireTime, LocalDateTime.now()));
 
             int count = applyMapper.update(null, wrapper);
             long duration = System.currentTimeMillis() - startTime;

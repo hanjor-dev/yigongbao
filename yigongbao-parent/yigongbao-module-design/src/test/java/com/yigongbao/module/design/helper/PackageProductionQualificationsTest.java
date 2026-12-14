@@ -28,7 +28,7 @@ class PackageProductionQualificationsTest {
             sql.execute("INSERT INTO sys_org VALUES(41,1,0),(42,2,0),(43,NULL,0),(44,1,1)");
             sql.execute("CREATE TABLE design_package(id BIGINT PRIMARY KEY, order_id BIGINT, batch_id BIGINT, is_deleted INT)");
             sql.execute("CREATE TABLE design_package_batch(id BIGINT PRIMARY KEY, order_id BIGINT, status VARCHAR(24), is_deleted INT)");
-            var rules = new PackageProductionQualifications(session.getMapper(OrgMapper.class), session.getMapper(DesignPackageMapper.class));
+            var rules = new PackageProductionQualifications(session.getMapper(OrgMapper.class), session.getMapper(DesignPackageMapper.class), org.mockito.Mockito.mock());
             var medicalOrg = order(100L, 41L);
             var nonMedicalOrg = order(101L, 42L);
             var unknownOrg = order(102L, null);

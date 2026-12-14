@@ -50,14 +50,6 @@ class OrderDiffCalculatorTest {
     @BeforeEach
     void setUp() {
         // Mock 字典服务返回
-        DictVO orderTypeDict1 = new DictVO();
-        orderTypeDict1.setDictCode("1");
-        orderTypeDict1.setDictName("医疗器械");
-
-        DictVO orderTypeDict2 = new DictVO();
-        orderTypeDict2.setDictCode("2");
-        orderTypeDict2.setDictName("非医疗器械");
-
         DictVO businessTypeDict1 = new DictVO();
         businessTypeDict1.setDictCode("11.1");
         businessTypeDict1.setDictName("业务");
@@ -66,8 +58,6 @@ class OrderDiffCalculatorTest {
         businessTypeDict2.setDictCode("11.2");
         businessTypeDict2.setDictName("测试");
 
-        when(dictService.getByDictCode("1")).thenReturn(orderTypeDict1);
-        when(dictService.getByDictCode("2")).thenReturn(orderTypeDict2);
         when(dictService.getByDictCode("11.1")).thenReturn(businessTypeDict1);
         when(dictService.getByDictCode("11.2")).thenReturn(businessTypeDict2);
     }
@@ -208,18 +198,24 @@ class OrderDiffCalculatorTest {
         dto.setOrderType(2);
         dto.setBusinessType("11.2");
 
+        dto.setPatientGender("12.2");
+        dto.setIsPostal(1);
+        dto.setIsUrgent(1);
+        DictVO male = new DictVO();
+        male.setDictName("男");
+        DictVO female = new DictVO();
+        female.setDictName("女");
+        when(dictService.getByDictCode("12.1")).thenReturn(male);
+        when(dictService.getByDictCode("12.2")).thenReturn(female);
+
         // Act
         List<FieldDiff> diffs = invokeCalculateBasicInfoDiff(current, dto);
 
         // Assert
         assertNotNull(diffs);
-        long changedCount = diffs.stream()
-                .filter(d -> "needsPhysicalDelivery".equals(d.getFieldName())
-                        || "orderType".equals(d.getFieldName())
-                        || "businessType".equals(d.getFieldName()))
-                .count();
-        assertEquals(3, changedCount, "应生成3个字段的差异记录");
-
+        assertFieldDiff(diffs, "patientGender", "患者性别", "男", "女");
+        assertFieldDiff(diffs, "isPostal", "是否邮寄", "否", "是");
+        assertFieldDiff(diffs, "isUrgent", "是否加急", "否", "是");
         assertFieldDiff(diffs, "needsPhysicalDelivery", "是否需要实物交付", "否", "是");
         assertFieldDiff(diffs, "orderType", "订单类型", "医疗器械", "非医疗器械");
         assertFieldDiff(diffs, "businessType", "业务类型", "业务", "测试");
@@ -277,6 +273,28 @@ class OrderDiffCalculatorTest {
 
         assertEquals(List.of("data-old"), diff.getImageData().getDeleted());
         assertNull(diff.getImageReport());
+    }
+
+    @Test
+    void previewsAnExplicitCategoryChangeAndPreservesAnOmittedHistoricalCategory() {
+        var existing = createItem(1L, "项目");
+        existing.setProjectId(13L);
+        existing.setCategoryCode("13.2");
+        var item = new OrderItemDraftItemDTO();
+        item.setId(1L);
+        item.setProjectId(13L);
+        item.setProjectName("项目");
+        var dto = createBaseModifyDTO();
+        dto.setItems(List.of(item));
+        var current = createBaseOrderDraft();
+        assertFalse(diffCalculator.calculateDiff(current, List.of(existing), List.of(), dto).getItems().isChanged());
+
+        item.setCategoryCode("13.1");
+        var project = new RebuildProjectDetailVO();
+        project.setCategoryName("模型");
+        when(rebuildProjectService.getDetailById(13L)).thenReturn(project);
+        var diff = diffCalculator.calculateDiff(current, List.of(existing), List.of(), dto);
+        assertEquals("模型", diff.getItems().getModified().get(0).getCategoryName());
     }
 
     @Test
@@ -359,7 +377,7 @@ class OrderDiffCalculatorTest {
             OrderDraftEntity entity = (OrderDraftEntity) target;
             entity.setPatientName("测试患者");
             entity.setPatientAge(30);
-            entity.setPatientGender("1");
+            entity.setPatientGender("12.1");
             entity.setHospitalId(1L);
             entity.setHospitalDeptId(1L);
             entity.setDoctorId(1L);
@@ -373,7 +391,7 @@ class OrderDiffCalculatorTest {
             OrderModifyFullDTO dto = (OrderModifyFullDTO) target;
             dto.setPatientName("测试患者");
             dto.setPatientAge(30);
-            dto.setPatientGender("1");
+            dto.setPatientGender("12.1");
             dto.setHospitalId(1L);
             dto.setHospitalDeptId(1L);
             dto.setDoctorId(1L);

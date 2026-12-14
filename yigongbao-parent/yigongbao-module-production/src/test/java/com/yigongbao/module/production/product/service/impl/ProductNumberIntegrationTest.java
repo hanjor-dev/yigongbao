@@ -99,7 +99,7 @@ class ProductNumberIntegrationTest {
             ProductionProductEntity product = new ProductionProductEntity();
             product.setProductionRecordId(record.getId());
             product.setPrintFileId((long) (i + 1));
-            product.setProductNo("PD-" + String.format("%06d", record.getId() * 100 + i));
+            product.setProductNo(String.format("PD-%d%02d", record.getId(), i));
             product.setProductName(productNames.get(i));
             product.setSpecName("标准型");
             product.setCertNo("TEST-CERT-001");

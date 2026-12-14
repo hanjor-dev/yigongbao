@@ -49,6 +49,7 @@ public class DesignWorkorderListVO {
 
     /** 订单下当前数据包的有效生产类型，去重并按类型排序。 */
     private List<Integer> productionTypes;
+    private List<Integer> printCancellationHistoryTypes;
 
     private Boolean hasUnassignedPackage;
 

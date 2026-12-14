@@ -1,8 +1,8 @@
 # 医工宝生产发布手册 · Java、MySQL、Redis 全部迁为原生服务
 
-生产现状是 Java、MySQL、Redis 均在 Docker 中，Nginx 和 PC/H5 已原生部署。切换后 **Java、MySQL 和 Redis 全部由 systemd 管理，现有 Nginx、前端和 COS 沿用**。先读 [生产环境准备](README.md)。新装服务器的试跑走 [隔离演练手册](REHEARSAL_RUNBOOK.md)。生产绝不使用 11 月 16 日的演练快照覆盖当前业务库。
+生产现状是 Java、MySQL、Redis 均在 Docker 中，Nginx 和 PC/H5 已原生部署。切换后 **Java、MySQL 和 Redis 全部由 systemd 管理，现有 Nginx、前端和 COS 沿用**。先读 [生产环境准备](README.md)。新装服务器的试跑走 [隔离演练手册](REHEARSAL_RUNBOOK.md)。生产绝不使用 仓库内的历史快照覆盖当前业务库。
 
-生产基线：OpenCloudOS 9.4，旧 Compose 位于 `/home/app/yigongbao-java-prod-8082`。新 JAR 使用 `prod,native-prod`，监听 `127.0.0.1:8082`；原生 MySQL 库名仍为 `yigongbao`，保留 `root` 用户名并轮换为新生成的强密码；Redis 固定为 `7.4.9`，继续使用原密码和 AOF。COS、`APP_SIGN_SECRET`、已启用的旧医工宝数据源及邮件配置保留。以线上只读盘点为基线，切换当天复核。
+生产基线：OpenCloudOS 9.4，旧 Compose 位于 `/home/app/yigongbao-java-prod-8082`。新 JAR 使用 `prod,native-prod`，监听 `127.0.0.1:8082`；原生 MySQL 库名仍为 `yigongbao`，必须保留 `root` 用户名及现网生产应用实际使用的原密码；Redis 固定为 `7.4.9`，继续使用原密码和 AOF。COS、`APP_SIGN_SECRET`、已启用的旧医工宝数据源及邮件配置保留。以线上只读盘点为基线，切换当天复核。
 
 按步骤一次执行一个代码块。`powershell` 在本地构建机运行，`bash` 在生产 SSH 会话运行，`sql` 在连接到目标实例的 MySQL 会话运行。出现错误先停在当前步骤排查，不继续执行后续块。需要选择数据库拓扑或填写占位值时，以已核对的现网状态为准。
 
@@ -48,10 +48,10 @@ sudo nginx -T 2>&1 | grep -E 'server_name|listen |root |proxy_pass'
 
 | 项目 | 现场取值方式 |
 | --- | --- |
-| 主库 MySQL | 实测旧容器 MySQL 8.0.46，映射 `3308 → 3306`。旧端口和旧密码仅用于源库。原生目标为 `127.0.0.1:3306`，用 `root` 和新强密码访问 `yigongbao` |
+| 主库 MySQL | 实测旧容器 MySQL 8.0.46，映射 `3308 → 3306`。旧映射端口用于访问源库。原生目标为 `127.0.0.1:3306`，用 `root` 和生产原密码访问 `yigongbao` |
 | Redis | 旧 Redis 7.4.9 占用宿主机 `6379`，停容器后由原生 Redis **7.4.9** 接管 `127.0.0.1:6379`，恢复 RDB v12，保留密码、DB 编号及 AOF |
 | 生产前端 | 线上导出主域名 `view.yigongbao.com.cn`，按终端分流到 PC/H5。以现网配置为准，保留域名、TLS、现有静态文件、下载和两类 WebSocket 路由 |
-| 8082 占用 | 旧容器对 IPv4、IPv6 均发布 8082，新 JAR 只绑定 IPv4 回环。生产 `localhost` 同时解析为 `::1` 和 `127.0.0.1`，按下方步骤明确上游地址 |
+| 8082 占用 | 旧容器对 IPv4、IPv6 均发布 8082，新 JAR 只绑定 IPv4 回环。生产 `localhost` 同时解析为 `::1` 和 `127.0.0.1`，切换后通过现网入口验证代理能稳定连接新 JAR，并检查上游连接错误 |
 | 回退 | 记录三个旧容器的名称、镜像 ID、重启策略、Compose 文件和卷名。保留三个旧容器，不运行 `docker compose down`，不删除卷 |
 
 以部署账号执行下列命令保存旧配置。Docker inspect 原件、旧 `.env` 和 Compose 文件只存 root 专用目录。旧目录和文件权限较宽，本次不递归修改旧部署目录。三个旧容器实测重启策略均为 `unless-stopped`，切换前再确认。
@@ -66,15 +66,7 @@ sudo install -m 0600 /home/app/yigongbao-java-prod-8082/docker-compose.prod.yml 
 printf '记录回退目录：%s\n' "$BACKUP"
 ```
 
-**只调整医工宝后端上游。** 正式获准后，趁旧容器还在线，检查当前 `/etc/nginx/nginx.conf`，把 API、通知和设备路由的 `proxy_pass http://localhost:8082/…` 改为 `127.0.0.1:8082`，保留每条路径及斜杠。下载路由已使用 IPv4，无需修改。保留 80/443 的主站、8080 辅助站、8081 设备入口和已有前端目录、TLS。验收旧容器经新上游仍正常后再安排停写。
-
-```bash
-sudo install -m 0600 /etc/nginx/nginx.conf "$BACKUP/nginx.conf.before"
-sudoedit /etc/nginx/nginx.conf
-sudo diff -u "$BACKUP/nginx.conf.before" /etc/nginx/nginx.conf
-# 有差异时 diff 返回 1。人工确认只改了预期上游后再执行：
-sudo nginx -t && sudo systemctl reload nginx
-```
+**正式生产部署沿用现网前端 Nginx 配置。** 保留现有 PC/H5 静态目录、域名、监听端口、TLS、API、下载及 WebSocket 路由。切换 Java、MySQL、Redis 的过程中保持 Nginx 运行，无需编辑配置、重载服务或执行空白演练机的建站步骤。
 
 用当前生产入口做一次基线检查，并记录结果。核对已有文件是否还引用 `aliyun-oss-1` 或 `local-plus-1`。可先在生产库以管理会话运行聚合查询：
 
@@ -87,9 +79,11 @@ GROUP BY platform;
 
 **原 `yigongbao_app-files` 卷约 1 GiB，切换前必须核实用途。** 有历史本地文件引用时，记录原下载 URL 和用途，最终停写后复制到新后端 `files/`，保持原 URL 或提供兼容代理。现网 OSS 凭据为空；若数据库仍有 OSS 引用，先查清其访问方式，不能靠切换默认平台自动修复历史文件。保留原卷。
 
-## 3. 为原生 MySQL root 设置新强密码
+后续仅更新 JAR、PC 或 H5 时，保留原生业务库、现有账号与 `runtime.env`，跳过建库、设置 root 密码和全量恢复；如有已核准的增量 SQL，只执行尚未应用的编号。
 
-旧容器实测 MySQL 8.0.46，应用使用 `root`。业务备份不会携带实例账号。上线前通过密码管理器为**原生 MySQL**生成至少 32 字符、含大小写字母、数字和符号的独立随机密码，保存在生产密钥库。新实例使用软件包初始化的本地 root，正式切换时为它设置新密码。不创建 `yigongbao` 应用账号，不导入旧 `mysql` 系统库。**不更改旧 Docker root 密码和旧 `.env`**，以便导出和回退。若目标为 8.4，旧 `default-authentication-plugin` 参数已移除；原生 root 使用 `caching_sha2_password` 并验证 TLS 认证。见 [MySQL 8.4 选项变更](https://dev.mysql.com/doc/mysqld-version-reference/en/optvar-changes-8-4.html) 和 [认证说明](https://dev.mysql.com/doc/refman/8.4/en/caching-sha2-pluggable-authentication.html)。
+## 3. 首次迁移时为原生 MySQL root 设置生产原密码
+
+旧容器实测 MySQL 8.0.46，应用使用 `root`。业务备份不会携带实例账号。停写前核对生产 Java 容器实际生效的 `DB_NAME`、`DB_USERNAME`、`DB_PASSWORD`，使用原凭据登录源库验证，并保留受限配置备份。正式部署必须逐项沿用这三个值，当前库名为 `yigongbao`，账号为 `root`。在新实例为软件包初始化的本地 root 设置原密码，并将相同原值写入应用的 `runtime.env`。提前验证目标实例的密码策略接受原值；若不接受，暂停切换，不得自行生成替代密码。不创建 `yigongbao` 应用账号，不导入旧 `mysql` 系统库。**不更改旧 Docker root 密码和旧 `.env`**，以便导出和回退。若目标为 8.4，旧 `default-authentication-plugin` 参数已移除；原生 root 使用 `caching_sha2_password` 并验证 TLS 认证。见 [MySQL 8.4 选项变更](https://dev.mysql.com/doc/mysqld-version-reference/en/optvar-changes-8-4.html) 和 [认证说明](https://dev.mysql.com/doc/refman/8.4/en/caching-sha2-pluggable-authentication.html)。
 
 先在隔离实例验证同版本流程。正式操作在第 6 步启动原生 MySQL 后执行。若 RPM 已允许本地 socket 免密登录，执行第一条；若有临时密码，用第二条并在提示中输入临时密码。保持管理会话打开，直到在另一个终端验证新登录。
 
@@ -99,15 +93,15 @@ sudo env MYSQL_HISTFILE=/dev/null mysql --protocol=SOCKET -u root
 # sudo env MYSQL_HISTFILE=/dev/null mysql --protocol=SOCKET -u root -p
 ```
 
-在 MySQL 会话核实这是新原生实例，检查 `3306`、回环绑定和本地 root 记录。在这个新实例执行 `ALTER USER`，用密码库中的新强密码替换占位符，按 SQL 字符串规则转义。
+在 MySQL 会话核实这是新原生实例，检查 `3306`、回环绑定和本地 root 记录。在这个新实例执行 `ALTER USER`，用已核实的生产原密码替换占位符，按 SQL 字符串规则转义。
 
 ```sql
 SELECT @@hostname, @@socket, @@port, VERSION(), @@bind_address;
 SELECT User, Host, plugin FROM mysql.user WHERE User = 'root';
-ALTER USER 'root'@'localhost' IDENTIFIED WITH caching_sha2_password BY '<原生 MySQL root 新强密码>';
+ALTER USER 'root'@'localhost' IDENTIFIED WITH caching_sha2_password BY '<现网生产应用使用的 root 原密码>';
 ```
 
-另开终端验证两种登录，提示时输入新强密码。以 `CURRENT_USER()` 确认匹配本机账号；不创建 `root@'%'` 或放开公网端口。任一项不通过都停止。恢复业务库后再用同一 TCP 参数查询 `yigongbao.order_main`。
+另开终端验证两种登录，提示时输入生产原密码。以 `CURRENT_USER()` 确认匹配本机账号；不创建 `root@'%'` 或放开公网端口。任一项不通过都停止。恢复业务库后再用同一 TCP 参数查询 `yigongbao.order_main`。
 
 ```bash
 sudo mysql --protocol=SOCKET -u root -p -e 'SELECT CURRENT_USER(), @@socket, @@port;'
@@ -150,11 +144,11 @@ DB_HOST=127.0.0.1
 DB_PORT=3306
 DB_NAME=yigongbao
 DB_USERNAME=root
-DB_PASSWORD=<原生 MySQL root 新强密码，与第 3 步一致>
+DB_PASSWORD=<现网生产应用使用的 root 原密码，与第 3 步一致>
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 REDIS_PASSWORD=<原线上值>
-APP_SIGN_SECRET=<原线上值>
+APP_SIGN_SECRET=<当前生产部署生效的 APP_SIGN_SECRET 原值>
 DEFAULT_PASSWORD=<原线上值>
 MAIL_HOST=<原线上值>
 MAIL_PORT=<原线上值>
@@ -174,11 +168,13 @@ LEGACY_DB_PASSWORD=<原线上值>
 BACKUP_SHARED_HMAC_SECRET=<本地备份子系统当前生效的共享密钥原值>
 ```
 
+首次从 Docker 迁移时，将当前生产 Java 容器实际生效的 `APP_SIGN_SECRET` 原样迁入原生 `runtime.env`。此后每次发布均以该生产环境的原值为准，禁止重新生成、套用测试机密钥或用前端源码默认值覆盖。停服前核对生效值并备份；启动后核对 Java 进程与备份中的该项一致。生产沿用现有前端时无需重打包；若确需重发 PC 或 H5，在构建副本中对齐生产原值并核对最终产物，只记录是否一致。保留上一版 JAR 和受限配置副本。启动后用有订单统计权限的 PC 账号访问统计总览，确认 `/yi/order/statistics/overview` 业务成功，并按该次请求的 traceId 核对日志。仅检查首页和公开配置接口无法验证请求签名。
+
 生产 Docker 的 `.env` 和旧应用容器未设置 `BACKUP_SHARED_HMAC_SECRET`。本次原生发布从本地备份子系统**当前生效的配置**读取该值，原样写入医工宝生产的 `runtime.env`，不生成新值，也不修改备份端。不要使用主仓库的空示例文件或 `APP_SIGN_SECRET` 代替。现有值至少应有 32 字节；发布后以双方真实签名请求验证一致性。实际密钥不写入文档、日志或聊天。
 
 旧 Compose 中的 `APP_VERSION` 仅用于选 Docker 镜像标签，原生运行不需要该变量，发布版本通过 JAR 对应的源码版本和 SHA256 管理。
 
-保留现有 Redis DB 编号，仓库 prod 默认为 `0`；如现场不同，在环境文件设置 `SPRING_DATA_REDIS_DATABASE` 为现网编号。保留 prod JDBC 的字符集、排序规则、时区和会话设置；验收需确认 JDBC 能通过 TLS 使用 root 和新强密码。若需固定模式，在 `SPRING_DATASOURCE_URL` 写入完整生产连接串，并使用 `sslMode=REQUIRED`，不写入密码。不要套用演练的 `sslMode=DISABLED`。旧数据源连接串、驱动及认证不变，启动后以只读功能核验，不执行迁移任务。
+保留现有 Redis DB 编号，仓库 prod 默认为 `0`；如现场不同，在环境文件设置 `SPRING_DATA_REDIS_DATABASE` 为现网编号。保留 prod JDBC 的字符集、排序规则、时区和会话设置；验收需确认 JDBC 能通过 TLS 使用 root 和生产原密码。若需固定模式，在 `SPRING_DATASOURCE_URL` 写入完整生产连接串，并使用 `sslMode=REQUIRED`，不写入密码。不要套用演练的 `sslMode=DISABLED`。旧数据源连接串、驱动及认证不变，启动后以只读功能核验，不执行迁移任务。
 
 接着创建正式覆盖文件。下方适用于**已确认无历史 OSS、本地存储引用**的 COS-only 部署。若仍有 OSS 引用，移除 OSS 禁用段，补入原 `OSS_ACCESS_KEY`、`OSS_SECRET_KEY`、`OSS_ENDPOINT`、`OSS_BUCKET`、`OSS_DOMAIN`。若需继续提供历史本地文件，不使用下面的 local 禁用段，改用生产原 URL、`path-patterns: /files/public/**` 和后端 `files/` 路径，并核对现网代理及访问权限。
 
@@ -320,14 +316,14 @@ sudo docker stop yigongbao-mysql yigongbao-redis
 sudo ss -lntp | grep -E ':(3306|3308|6379|8082) ' || true
 ```
 
-这些端口应无待切换的服务占用。有残留监听则先查明来源。**先启动原生 MySQL，再按第 3 步核实本机实例并设置新强密码，验证 socket 和 TCP 登录后才恢复。**
+这些端口应无待切换的服务占用。有残留监听则先查明来源。**先启动原生 MySQL，再按第 3 步核实本机实例并设置生产原密码，验证 socket 和 TCP 登录后才恢复。**
 
 ```bash
 sudo systemctl unmask "$MYSQL_UNIT"
 sudo systemctl start "$MYSQL_UNIT"
 ```
 
-完成第 3 步后再执行下列命令。凡提示输入原生 MySQL 密码，均使用新强密码。
+完成第 3 步后再执行下列命令。凡提示输入原生 MySQL 密码，均使用生产原密码。
 
 ```bash
 sudo mysql --protocol=SOCKET -u root -p -e 'SELECT @@hostname, @@socket, @@port, VERSION(), @@bind_address, @@mysqlx_bind_address, @@sql_mode; SHOW DATABASES;'
@@ -340,83 +336,35 @@ sudo mysql --protocol=SOCKET -u root -p -D yigongbao -e "SELECT COUNT(*) AS tabl
 
 与源数据核对表数、关键行数，检查存储过程、视图和事件的 `DEFINER` 是否在新实例有效。按第 3 步用 `runtime.env` 中的现有账号和密码验收，不在这里创建或替换账号。验证失败先停下。旧容器数据保持原样。
 
-### 从发布目录依次执行待应用的 SQL
+### 按仓库编号执行生产增量 SQL
 
-**恢复最新备份就是业务库初始化。** 备份单独保存在回退目录中，不放进下面的 SQL 队列。旧 `ddl.sql` 和 `init.sql` 不参与生产恢复，也不要对已恢复的业务库再次跑建库种子脚本。
+[当前发布 SQL 清单](../../update_deploy_sql/README.md)列出 09 至 13 的适用条件。生产使用停写后取得的恢复点和目标库已执行记录，只选择本次所需增量。2026-11-29 的发布记录列出了当时已执行的 01 至 08，可用于比对。新演练库从[当前结构和种子](REHEARSAL_RUNBOOK.md)初始化。
 
-1. 在构建机新建 `yigongbao-release-sql/`，只放本次核准、源库尚未执行且目标版本需要执行的 SQL。用三个数字加连字符表示依赖顺序，例如 `010-backup-module.sql`、`020-model-remark.sql`。文件数和名称由发布决定，这两个只是示例。不要把整个历史 migration 目录或汇总脚本的子脚本一起复制进去。
-2. 审查每份 SQL 是针对业务库 `yigongbao` 的变更，检查是否有 `USE`、写死的库名前缀、全局操作或外部依赖。需要先预览、复核数据再另行启用写入的维修脚本，不放进这批自动执行队列。
-3. 在该目录的父目录用 PowerShell 上传。每次发布使用一个全新上传目录；同名远端目录如已存在，先核对并另选新目录，避免混入上次脚本。
+在停写前核对待执行编号、目标库结构和回填结果。在构建机仅上传本批次所选的编号，并保存输出的 SHA256。在此停写阶段只安排具备前置条件的增量；11 号在可归一化列配置的新服务和客户端发布后单独成批，旧写入方全部退出后再开放配置保存。
 
 ```powershell
-$target = Read-Host '已核实的生产 SSH 目标，格式 用户@主机'
-scp -r ./yigongbao-release-sql "${target}:~/"
-if ($LASTEXITCODE -ne 0) { throw 'SQL upload failed' }
+$numbers = ((Read-Host '输入本批已核准的增量编号，以逗号分隔') -split ',').Trim()
+./deploy/native/upload-release-sql.ps1 -Target $target -Mode upgrade -Numbers $numbers
 ```
 
-在服务器把上传内容复制到本次发布专用的 root 目录。这里的 `BACKUP` 是第 2 步创建、第 6 步填写的回退目录路径。若本次没有待执行脚本，仅建立空的 `sql/`，跳过下面的复制。
+在第 6 步恢复最新备份并比对关键行数后，保持 Java 停止。以下在生产 SSH Bash 逐块执行。将上传好的批次保存在本次回退目录，目录已存在时停止并核对，避免混入旧批次。
 
 ```bash
-sudo install -d -o root -g root -m 0700 "$BACKUP/sql"
-sudo bash -c 'umask 077; cp -R -P "$1/." "$2/sql/"' bash "$HOME/yigongbao-release-sql" "$BACKUP"
+read -r -p '上传输出的目录名（仅 yigongbao-sql- 开头的最后一段）: ' batch
+[[ "$batch" =~ ^yigongbao-sql-[0-9a-f]{32}$ ]] &&
+sudo mkdir -m 0700 "$BACKUP/sql" &&
+sudo cp -r "$HOME/$batch/." "$BACKUP/sql/" &&
+sudo bash "$BACKUP/sql/run-release-sql.sh" upgrade plan yigongbao
 ```
 
-先以 `plan` 模式核对文件名、顺序和 SHA256，并与已审查的发布包比对。确认原生库已从最新备份恢复、源库与目标库身份已核实、应用仍停止写入后，把首行的 `plan` 改为 `apply`，原样执行整个代码块。每次提示输入原生 MySQL root 新强密码。编号必须唯一。第一份失败即停止，单个文件中的 MySQL DDL 仍可能已提交。
+逐项比对输出和本地记录。通过后在交互终端执行，每次提示输入**原生实例**的 root 原密码。
 
 ```bash
-sudo bash -s -- plan "$BACKUP" <<'BASH'
-set -euo pipefail
-export LC_ALL=C
-umask 077
-mode=$1
-release_dir=$2
-case "$mode" in plan|apply) ;; *) exit 2 ;; esac
-cd "$release_dir/sql"
-shopt -s nullglob dotglob
-files=(*)
-if (("${#files[@]}" == 0)); then
-  echo '本次没有待执行 SQL'
-  exit 0
-fi
-declare -A seen
-for file in "${files[@]}"; do
-  if [[ ! -f "$file" || -L "$file" || ! "$file" =~ ^[0-9]{3}-[A-Za-z0-9][A-Za-z0-9._-]*\.sql$ ]]; then
-    printf '无效的发布文件：%s\n' "$file" >&2
-    exit 1
-  fi
-  prefix=${file%%-*}
-  if [[ ${seen[$prefix]+used} ]]; then
-    printf '重复编号：%s\n' "$prefix" >&2
-    exit 1
-  fi
-  seen[$prefix]=1
-  sha256sum -- "$file"
-done
-[[ "$mode" == apply ]] || exit 0
-
-mysql_cmd=(mysql --protocol=SOCKET -u root -p --default-character-set=utf8mb4 -D yigongbao)
-"${mysql_cmd[@]}" -e 'SELECT DATABASE(), @@hostname, @@port;'
-log_dir="$release_dir/migration-run"
-if ! mkdir -m 0700 "$log_dir"; then
-  echo '此发布已有执行记录，先核对状态，禁止直接重跑' >&2
-  exit 1
-fi
-for file in "${files[@]}"; do
-  sha256sum -- "$file" >> "$log_dir/checksums.txt"
-  printf 'START\t%s\t%s\n' "$(date -Is)" "$file" >> "$log_dir/status.tsv"
-  if "${mysql_cmd[@]}" < "$file" > "$log_dir/$file.log" 2>&1; then
-    printf 'OK\t%s\t%s\n' "$(date -Is)" "$file" >> "$log_dir/status.tsv"
-    printf '完成：%s\n' "$file"
-  else
-    printf 'FAIL\t%s\t%s\n' "$(date -Is)" "$file" >> "$log_dir/status.tsv"
-    printf '执行中止，查看：%s\n' "$log_dir/$file.log" >&2
-    exit 1
-  fi
-done
-BASH
+sudo bash "$BACKUP/sql/run-release-sql.sh" upgrade apply yigongbao
+sudo cat "$BACKUP/sql/migration-run/status.tsv"
 ```
 
-检查 `$BACKUP/migration-run/status.tsv` 和每份 SQL 的日志，再做本次发布规定的结构、行数和业务校验。退出码为 0 只代表 SQL 执行成功，脚本若返回 `NEEDS_REVIEW` 等业务状态，仍要处理。例如 COS 回填出现该状态时，应核对真实 Bucket 并保持 COS 删除关闭。失败时保留日志，查清已提交改动，再决定恢复整份备份还是制作单独的后续变更批次。不要删除执行记录后盲目重跑。
+每个文件单独记录 START、OK 或 FAIL，首个错误即中止。逐份检查同目录的日志和脚本输出，验证新增结构、权限和业务状态。出现 `NEEDS_REVIEW` 时核对真实 COS Bucket，继续关闭删除。DDL 可能已部分提交；失败时保留批次和日志，根据已有变更修复或恢复到新空库后重新演练，禁止直接重跑。
 
 **再恢复原生 Redis 7.4.9**。先确认 `/etc/redis-yigongbao/redis.conf` 中是 `appendonly no`，让首次启动从 RDB 加载；目标目录若已有 RDB 或 AOF，先查明来源，不能覆盖。检查版本、校验和与文件头后再恢复。
 
@@ -478,7 +426,7 @@ curl -fsS --max-time 10 'http://127.0.0.1:8082/api/system/config/key?key=captcha
   | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["code"]==200; print("backend API OK")'
 ```
 
-发布域名以现场 Nginx 为准，下面是已知生产域名的验证示例。原 8082 upstream 可用且配置没改时无需重载 Nginx。若确实改了 upstream，先验证配置，再重载。
+发布域名以现场 Nginx 为准，下面是已知生产域名的验证示例。切换后从现网入口多次访问 API，并检查同期 Nginx 错误日志。若出现 502 或连接 `[::1]:8082` 被拒绝，即使重试成功也应暂停放量，核对原生后端监听与现网上游的兼容性，必要时按回退步骤恢复旧服务。
 
 ```bash
 curl -fsS --max-time 10 -o /dev/null -w 'home HTTP %{http_code}\n' https://view.yigongbao.com.cn/
@@ -513,6 +461,6 @@ curl -fsS --max-time 10 'https://view.yigongbao.com.cn/yi/system/config/key?key=
   | python3 -c 'import json,sys; assert json.load(sys.stdin)["code"]==200; print("rollback API OK")'
 ```
 
-按第 2 步记录逐个恢复旧容器的重启策略。现场盘点三个容器均为 `unless-stopped`，以切换当天保存的记录为准。若需还原 Nginx 上游，从 `$BACKUP/nginx.conf.before` 恢复本次备份的配置，先验证再重载，继续检查现网入口、登录及订单读取。
+按第 2 步记录逐个恢复旧容器的重启策略。现场盘点三个容器均为 `unless-stopped`，以切换当天保存的记录为准。旧容器恢复后，通过现有 Nginx 入口复验登录及订单读取。
 
 **新栈已发生正式写入时**，旧容器的数据已落后。先关闭写入入口，备份原生 MySQL 和 Redis 的当前状态，明确新旧版本兼容性与数据差异。由负责人确认回迁或数据补偿方案后再恢复旧栈，不能直接切回旧卷而丢弃新数据。保留所有备份、旧卷和原生数据目录直至确认回退窗口结束。

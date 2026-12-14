@@ -2,7 +2,7 @@
 
 ## 已有生产服务器
 
-现有生产服务器的 **Java 后端、MySQL、Redis 都在 Docker 中运行，只有 Nginx 和 PC/H5 前端已在宿主机运行**。本次将这三个容器服务全部迁为系统服务，迁移现有 MySQL 数据与 Redis 数据，保留现有 Nginx、前端和 COS。完成基础准备后进入 [生产发布手册](RELEASE_RUNBOOK.md)。只读核查确认生产主机 `81.70.104.108` 为 OpenCloudOS 9.4 x86_64、4 核、约 7.4 GiB RAM、无 Swap、根盘约 54 GiB 可用。旧 MySQL 数据卷约 15 GiB，旧应用文件卷约 1 GiB。切换前预留旧卷、原生数据、备份、导入临时空间及日志并存的容量。
+现有生产服务器的 **Java 后端、MySQL、Redis 都在 Docker 中运行，只有 Nginx 和 PC/H5 前端已在宿主机运行**。本次将这三个容器服务全部迁为系统服务，迁移现有 MySQL 数据与 Redis 数据，保留现有 Nginx、前端和 COS。**正式生产部署直接沿用现网前端 Nginx 配置，无需重新配置或重载 Nginx。** 后文创建 PC/H5 站点和配置反向代理的步骤仅适用于空白演练机。完成基础准备后进入 [生产发布手册](RELEASE_RUNBOOK.md)。只读核查确认生产主机 `81.70.104.108` 为 OpenCloudOS 9.4 x86_64、4 核、约 7.4 GiB RAM、无 Swap、根盘约 54 GiB 可用。旧 MySQL 数据卷约 15 GiB，旧应用文件卷约 1 GiB。切换前预留旧卷、原生数据、备份、导入临时空间及日志并存的容量。
 
 ### 切换前只读核查
 
@@ -96,7 +96,7 @@ collation-server=utf8mb4_unicode_ci
 sql-mode=STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
 ```
 
-原生 MySQL 只允许回环。继续使用旧业务库名 `yigongbao` 和 `root` 用户名，原生实例改用新生成的强密码，和应用 `runtime.env` 同步。旧容器凭据用于源库导出和回退。不要复制旧容器的系统库或认证参数 `default-authentication-plugin`；MySQL 8.4 中该参数已移除。凭据轮换和登录验收见生产发布手册。
+原生 MySQL 只允许回环。继续使用旧业务库名 `yigongbao` 和 `root` 用户名，原生实例的本地 root 和应用 `runtime.env` 必须使用现网生产应用实际生效的原密码。旧容器凭据用于源库导出和回退。不要复制旧容器的系统库或认证参数 `default-authentication-plugin`；MySQL 8.4 中该参数已移除。原凭据核对和登录验收见生产发布手册。
 
 ### 安装固定版本 Redis 7.4.9
 
@@ -188,6 +188,8 @@ sudo systemctl daemon-reload
 此处不要启动或启用 `redis-yigongbao.service`。旧 Docker Redis 继续占用 6379，等正式停写、快照导出完成并停止容器后再启动原生 Redis。
 
 ## 从零搭建隔离演练机
+
+完整系统从零演练按本节安装基础服务，然后按[演练发布手册](REHEARSAL_RUNBOOK.md)上传 JAR、从仓库 `update_deploy_sql` 初始化空库、启动 Java，最后部署 [PC、H5 和 Nginx](FRONTEND_REHEARSAL.md) 并从浏览器验收。构建机须具备 JDK 21、Maven、两端项目要求的 Node/npm、tar 和 OpenSSH 客户端。测试机须能同时容纳完整快照、恢复后的数据和日志，并为 4 GiB Java 堆、堆外内存、MySQL 和 Redis 留出内存。
 
 本节仅用于空白演练机。Ubuntu 24.04 使用下面命令；OpenCloudOS 9.6 使用文末的安装和服务名差异。应用配置、数据库恢复及验收见 [隔离演练手册](REHEARSAL_RUNBOOK.md)。
 

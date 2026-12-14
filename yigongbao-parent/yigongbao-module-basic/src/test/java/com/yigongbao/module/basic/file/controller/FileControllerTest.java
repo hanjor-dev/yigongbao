@@ -217,9 +217,10 @@ class FileControllerTest {
             List<FileVO> vos = Arrays.asList(
                     buildTestVO("1926082412345678905", "10.15", 1L, "cert1.pdf"),
                     buildTestVO("1926082412345678906", "10.15", 1L, "cert2.pdf"));
-            when(fileService.listByBiz("10.15", 1L)).thenReturn(vos);
+            when(fileService.listDisplayMetadata("10.15", 1L)).thenReturn(vos);
 
-            mockMvc.perform(get("/basic/file/list/10.15/1"))
+            mockMvc.perform(post("/basic/file/list").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"bizType\":\"10.15\",\"bizId\":1}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.message").value("操作成功"))
@@ -227,21 +228,22 @@ class FileControllerTest {
                     .andExpect(jsonPath("$.data.length()").value(2))
                     .andExpect(jsonPath("$.data[0].fileName").value("cert1.pdf"));
 
-            verify(fileService, times(1)).listByBiz("10.15", 1L);
+            verify(fileService, times(1)).listDisplayMetadata("10.15", 1L);
         }
 
         @Test
         @DisplayName("listByBiz: 无文件时返回空列表")
         void listByBiz_whenNotExists_shouldReturnEmptyList() throws Exception {
-            when(fileService.listByBiz("10.15", 1L)).thenReturn(Collections.emptyList());
+            when(fileService.listDisplayMetadata("10.15", 1L)).thenReturn(Collections.emptyList());
 
-            mockMvc.perform(get("/basic/file/list/10.15/1"))
+            mockMvc.perform(post("/basic/file/list").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"bizType\":\"10.15\",\"bizId\":1}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200))
                     .andExpect(jsonPath("$.data").isArray())
                     .andExpect(jsonPath("$.data").isEmpty());
 
-            verify(fileService, times(1)).listByBiz("10.15", 1L);
+            verify(fileService, times(1)).listDisplayMetadata("10.15", 1L);
         }
     }
 
@@ -255,7 +257,7 @@ class FileControllerTest {
         @DisplayName("getById: 文件存在时返回详情")
         void getById_whenExists_shouldReturnData() throws Exception {
             FileVO vo = buildTestVO("1926082412345678907", "10.15", 1L, "test.jpg");
-            when(fileService.getById("1926082412345678907")).thenReturn(vo);
+            when(fileService.getDisplayMetadata("1926082412345678907")).thenReturn(vo);
 
             mockMvc.perform(get("/basic/file/1926082412345678907"))
                     .andExpect(status().isOk())
@@ -263,13 +265,13 @@ class FileControllerTest {
                     .andExpect(jsonPath("$.data.id").value("1926082412345678907"))
                     .andExpect(jsonPath("$.data.fileName").value("test.jpg"));
 
-            verify(fileService, times(1)).getById("1926082412345678907");
+            verify(fileService, times(1)).getDisplayMetadata("1926082412345678907");
         }
 
         @Test
         @DisplayName("getById: 文件不存在时返回错误")
         void getById_whenNotExists_shouldReturnError() throws Exception {
-            when(fileService.getById("not-exists-id"))
+            when(fileService.getDisplayMetadata("not-exists-id"))
                     .thenThrow(new BusinessException(ErrorCodeEnum.ATTACHMENT_NOT_FOUND));
 
             mockMvc.perform(get("/basic/file/not-exists-id"))

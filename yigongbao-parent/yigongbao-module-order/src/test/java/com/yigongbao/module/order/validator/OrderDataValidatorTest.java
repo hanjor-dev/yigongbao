@@ -77,6 +77,44 @@ class OrderDataValidatorTest {
         BodyPartDetailVO bodyPart = new BodyPartDetailVO();
         bodyPart.setName("头部");
         lenient().when(bodyPartService.getDetailById(1L)).thenReturn(bodyPart);
+        lenient().when(bodyPartService.isCategoryAllowed(1L, "13.2")).thenReturn(true);
+    }
+
+    @Test
+    void rejectsChildProjectEvenWithAnAllowedCategoryWhenSubmittingDraft() {
+        var child = project("13.2", "导板");
+        child.setParentId(35L);
+        when(rebuildProjectService.getDetailById(196L)).thenReturn(child);
+        lenient().when(rebuildProjectService.getCategoryNameByCode("13.2")).thenReturn("导板");
+        assertThrows(BusinessException.class, () -> validator.validateAndFillItemsForOrder(
+                List.of(item(196L, null)), OrderDataValidator.ValidateMode.SUBMIT));
+    }
+
+    @Test
+    void rejectsStaleCategoryEvenIfProjectStillAllowed() {
+        when(rebuildProjectService.getDetailById(196L)).thenReturn(project("13.2", "导板"));
+        var item = item(196L, null);
+        item.setCategoryCode("13.1");
+        assertThrows(BusinessException.class, () -> validator.validateAndFillItemsForOrder(
+                List.of(item), OrderDataValidator.ValidateMode.DIRECT));
+    }
+
+    @Test
+    void rejectsProjectFromAnotherBodyPartOnDirectOrder() {
+        var project = project("13.2", "导板");
+        project.setBodyPartId(2L);
+        when(rebuildProjectService.getDetailById(196L)).thenReturn(project);
+        lenient().when(rebuildProjectService.getCategoryNameByCode("13.2")).thenReturn("导板");
+        assertThrows(BusinessException.class, () -> validator.validateAndFillItemsForOrder(
+                List.of(item(196L, null)), OrderDataValidator.ValidateMode.DIRECT));
+    }
+
+    @Test
+    void rejectsUnconfiguredCategoryWhenSubmittingSavedDraft() {
+        when(rebuildProjectService.getDetailById(196L)).thenReturn(project("13.3", "医用外固定支具"));
+        lenient().when(rebuildProjectService.getCategoryNameByCode("13.3")).thenReturn("医用外固定支具");
+        assertThrows(BusinessException.class, () -> validator.validateAndFillItemsForOrder(
+                List.of(item(196L, null)), OrderDataValidator.ValidateMode.SUBMIT));
     }
 
     @Test
@@ -225,6 +263,7 @@ class OrderDataValidatorTest {
     private static RebuildProjectDetailVO project(String categoryCode, String categoryName) {
         RebuildProjectDetailVO project = new RebuildProjectDetailVO();
         project.setId(196L);
+        project.setBodyPartId(1L);
         project.setName("来图打印");
         project.setStatus(1);
         project.setCategoryCode(categoryCode);

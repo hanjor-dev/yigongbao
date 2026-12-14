@@ -1,6 +1,9 @@
 package com.yigongbao.module.production.product.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.record.dto.ProductLedgerExportDTO;
 import org.apache.ibatis.annotations.Mapper;
@@ -22,20 +25,51 @@ import java.util.Map;
 @Mapper
 public interface ProductionProductMapper extends BaseMapper<ProductionProductEntity> {
 
+    String PRODUCT_DETAIL_FILTER = """
+            FROM production_product p
+            JOIN production_record r ON r.id = p.production_record_id AND r.is_deleted = 0
+            <if test="keyword != null">
+                LEFT JOIN order_main om ON om.id = r.order_id AND om.is_deleted = 0
+            """ + ProductionRecordMapper.JOIN_PACKAGE + """
+            </if>
+            WHERE p.is_deleted = 0
+            <if test="!allCenters">
+                AND (r.processing_center_id IS NULL
+                    <if test="centerId != null">
+                        OR EXISTS (SELECT 1 FROM order_main owned
+                                   WHERE owned.id = r.order_id AND owned.center_id = #{centerId})
+                    </if>)
+            </if>
+            <if test="keyword != null">
+                AND (r.record_no LIKE #{keyword} OR r.patient_name LIKE #{keyword}
+                     OR om.public_order_code LIKE #{keyword} OR
+            """ + ProductionRecordMapper.DISPLAY_PACKAGE + " LIKE #{keyword} OR "
+            + ProductionRecordMapper.WAREHOUSE_NAME + " LIKE #{keyword}) </if> ";
+
+    @Select("<script>SELECT p.* " + PRODUCT_DETAIL_FILTER + " ORDER BY p.id DESC</script>")
+    IPage<ProductionProductEntity> pageProductDetails(Page<ProductionProductEntity> page,
+            @Param("allCenters") boolean allCenters, @Param("centerId") Long centerId, @Param("keyword") String keyword);
+
+    @Select("<script>SELECT COUNT(*) " + PRODUCT_DETAIL_FILTER + "</script>")
+    long countProductDetails(@Param("allCenters") boolean allCenters,
+            @Param("centerId") Long centerId, @Param("keyword") String keyword);
+
     /**
      * 查询生产产品台账数据（用于Excel导出）
      * <p>
      * 查询维度：产品级别（非订单级别、非流转卡级别），包含台账导出所需的产品、订单和生产时长信息。
      * 数据权限：通过 dto.hospitalIds 或 dto.centerIds 自动过滤（由Service层填充）。
-     * 性能优化：使用标量聚合子查询计算后处理时长，避免多表JOIN导致产品行重复。
+     * 先选取最多一万件成品，再按模型顺序展开；无模型明细的历史产品保留一行。
      * </p>
      *
      * @param dto 查询条件（包含recordNo/orderCode/productNo/时间范围/权限过滤ID）
      * @return 产品台账数据列表（Map格式，包含所有导出字段）
      */
     @Select("<script>" +
+            "WITH ledger_products AS (" +
             "SELECT " +
-            "    om.order_code AS order_code, " +
+            "    pp.id AS production_product_id, " +
+            "    om.public_order_code AS order_code, om.order_code AS real_order_code, " +
             "    pr.print_start_time AS print_start_time, " +
             "    pp.product_no AS product_no, " +
             "    pp.file_name AS file_name, " +
@@ -79,11 +113,13 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "  AND pr.record_no LIKE CONCAT('%', #{dto.recordNo}, '%') " +
             "</if>" +
             "<if test='dto.orderCode != null and dto.orderCode != \"\"'>" +
-            "  AND (pr.order_code LIKE CONCAT('%', #{dto.orderCode}, '%') " +
-            "       OR om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%')) " +
+            "  AND om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%') " +
             "</if>" +
             "<if test='dto.productNo != null and dto.productNo != \"\"'>" +
-            "  AND pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
+            "  AND (pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
+            "       OR EXISTS (SELECT 1 FROM production_product_model alias_model " +
+            "                  WHERE alias_model.production_product_id = pp.id " +
+            "                    AND alias_model.legacy_product_no LIKE CONCAT('%', #{dto.productNo}, '%'))) " +
             "</if>" +
             "<if test='dto.startTime != null'>" +
             "  AND pr.print_start_time &gt;= #{dto.queryStartTime} " +
@@ -104,7 +140,10 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "  </foreach>" +
             "</if>" +
             "ORDER BY pr.print_start_time DESC, pp.id DESC " +
-            "LIMIT 10000" +
+            "LIMIT 10000) " +
+            "SELECT p.*, m.file_name AS model_file_name FROM ledger_products p " +
+            "LEFT JOIN production_product_model m ON m.production_product_id = p.production_product_id " +
+            "ORDER BY p.print_start_time DESC, p.production_product_id DESC, m.sort_order, m.print_file_id" +
             "</script>")
     List<Map<String, Object>> listProductLedgerData(@Param("dto") ProductLedgerExportDTO dto);
 
@@ -130,11 +169,13 @@ public interface ProductionProductMapper extends BaseMapper<ProductionProductEnt
             "  AND pr.record_no LIKE CONCAT('%', #{dto.recordNo}, '%') " +
             "</if>" +
             "<if test='dto.orderCode != null and dto.orderCode != \"\"'>" +
-            "  AND (pr.order_code LIKE CONCAT('%', #{dto.orderCode}, '%') " +
-            "       OR om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%')) " +
+            "  AND om.public_order_code LIKE CONCAT('%', #{dto.orderCode}, '%') " +
             "</if>" +
             "<if test='dto.productNo != null and dto.productNo != \"\"'>" +
-            "  AND pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
+            "  AND (pp.product_no LIKE CONCAT('%', #{dto.productNo}, '%') " +
+            "       OR EXISTS (SELECT 1 FROM production_product_model alias_model " +
+            "                  WHERE alias_model.production_product_id = pp.id " +
+            "                    AND alias_model.legacy_product_no LIKE CONCAT('%', #{dto.productNo}, '%'))) " +
             "</if>" +
             "<if test='dto.startTime != null'>" +
             "  AND pr.print_start_time &gt;= #{dto.queryStartTime} " +

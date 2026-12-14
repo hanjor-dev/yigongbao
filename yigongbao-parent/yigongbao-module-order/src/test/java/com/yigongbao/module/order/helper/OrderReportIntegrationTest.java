@@ -77,7 +77,7 @@ class OrderReportIntegrationTest {
             query.setHospitalId("2");
             query.setPeriod("previous");
             JsonNode details = json.valueToTree(report.orders(query));
-            assertThat(details.at("/records/0/orderCode").asText()).isEqualTo("B-1");
+            assertThat(details.at("/records/0/orderCode").asText()).isEqualTo("PUB-B");
         }
     }
 
@@ -152,7 +152,7 @@ class OrderReportIntegrationTest {
             assertThat(row(sources, "1").get("current").asLong()).isEqualTo(1);
             query.setHospitalId("1");
             assertThat(report.orders(query).records()).extracting(OrderReportService.OrderRow::orderCode)
-                    .containsExactly("A-1");
+                    .containsExactly("PUB-A");
             query.setHospitalId("3");
             assertThat(report.orders(query).total()).isZero();
         }
@@ -171,7 +171,7 @@ class OrderReportIntegrationTest {
             assertThat(report.orders(query).total()).isEqualTo(2);
             query.setBusinessType("11.2");
             assertThat(report.orders(query).records()).extracting(OrderReportService.OrderRow::orderCode)
-                    .containsExactly("TEST");
+                    .containsExactly("PUB-TEST");
             query.setHospitalId("3");
             assertThat(report.orders(query).total()).isZero();
         }

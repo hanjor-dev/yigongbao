@@ -6,6 +6,7 @@ import com.yigongbao.module.basic.bodyPart.dto.UpdateBodyPartDTO;
 import com.yigongbao.module.basic.bodyPart.entity.BodyPartEntity;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartDetailVO;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartVO;
+import com.yigongbao.module.basic.bodyPart.vo.OrderCategoryVO;
 
 import java.util.List;
 
@@ -23,6 +24,12 @@ public interface BodyPartService extends IService<BodyPartEntity> {
      * @return 部位列表（按 sort 升序）
      */
     List<BodyPartVO> listAll();
+
+    /** 可下单的启用部位、分类组合，至少包含一个启用的根项目。 */
+    List<OrderCategoryVO> listOrderCategories();
+
+    /** 检查是否已为启用部位配置启用的项目分类。 */
+    boolean isCategoryAllowed(Long bodyPartId, String categoryCode);
 
     /**
      * 查询部位详情

@@ -39,4 +39,11 @@ public class ProductionColumnConfigController {
         productionRecordService.saveColumnConfig(dto);
         return Result.success();
     }
+
+    @Operation(summary = "恢复系统默认列配置")
+    @DeleteMapping
+    public Result<Void> resetColumnConfig() {
+        productionRecordService.resetColumnConfig();
+        return Result.success();
+    }
 }

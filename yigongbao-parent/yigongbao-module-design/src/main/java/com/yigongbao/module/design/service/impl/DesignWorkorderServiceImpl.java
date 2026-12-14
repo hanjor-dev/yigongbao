@@ -135,8 +135,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                 .lt(OrderMainEntity::getStatus, FlowStatusEnum.CANCELLED.getValue());
         designQueryHelper.buildDataScopeCondition(wrapper, currentUser, scopeType);
         if (StrUtil.isNotBlank(dto.getOrderCode())) {
-            wrapper.and(w -> w.like(OrderMainEntity::getOrderCode, dto.getOrderCode())
-                    .or().like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode())
+            wrapper.and(w -> w.like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode())
                     .or().like(OrderMainEntity::getOrgName, dto.getOrderCode())
                     .or().like(OrderMainEntity::getOperatorName, dto.getOrderCode())
                     .or().like(OrderMainEntity::getHospitalName, dto.getOrderCode())
@@ -175,8 +174,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 动态筛选条件
         // orderCode 参数：多字段模糊搜索（订单编号/机构名称/业务员姓名/医院名称/患者名字）
         if (StrUtil.isNotBlank(queryDTO.getOrderCode())) {
-            wrapper.and(w -> w.like(OrderMainEntity::getOrderCode, queryDTO.getOrderCode())
-                    .or().like(OrderMainEntity::getPublicOrderCode, queryDTO.getOrderCode())
+            wrapper.and(w -> w.like(OrderMainEntity::getPublicOrderCode, queryDTO.getOrderCode())
                     .or().like(OrderMainEntity::getOrgName, queryDTO.getOrderCode())
                     .or().like(OrderMainEntity::getOperatorName, queryDTO.getOrderCode())
                     .or().like(OrderMainEntity::getHospitalName, queryDTO.getOrderCode())
@@ -248,7 +246,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
         // 基本信息
         vo.setId(order.getId());
-        vo.setOrderCode(order.getOrderCode());
+        vo.setOrderCode(order.getPublicOrderCode());
         vo.setPublicOrderCode(order.getPublicOrderCode());
         vo.setProvideUdi(order.getProvideUdi());
         vo.setStatus(order.getStatus());
@@ -305,18 +303,20 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         vo.setRejectReason(getLatestRejectReason(orderId));
 
         // 重建项目列表
-        vo.setRebuildProjectList(buildRebuildProjectList(orderId));
+        var items = orderItemService.listByOrderId(orderId);
+        vo.setRebuildProjectList(buildRebuildProjectList(items));
 
         // 提交校验状态（读取系统配置的设计模式）
         Integer designMode = getDesignMode();
         vo.setDesignMode(designMode);
-        fillOrderImageFiles(vo, orderId);
+        fillOrderImageFiles(vo, order);
         fillDesignFiles(vo, orderId);
         vo.setMedicalPackageAllowed(qualifications.medicalOrderIds(List.of(order)).contains(orderId));
         vo.setProductionTypes(vo.getPackageList().stream()
+                .filter(pkg -> !pkg.isPrintCancellationHistory())
                 .filter(pkg -> pkg.getBatchId() == null || (pkg.getBatchStatus() != null && !"CANCELLED".equals(pkg.getBatchStatus())))
                 .map(DesignPackageVO::getProductionType).filter(Objects::nonNull).distinct().sorted().toList());
-        vo.setSubmitCheck(buildSubmitCheck(order, vo.getPackageList()));
+        vo.setSubmitCheck(buildSubmitCheck(order, vo.getPackageList(), items));
         return vo;
     }
 
@@ -370,10 +370,12 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
         // 将列配置序列化为 JSON 写入 design_column_settings 字段
         DesignColumnConfigVO configVO = new DesignColumnConfigVO();
+        configVO.extensions().putAll(dto.extensions());
         if (dto.getColumns() != null) {
             List<DesignColumnConfigVO.ColumnItemVO> columnItems = dto.getColumns().stream()
                     .map(item -> {
                         DesignColumnConfigVO.ColumnItemVO colVO = new DesignColumnConfigVO.ColumnItemVO();
+                        colVO.extensions().putAll(item.extensions());
                         colVO.setField(item.getField());
                         colVO.setLabel(item.getLabel());
                         colVO.setVisible(item.getVisible());
@@ -385,6 +387,8 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                     .collect(Collectors.toList());
             configVO.setColumns(columnItems);
         }
+        configVO.retainExtensions(user.getDesignColumnSettings(),
+                source -> objectMapper.readValue(source, DesignColumnConfigVO.class));
         configVO = designQueryHelper.mergeWithDefault(configVO, designQueryHelper.getSystemDefaultColumnConfig());
         configVO.setVersion(com.yigongbao.common.constant.ColumnConfigConstants.CURRENT_VERSION);
 
@@ -399,6 +403,13 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
             log.error("序列化列配置失败: userId={}", currentUserId, e);
             throw new BusinessException(ErrorCodeEnum.SERVER_ERROR, "列配置保存失败");
         }
+    }
+
+    @Override
+    public void resetColumnConfig() {
+        userService.update(new LambdaUpdateWrapper<UserEntity>()
+                .eq(UserEntity::getId, StpUtil.getLoginIdAsLong())
+                .set(UserEntity::getDesignColumnSettings, null));
     }
 
     /**
@@ -481,7 +492,8 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
      * @param vo      工单详情 VO
      * @param orderId 订单ID
      */
-    private void fillOrderImageFiles(DesignWorkorderDetailVO vo, Long orderId) {
+    private void fillOrderImageFiles(DesignWorkorderDetailVO vo, OrderMainEntity order) {
+        Long orderId = order.getId();
         List<OrderFileEntity> orderFiles = orderFileMapper.selectList(
                 new LambdaQueryWrapper<OrderFileEntity>()
                         .eq(OrderFileEntity::getOrderId, orderId)
@@ -505,7 +517,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
             if (fileVO == null) {
                 continue;
             }
-            OrderDetailVO.OrderFileVO item = toOrderFileVO(orderFile, fileVO);
+            OrderDetailVO.OrderFileVO item = toOrderFileVO(orderFile, com.yigongbao.module.design.helper.DesignDisplayFiles.project(fileService, order, fileVO));
             if (FileBizTypeEnum.IMAGE_DATA.getDictCode().equals(orderFile.getFileCategory())) {
                 imageDataFiles.add(item);
             } else if (FileBizTypeEnum.IMAGE_REPORT.getDictCode().equals(orderFile.getFileCategory())) {
@@ -526,9 +538,10 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         // 数据包列表（含包内文件）
         List<DesignPackageVO> packages = designFileService.listPackages(orderId);
 
-        if (!packages.isEmpty()) {
-            // 批量获取最新版指令单和图纸，填入各包
-            Set<Long> packageIds = packages.stream().map(DesignPackageVO::getId).collect(Collectors.toSet());
+        var currentPackages = packages.stream().filter(pkg -> !pkg.isPrintCancellationHistory()).toList();
+        if (!currentPackages.isEmpty()) {
+            // 历史包已从归档文书填充，其他包按当前产品分类补全
+            Set<Long> packageIds = currentPackages.stream().map(DesignPackageVO::getId).collect(Collectors.toSet());
             Map<Long, DesignDocVersionVO> latestInstructions = designDocService.getLatestInstructionMap(packageIds);
             Map<Long, List<DesignDocVersionVO>> latestDrawings = designDocService.getLatestDrawingGroups(packageIds);
             List<DesignProductEntity> products = designProductMapper.selectList(
@@ -539,7 +552,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                             && !product.getProductCategory().isBlank())
                     .collect(Collectors.groupingBy(DesignProductEntity::getPackageId,
                             Collectors.mapping(DesignProductEntity::getProductCategory, Collectors.toSet())));
-            for (DesignPackageVO pkg : packages) {
+            for (DesignPackageVO pkg : currentPackages) {
                 pkg.setLatestInstruction(latestInstructions.get(pkg.getId()));
                 List<DesignDocVersionVO> drawings = latestDrawings.getOrDefault(pkg.getId(), Collections.emptyList());
                 pkg.setLatestDrawings(drawings);
@@ -586,7 +599,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         DesignWorkorderListVO vo = new DesignWorkorderListVO();
         vo.setId(entity.getId());
         vo.setIsUrgent(entity.getIsUrgent());
-        vo.setOrderCode(entity.getOrderCode());
+        vo.setOrderCode(entity.getPublicOrderCode());
         vo.setPublicOrderCode(entity.getPublicOrderCode());
         vo.setProvideUdi(entity.getProvideUdi());
         vo.setStatus(entity.getStatus());
@@ -651,8 +664,9 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         var packages = designPackageMapper.selectList(DesignPackageMapper.activePackages()
                 .select(DesignPackageEntity::getId, DesignPackageEntity::getOrderId)
                 .in(DesignPackageEntity::getOrderId, ordersById.keySet()));
-        var types = qualifications.associatedTypes(packages.stream().filter(pkg -> PhysicalDeliveryConstants.needsProduction(
-                ordersById.get(pkg.getOrderId()).getNeedsPhysicalDelivery())).toList());
+        var historical = qualifications.protectedPackages(orders);
+        var types = qualifications.associatedTypes(packages.stream().filter(pkg -> historical.contains(pkg.getId())
+                || PhysicalDeliveryConstants.needsProduction(ordersById.get(pkg.getOrderId()).getNeedsPhysicalDelivery())).toList(), historical);
         var byOrder = packages.stream().collect(Collectors.groupingBy(DesignPackageEntity::getOrderId));
         var routes = packages.stream().collect(Collectors.partitioningBy(
                 pkg -> Integer.valueOf(2).equals(types.get(pkg.getId()))));
@@ -664,11 +678,16 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
                             .select(DesignProductEntity::getOrderId).in(DesignProductEntity::getPackageId, medicalIds))
                     .forEach(product -> ordersWithPrintInfo.add(product.getOrderId()));
         }
-        if (!processingIds.isEmpty()) ordersWithPrintInfo.addAll(processingApplicationMapper.ordersWithItemsForPackages(processingIds));
+        if (!processingIds.isEmpty()) {
+            var historicalProcessingIds = processingIds.stream().filter(historical::contains).toList();
+            ordersWithPrintInfo.addAll(processingApplicationMapper.ordersWithItemsForPackages(processingIds, historicalProcessingIds));
+        }
         for (var vo : voList) {
             var order = ordersById.get(vo.getId());
             var orderPackages = byOrder.getOrDefault(vo.getId(), List.of());
             vo.setPackageCount(orderPackages.size());
+            vo.setPrintCancellationHistoryTypes(orderPackages.stream().filter(pkg -> historical.contains(pkg.getId()))
+                    .map(pkg -> types.get(pkg.getId())).filter(Objects::nonNull).distinct().sorted().toList());
             vo.setMedicalPackageAllowed(qualifiedIds.contains(vo.getId()));
             boolean physical = PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
             vo.setHasUnassignedPackage(physical && orderPackages.stream().anyMatch(pkg -> types.get(pkg.getId()) == null));
@@ -720,8 +739,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
     /**
      * 构建详情页重建项目列表
      */
-    private List<DesignWorkorderDetailVO.RebuildProjectItemVO> buildRebuildProjectList(Long orderId) {
-        List<OrderItemEntity> items = orderItemService.listByOrderId(orderId);
+    private List<DesignWorkorderDetailVO.RebuildProjectItemVO> buildRebuildProjectList(List<OrderItemEntity> items) {
         return items.stream()
                 .map(item -> {
                     DesignWorkorderDetailVO.RebuildProjectItemVO projectVO = new DesignWorkorderDetailVO.RebuildProjectItemVO();
@@ -743,7 +761,17 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         return type == null ? "请为每个数据包填写医疗打印信息或加工申请单" : "数据包业务关联冲突，请核对关联单据";
     }
 
-    private SubmitCheckVO buildSubmitCheck(OrderMainEntity order, List<DesignPackageVO> displayed) {
+    /** 实体交付订单含支辅具/夹板明细时可无包完成设计，已有生产包或追加批次时按正常交接处理。 */
+    private boolean allowsFilelessBraceDesign(OrderMainEntity order, List<OrderItemEntity> items) {
+        return Objects.equals(order.getNeedsPhysicalDelivery(), PhysicalDeliveryConstants.NEEDS_PHYSICAL_DELIVERY)
+                && items.stream().anyMatch(item -> "支辅具/夹板".equals(item.getBodyPartName()))
+                && packageBatchService.findUnfinished(order.getId()) == null
+                && !designPackageMapper.exists(DesignPackageMapper.activePackages()
+                        .eq(DesignPackageEntity::getOrderId, order.getId()));
+    }
+
+    private SubmitCheckVO buildSubmitCheck(OrderMainEntity order, List<DesignPackageVO> displayed,
+                                          List<OrderItemEntity> items) {
         var check = new SubmitCheckVO();
         boolean physical = PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
         boolean designing = FlowStatusEnum.DESIGN_IN_PROGRESS.getValue().equals(order.getStatus());
@@ -779,7 +807,10 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
         boolean hasPackages = associationIssue != null || !medicalIds.isEmpty() || !processingIds.isEmpty();
         check.setHasPackage(hasPackages);
-        String issue = hasPackages ? associationIssue : "请先上传打印文件数据包";
+        String issue = associationIssue;
+        if (!hasPackages && !allowsFilelessBraceDesign(order, items)) {
+            issue = "请先上传打印文件数据包";
+        }
         if (!medicalIds.isEmpty()) {
             String medicalIssue = checkMedicalDocuments(medicalIds, check);
             if (issue == null) issue = medicalIssue;
@@ -841,6 +872,7 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
         return logs.stream().map(log -> {
             com.yigongbao.module.design.vo.DesignerAssignmentHistoryVO vo = new com.yigongbao.module.design.vo.DesignerAssignmentHistoryVO();
             cn.hutool.core.bean.BeanUtil.copyProperties(log, vo);
+            vo.setOrderCode(publicOrderCode);
             vo.setPublicOrderCode(publicOrderCode);
             return vo;
         }).collect(Collectors.toList());
@@ -849,8 +881,8 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
     /**
      * 完成设计
      * 根据 needsPhysicalDelivery 标志执行不同的校验路径：
-     * - 需要实体交付(needsPhysicalDelivery=1)：校验数据包、打印信息、指令单、图纸及确认状态
-     * - 不需要实体交付或异地打印(needsPhysicalDelivery=0/2)：只校验 STL 重建模型
+     * - 需要实体交付：按数据包校验生产资料，含支辅具/夹板明细的订单可无包完成设计
+     * - 不需要实体交付或异地打印：直接提交流程
      *
      * @param orderId 订单ID
      */
@@ -894,9 +926,10 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
             orderId, order.getOrderType(), order.getNeedsPhysicalDelivery(), order.getStatus());
 
         List<Long> issuedScope = List.of();
-        if (PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery())) {
+        boolean physical = PhysicalDeliveryConstants.needsProduction(order.getNeedsPhysicalDelivery());
+        if (physical) {
             var packages = handoffPackages(orderId);
-            if (packages.isEmpty()) {
+            if (packages.isEmpty() && !allowsFilelessBraceDesign(order, orderItemService.listByOrderId(orderId))) {
                 throw new BusinessException(ErrorCodeEnum.DESIGN_SUBMIT_CHECK_FAILED, "请上传本次生产的打印文件数据包");
             }
             var types = qualifications.associatedTypes(packages);
@@ -945,10 +978,10 @@ public class DesignWorkorderServiceImpl implements DesignWorkorderService {
 
         // 追加批次只有在用户完成全部设计校验后才收口，并只为新增数据包生成生产数据。
         List<Long> appended = packageBatchService.completeUnfinishedBatches(orderId);
-        var dispatched = issuedScope.isEmpty() ? appended : issuedScope;
-        eventPublisher.publishEvent(dispatched.isEmpty()
-                ? new com.yigongbao.common.event.DesignCompletedEvent(this, orderId)
-                : new com.yigongbao.common.event.DesignCompletedEvent(this, orderId, dispatched));
+        // 实体交付显式派发本次校验过的包；空集合表示本次没有投产内容。
+        var dispatched = physical ? issuedScope : appended;
+        eventPublisher.publishEvent(new com.yigongbao.common.event.DesignCompletedEvent(this, orderId,
+                !physical && dispatched.isEmpty() ? null : dispatched));
 
         log.info("完成设计: orderId={}, needsPhysicalDelivery={}, {} -> {}, userId={}",
                 orderId, order.getNeedsPhysicalDelivery(),

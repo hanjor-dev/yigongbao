@@ -29,6 +29,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 订单数据校验器
@@ -245,6 +246,7 @@ public class OrderDataValidator {
             log.error("重建项目分类编码为空，projectId={}", item.getProjectId());
             throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "重建项目分类不能为空");
         }
+        validateProjectSelection(item.getBodyPartId(), item.getCategoryCode(), project);
         String categoryName = project.getCategoryName();
         String dictionaryCategoryName;
         try {
@@ -270,6 +272,21 @@ public class OrderDataValidator {
         // projectDesc 是可编辑字段：用户未填写时才使用主数据默认值
         if (item.getProjectDesc() == null) {
             item.setProjectDesc(project.getDescription());
+        }
+    }
+
+    private void validateProjectSelection(Long bodyPartId, String selectedCategory, RebuildProjectDetailVO project) {
+        if (project.getParentId() != null && project.getParentId() != 0L) {
+            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "请选择可下单的根项目");
+        }
+        if (!Objects.equals(bodyPartId, project.getBodyPartId())) {
+            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "重建项目「" + project.getName() + "」不属于所选部位");
+        }
+        if (StrUtil.isNotBlank(selectedCategory) && !selectedCategory.equals(project.getCategoryCode())) {
+            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "重建项目「" + project.getName() + "」与所选分类不符，请重新选择");
+        }
+        if (!bodyPartService.isCategoryAllowed(bodyPartId, project.getCategoryCode())) {
+            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "所选部位未开放重建项目「" + project.getName() + "」的分类，请重新选择");
         }
     }
 
@@ -328,7 +345,9 @@ public class OrderDataValidator {
             log.warn("重建项目已禁用，projectId={}", item.getProjectId());
             throw new BusinessException(ErrorCodeEnum.ORDER_PROJECT_DISABLED);
         }
-        // 强制覆盖，不信任前端传入值
+        if (item.getBodyPartId() != null) {
+            validateProjectSelection(item.getBodyPartId(), item.getCategoryCode(), project);
+        }
         item.setProjectName(project.getName());
         item.setCategoryCode(project.getCategoryCode());
         item.setCategoryName(project.getCategoryName());

@@ -47,4 +47,10 @@ class ProductionColumnConfigControllerTest {
                 .andExpect(status().isOk());
         verify(service).saveColumnConfig(org.mockito.ArgumentMatchers.any());
     }
+    @Test
+    void resetClearsCurrentUserPreference() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/production/column-config"))
+                .andExpect(status().isOk());
+        verify(service).resetColumnConfig();
+    }
 }

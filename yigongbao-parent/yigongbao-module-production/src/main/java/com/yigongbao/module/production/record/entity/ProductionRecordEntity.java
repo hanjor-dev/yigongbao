@@ -1,6 +1,8 @@
 package com.yigongbao.module.production.record.entity;
 
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.yigongbao.common.entity.BaseEntity;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.production.constants.ProductionConstants;
@@ -19,6 +21,11 @@ import java.time.LocalDateTime;
 @EqualsAndHashCode(callSuper = true)
 @TableName("production_record")
 public class ProductionRecordEntity extends BaseEntity {
+    /** 详情查询取卡时的数据库时间，与申请到期列采用同一数据库本地时间。 */
+    @TableField(exist = false)
+    @JsonIgnore
+    private LocalDateTime detailReadTime;
+
     /** 流转卡编号（系统生成，唯一） */
     private String recordNo;
     /** 关联订单ID */

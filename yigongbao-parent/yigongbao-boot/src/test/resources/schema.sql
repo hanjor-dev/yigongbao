@@ -149,6 +149,14 @@ INSERT INTO sys_area (id, level, parent_code, area_code, zip_code, city_code, na
 -- ============================================================
 -- 重建部位表（rebuild_body_part）
 -- ============================================================
+DROP TABLE IF EXISTS rebuild_body_part_category;
+CREATE TABLE rebuild_body_part_category (
+    body_part_id BIGINT NOT NULL,
+    category_code VARCHAR(20) NOT NULL,
+    PRIMARY KEY (body_part_id, category_code)
+);
+INSERT INTO sys_dict (id, parent_id, dict_code, dict_name, level) VALUES
+(1300, 0, '13', '项目分类', 1), (1301, 1300, '13.1', '模型', 2), (1302, 1300, '13.2', '导板', 2);
 DROP TABLE IF EXISTS rebuild_body_part;
 CREATE TABLE rebuild_body_part (
     id              BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键ID',
@@ -156,6 +164,7 @@ CREATE TABLE rebuild_body_part (
     name            VARCHAR(100)    NOT NULL COMMENT '部位名称',
     code            VARCHAR(50)     NOT NULL COMMENT '部位编码',
     level           INT             NOT NULL DEFAULT 1 COMMENT '层级（1=身体区域，2=具体部位）',
+    scope           TEXT,
     sort            INT             NOT NULL DEFAULT 0 COMMENT '排序',
     status          TINYINT         DEFAULT 1 COMMENT '状态（0=禁用，1=正常）',
     remark          VARCHAR(512)    DEFAULT NULL COMMENT '备注说明',
@@ -189,7 +198,9 @@ CREATE TABLE rebuild_project (
     level                 INT             NOT NULL DEFAULT 1 COMMENT '层级（1=重建项目，2=子重建项目）',
     standard_price        DECIMAL(10,2)   DEFAULT NULL COMMENT '标准价格（元）',
     urgent_price          DECIMAL(10,2)   DEFAULT NULL COMMENT '加急价格（元）',
-    category              VARCHAR(50)     DEFAULT NULL COMMENT '项目分类（如：模型、导板）',
+    category_code         VARCHAR(20),
+    category_name         VARCHAR(50),
+    points                INT DEFAULT 0,
     estimated_hours       DECIMAL(8,2)    DEFAULT NULL COMMENT '预计耗时（小时，支持小数）',
     description           TEXT            DEFAULT NULL COMMENT '项目说明模板',
     forming_requirements  TEXT            DEFAULT NULL COMMENT '成形需求模板',
@@ -209,10 +220,20 @@ CREATE TABLE rebuild_project (
     KEY idx_project_status (status)
 );
 
-INSERT INTO rebuild_project (id, body_part_id, parent_id, name, code, level, standard_price, urgent_price, category, estimated_hours, specialty, sort, status, create_time, update_time, is_deleted) VALUES
-(1, 1, 0, '颅骨重建', 'RP_1_001', 1, 5000.00, 7500.00, '模型', 8.5, '7.1', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0),
-(2, 1, 1, '颞骨重建', 'RP_1_001_001', 2, 3000.00, 4500.00, '导板', 5.0, '7.1', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0),
-(3, 1, 0, '面部轮廓', 'RP_1_002', 1, 8000.00, 12000.00, '模型', 12.0, '7.2', 2, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0);
+INSERT INTO rebuild_project (id, body_part_id, parent_id, name, code, level, standard_price, urgent_price, category_code, category_name, estimated_hours, specialty, sort, status, create_time, update_time, is_deleted) VALUES
+(1, 1, 0, '颅骨重建', 'RP_1_001', 1, 5000.00, 7500.00, '13.1', '模型', 8.5, '7.1', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0),
+(2, 1, 1, '颞骨重建', 'RP_1_001_001', 2, 3000.00, 4500.00, '13.2', '导板', 5.0, '7.1', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0),
+(3, 1, 0, '面部轮廓', 'RP_1_002', 1, 8000.00, 12000.00, '13.1', '模型', 12.0, '7.2', 2, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0);
+
+INSERT INTO rebuild_body_part_category (body_part_id, category_code)
+SELECT part.id AS body_part_id, category.dict_code AS category_code
+FROM rebuild_body_part part
+CROSS JOIN sys_dict category
+JOIN sys_dict category_group ON category_group.id = category.parent_id
+WHERE part.is_deleted = 0
+  AND category_group.dict_code = '13' AND category_group.parent_id = 0
+  AND category_group.status = 1 AND category_group.is_deleted = 0
+  AND category.status = 1 AND category.is_deleted = 0 AND TRIM(category.dict_name) <> '';
 
 -- ============================================================
 -- 医生表（doctor）

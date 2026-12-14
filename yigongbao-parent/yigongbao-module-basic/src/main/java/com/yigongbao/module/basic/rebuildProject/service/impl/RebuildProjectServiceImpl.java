@@ -55,9 +55,6 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
     private final BodyPartService bodyPartService;
     private final CodeGeneratorService codeGeneratorService;
 
-    /** 部位名称缓存（ConcurrentHashMap 线程安全，本地缓存避免重复查询） */
-    private final Map<Long, String> bodyPartNameCache = new ConcurrentHashMap<>();
-
     /** 重建项目缓存（用于 getDetailById 中快速获取父项目名称） */
     private final Map<Long, String> projectNameCache = new ConcurrentHashMap<>();
 
@@ -71,7 +68,8 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
     @Override
     public List<RebuildProjectVO> listTree(String categoryCode, String keyword) {
         try {
-            Map<Long, String> bodyPartNameMap = getBodyPartNameMap();
+            Map<Long, String> bodyPartNameMap = bodyPartService.list().stream()
+                    .collect(Collectors.toMap(BodyPartEntity::getId, BodyPartEntity::getName));
             LambdaQueryWrapper<RebuildProjectEntity> wrapper = buildQueryWrapper(null, categoryCode, keyword);
             List<RebuildProjectEntity> allList = list(wrapper
                     .orderByAsc(RebuildProjectEntity::getSort)
@@ -103,7 +101,10 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
                 log.warn("部位不存在，bodyPartId={}", bodyPartId);
                 throw new BusinessException(ErrorCodeEnum.BODY_PART_NOT_FOUND);
             }
-            Map<Long, String> bodyPartNameMap = getBodyPartNameMap();
+            if (StrUtil.isNotBlank(categoryCode) && !bodyPartService.isCategoryAllowed(bodyPartId, categoryCode)) {
+                return List.of();
+            }
+            Map<Long, String> bodyPartNameMap = Map.of(bodyPartId, bodyPart.getName());
             // 只查询启用状态的项目
             LambdaQueryWrapper<RebuildProjectEntity> wrapper = buildQueryWrapper(bodyPartId, categoryCode, keyword);
             wrapper.eq(RebuildProjectEntity::getStatus, StatusConstants.NORMAL);
@@ -196,9 +197,11 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
                 throw new BusinessException(ErrorCodeEnum.REBUILD_PROJECT_NOT_FOUND);
             }
             RebuildProjectDetailVO vo = toDetailVO(entity);
-            // 填充部位名称（使用缓存）
             if (entity.getBodyPartId() != null) {
-                vo.setBodyPartName(getBodyPartNameMap().get(entity.getBodyPartId()));
+                BodyPartEntity bodyPart = bodyPartService.getById(entity.getBodyPartId());
+                if (bodyPart != null) {
+                    vo.setBodyPartName(bodyPart.getName());
+                }
             }
             // 填充父项目名称（使用缓存，消除 N+1）
             if (entity.getParentId() != null && entity.getParentId() > 0) {
@@ -233,12 +236,12 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
                 throw new BusinessException(ErrorCodeEnum.REBUILD_PROJECT_NAME_EXISTS);
             }
             RebuildProjectEntity entity = RebuildProjectConvert.toEntity(dto);
+            entity.setCategoryName(requireAllowedCategoryName(dto.getBodyPartId(), dto.getCategoryCode()));
             entity.setCode(codeGeneratorService.generate(CodeRuleConstants.PROJECT_NO));
             entity.setLevel(dto.getParentId() == 0 ? 1 : 2);
             entity.setStatus(Objects.requireNonNullElse(dto.getStatus(), StatusConstants.NORMAL));
             entity.setSort(Objects.requireNonNullElse(dto.getSort(), 0));
             entity.setCategoryCode(dto.getCategoryCode());
-            entity.setCategoryName(resolveCategoryName(dto.getCategoryCode()));
             entity.setSpecialty(dto.getSpecialty());
             save(entity);
             clearCaches();
@@ -262,7 +265,8 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
     public void updateProject(Long id, UpdateRebuildProjectDTO dto) {
         log.info("更新项目，id={}", id);
         try {
-            RebuildProjectEntity entity = getById(id);
+            RebuildProjectEntity entity = getOne(new LambdaQueryWrapper<RebuildProjectEntity>()
+                    .eq(RebuildProjectEntity::getId, id).last("FOR UPDATE"));
             if (entity == null) {
                 log.warn("项目不存在，id={}", id);
                 throw new BusinessException(ErrorCodeEnum.REBUILD_PROJECT_NOT_FOUND);
@@ -270,6 +274,13 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
             if (isNameExistsInParentExcludingId(dto.getName(), dto.getBodyPartId(), id)) {
                 log.warn("项目名称在该部位下已存在，name={}, bodyPartId={}", dto.getName(), dto.getBodyPartId());
                 throw new BusinessException(ErrorCodeEnum.REBUILD_PROJECT_NAME_EXISTS);
+            }
+            String categoryCode = dto.getCategoryCode() == null ? entity.getCategoryCode() : dto.getCategoryCode();
+            if (!Objects.equals(entity.getBodyPartId(), dto.getBodyPartId())
+                    || !Objects.equals(entity.getCategoryCode(), categoryCode)
+                    || (Objects.equals(dto.getStatus(), StatusConstants.NORMAL)
+                        && !Objects.equals(entity.getStatus(), StatusConstants.NORMAL))) {
+                entity.setCategoryName(requireAllowedCategoryName(dto.getBodyPartId(), categoryCode));
             }
             entity.setName(dto.getName());
             entity.setBodyPartId(dto.getBodyPartId());
@@ -283,8 +294,7 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
             entity.setSort(Objects.requireNonNullElse(dto.getSort(), 0));
             entity.setStatus(Objects.requireNonNullElse(dto.getStatus(), entity.getStatus()));
             entity.setRemark(dto.getRemark());
-            entity.setCategoryCode(dto.getCategoryCode());
-            entity.setCategoryName(resolveCategoryName(dto.getCategoryCode()));
+            entity.setCategoryCode(categoryCode);
             entity.setSpecialty(dto.getSpecialty());
             updateById(entity);
             clearCaches();
@@ -348,10 +358,14 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
                 log.warn("状态值不合法，status={}", status);
                 throw new BusinessException(ErrorCodeEnum.PARAM_ERROR);
             }
-            RebuildProjectEntity entity = getById(id);
+            RebuildProjectEntity entity = getOne(new LambdaQueryWrapper<RebuildProjectEntity>()
+                    .eq(RebuildProjectEntity::getId, id).last("FOR UPDATE"));
             if (entity == null) {
                 log.warn("项目不存在，id={}", id);
                 throw new BusinessException(ErrorCodeEnum.REBUILD_PROJECT_NOT_FOUND);
+            }
+            if (status == StatusConstants.NORMAL && !Objects.equals(entity.getStatus(), status)) {
+                entity.setCategoryName(requireAllowedCategoryName(entity.getBodyPartId(), entity.getCategoryCode()));
             }
             entity.setStatus(status);
             updateById(entity);
@@ -435,18 +449,6 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
     }
 
     /**
-     * 获取部位名称 Map（带本地缓存）
-     *
-     * @return 部位 ID -> 部位名称 Map
-     */
-    private Map<Long, String> getBodyPartNameMap() {
-        if (bodyPartNameCache.isEmpty()) {
-            bodyPartService.list().forEach(bp -> bodyPartNameCache.put(bp.getId(), bp.getName()));
-        }
-        return bodyPartNameCache;
-    }
-
-    /**
      * 获取项目名称 Map（带本地缓存）
      *
      * @return 项目 ID -> 项目名称 Map
@@ -499,23 +501,13 @@ public class RebuildProjectServiceImpl extends ServiceImpl<RebuildProjectMapper,
      * 清空本地缓存，确保写操作后下次查询获取最新数据
      */
     private void clearCaches() {
-        bodyPartNameCache.clear();
         projectNameCache.clear();
     }
 
-    /**
-     * 根据分类编码解析分类名称。
-     *
-     * @param categoryCode 分类编码（字典 dict_code=13）
-     * @return 分类名称
-     */
-    private String resolveCategoryName(String categoryCode) {
-        if (StrUtil.isBlank(categoryCode)) {
-            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "重建项目分类不能为空");
-        }
-        String categoryName = baseMapper.selectCategoryName(categoryCode);
+    private String requireAllowedCategoryName(Long bodyPartId, String categoryCode) {
+        String categoryName = baseMapper.selectAllowedCategoryNameForUpdate(bodyPartId, categoryCode);
         if (categoryName == null) {
-            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "重建项目分类编码无效");
+            throw new BusinessException(ErrorCodeEnum.INVALID_PARAMETER, "该部位未启用所选项目分类");
         }
         return categoryName;
     }

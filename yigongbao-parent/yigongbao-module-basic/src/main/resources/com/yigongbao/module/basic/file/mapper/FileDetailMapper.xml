@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yigongbao.module.basic.file.mapper.FileDetailMapper">
+    <sql id="fileIds">
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </sql>
+
+    <select id="selectFileOrders" resultType="com.yigongbao.module.basic.file.mapper.FileDetailMapper$FileOrder">
+        SELECT DISTINCT a.file_id AS fileKey, o.id AS orderId, o.order_code AS realCode,
+               o.public_order_code AS publicCode,
+        <choose>
+            <when test='kind == "10.4"'>a.package_code AS packageCode, a.package_seq AS packageSeq</when>
+            <otherwise>NULL AS packageCode, NULL AS packageSeq</otherwise>
+        </choose>
+        FROM (
+            <choose>
+                <when test='kind == "10.1" or kind == "10.2" or kind == "10.3" or kind == "10.20"'>
+                    SELECT file_id, order_id FROM order_file WHERE file_id IN <include refid="fileIds"/>
+                </when>
+                <when test='kind == "10.4"'>
+                    SELECT file_id, order_id, package_code, package_seq FROM design_package
+                    WHERE file_id IN <include refid="fileIds"/>
+                </when>
+                <when test='kind == "10.6"'>
+                    SELECT file_id, order_id FROM design_model WHERE file_id IN <include refid="fileIds"/>
+                </when>
+                <when test='kind == "10.7"'>
+                    SELECT template_file_id AS file_id, order_id FROM design_drawing
+                    WHERE template_file_id IN <include refid="fileIds"/>
+                    UNION ALL
+                    SELECT revised_file_id AS file_id, order_id FROM design_drawing
+                    WHERE revised_file_id IN <include refid="fileIds"/>
+                </when>
+                <when test='kind == "10.8"'>
+                    SELECT template_file_id AS file_id, order_id FROM design_instruction
+                    WHERE template_file_id IN <include refid="fileIds"/>
+                    UNION ALL
+                    SELECT revised_file_id AS file_id, order_id FROM design_instruction
+                    WHERE revised_file_id IN <include refid="fileIds"/>
+                </when>
+                <when test='kind == "10.18"'>
+                    SELECT s.file_id, p.order_id FROM design_package_file_screenshot s
+                    LEFT JOIN design_package_file f ON f.id = s.package_file_id
+                    LEFT JOIN design_package p ON p.id = f.package_id WHERE s.file_id IN <include refid="fileIds"/>
+                </when>
+                <when test='kind == "10.19"'>
+                    SELECT f.file_id, p.order_id FROM design_package_file f
+                    LEFT JOIN design_package p ON p.id = f.package_id WHERE f.file_id IN <include refid="fileIds"/>
+                </when>
+                <when test='kind == "10.22"'>
+                    SELECT d.file_id, a.order_id FROM design_processing_application_document d
+                    LEFT JOIN design_processing_application a ON a.id = d.application_id WHERE d.file_id IN <include refid="fileIds"/>
+                </when>
+                <when test='kind == "10.5" or kind == "10.21"'>
+                    SELECT id AS file_id, object_id AS order_id FROM file_detail
+                    WHERE object_type = #{kind} AND id IN <include refid="fileIds"/>
+                </when>
+                <otherwise>SELECT NULL AS file_id, NULL AS order_id WHERE 1 = 0</otherwise>
+            </choose>
+        ) a LEFT JOIN order_main o ON o.id = a.order_id
+    </select>
+
+    <select id="selectFlowCardOrders" resultType="com.yigongbao.module.basic.file.mapper.FileDetailMapper$FileOrder">
+        SELECT r.flow_card_file_url AS fileKey, r.order_id AS orderId, o.order_code AS realCode,
+               o.public_order_code AS publicCode, NULL AS packageCode, NULL AS packageSeq
+        FROM production_record r LEFT JOIN order_main o ON o.id = r.order_id
+        WHERE r.flow_card_file_url IN
+        <foreach collection="urls" item="url" open="(" separator="," close=")">#{url}</foreach>
+    </select>
+</mapper>

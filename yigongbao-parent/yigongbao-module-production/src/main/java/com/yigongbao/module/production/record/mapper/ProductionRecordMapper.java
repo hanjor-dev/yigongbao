@@ -27,6 +27,59 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntity> {
+    String PACKAGE_SUFFIX = "REGEXP_REPLACE(dp.package_code, '^.*-', '')";
+    String DISPLAY_PACKAGE = "CASE WHEN NULLIF(TRIM(om.public_order_code), '') IS NULL THEN NULL "
+            + "WHEN " + PACKAGE_SUFFIX + " REGEXP '^[0-9]{1,9}$' "
+            + "AND dp.package_code IN (CONCAT(om.order_code, '-', " + PACKAGE_SUFFIX + "), "
+            + "CONCAT(om.public_order_code, '-', " + PACKAGE_SUFFIX + ")) "
+            + "THEN CONCAT(om.public_order_code, '-', " + PACKAGE_SUFFIX + ") "
+            + "WHEN dp.package_seq BETWEEN 0 AND 999999999 THEN CONCAT(om.public_order_code, '-', dp.package_seq) END";
+    // Match the literal token and the same numeric/alphanumeric boundaries as OrderDisplayCodes.fileName.
+    String ADJACENT = "CASE WHEN om.order_code REGEXP '^[0-9]+$' THEN '[0-9]' ELSE '[A-Za-z0-9]' END";
+    String BACKSLASH = "CHAR(92 USING utf8mb4)";
+    String QUOTED_ORDER_CODE = "CONCAT(" + BACKSLASH + ", 'Q', REPLACE(om.order_code, CONCAT(" + BACKSLASH
+            + ", 'E'), CONCAT(" + BACKSLASH + ", 'E', " + BACKSLASH + ", " + BACKSLASH + ", 'E', " + BACKSLASH
+            + ", 'Q')), " + BACKSLASH + ", 'E')";
+    String PRODUCT_PATTERN = "CONCAT('(?-i)(?<!', " + ADJACENT + ", ')', " + QUOTED_ORDER_CODE
+            + ", '(?!', " + ADJACENT + ", ')')";
+    String PUBLIC_REPLACEMENT = "REPLACE(REPLACE(COALESCE(om.public_order_code,''), " + BACKSLASH
+            + ", CONCAT(" + BACKSLASH + ", " + BACKSLASH + ")), '$', CONCAT(" + BACKSLASH + ", '$'))";
+    String DISPLAY_PRODUCT_NAME = "CASE WHEN NULLIF(TRIM(om.order_code),'') IS NULL "
+            + "OR NULLIF(TRIM(om.public_order_code),'') IS NULL THEN NULL "
+            + "ELSE REGEXP_REPLACE(p.product_name, " + PRODUCT_PATTERN + " COLLATE utf8mb4_unicode_ci, "
+            + PUBLIC_REPLACEMENT + " COLLATE utf8mb4_unicode_ci) END";
+    String WAREHOUSE_NAME = "<![CDATA[" + DISPLAY_PRODUCT_NAME + "]]>";
+    String JOIN_PACKAGE = " LEFT JOIN design_package dp ON dp.id=r.design_package_id "
+            + "AND dp.order_id=r.order_id AND dp.is_deleted=0 ";
+    String MATCH_PUBLIC_CODES = "EXISTS (SELECT 1 FROM order_main om LEFT JOIN design_package dp "
+            + "ON dp.order_id=om.id AND dp.is_deleted=0 "
+            + "WHERE om.id=production_record.order_id AND om.is_deleted=0 AND (om.public_order_code LIKE {0} "
+            + "OR (dp.id=production_record.design_package_id AND " + DISPLAY_PACKAGE + " LIKE {0})))";
+
+    String DETAIL_CARD = "SELECT r.*, CAST(CURRENT_TIMESTAMP(6) AS DATETIME(6)) AS detail_read_time "
+            + "FROM production_record r WHERE r.is_deleted=0 AND ";
+
+    @Select(DETAIL_CARD + "r.id=#{id}")
+    ProductionRecordEntity selectDetailById(@Param("id") Long id);
+
+    @Select(DETAIL_CARD + "r.record_no=#{number}")
+    ProductionRecordEntity selectDetailByRecordNo(@Param("number") String number);
+
+    @Select("SELECT order_id FROM production_record WHERE id=#{id} AND is_deleted=0")
+    Long findOrderIdForCard(@Param("id") Long id);
+
+    /** 与主单互斥；子查询同样使用当前读，涵盖尚未投产但已有文书的包。 */
+    @Select("""
+            SELECT p.id FROM design_package p WHERE p.order_id=#{orderId} AND p.is_deleted=0 AND (
+              EXISTS (SELECT 1 FROM production_record r WHERE r.order_id=p.order_id AND r.design_package_id=p.id AND r.is_deleted=0 FOR SHARE)
+              OR EXISTS (SELECT 1 FROM design_product d WHERE d.order_id=p.order_id AND d.package_id=p.id AND d.is_deleted=0 FOR SHARE)
+              OR EXISTS (SELECT 1 FROM design_instruction d WHERE d.order_id=p.order_id AND d.package_id=p.id AND d.is_deleted=0 FOR SHARE)
+              OR EXISTS (SELECT 1 FROM design_drawing d WHERE d.order_id=p.order_id AND d.package_id=p.id AND d.is_deleted=0 FOR SHARE)
+              OR EXISTS (SELECT 1 FROM design_processing_application a WHERE a.order_id=p.order_id AND a.package_id=p.id AND a.is_deleted=0 FOR SHARE))
+            ORDER BY p.id FOR SHARE
+            """)
+    List<Long> findPackagesWithProductionData(@Param("orderId") Long orderId);
+
     String CARD_PROVIDE_UDI = "CASE WHEN r.order_type = 1 AND om.provide_udi = 1 THEN 1 ELSE 0 END AS provideUdi";
 
     @Select("""
@@ -72,10 +125,14 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
           </if>
           AND ${ew.sqlSegment}
           <if test="query.keyword != null and query.keyword != ''">
-            AND (r.order_code LIKE CONCAT('%', #{query.keyword}, '%')
-              OR r.design_package_code LIKE CONCAT('%', #{query.keyword}, '%')
+            AND (EXISTS (SELECT 1 FROM order_main om
+                   LEFT JOIN design_package dp ON dp.order_id=om.id AND dp.is_deleted=0
+                   WHERE om.id=r.order_id AND om.is_deleted=0 AND (om.public_order_code LIKE CONCAT('%', #{query.keyword}, '%')
+                   OR (dp.id=r.design_package_id AND """ + " " + DISPLAY_PACKAGE + " " + """
+                    LIKE CONCAT('%', #{query.keyword}, '%'))))
               OR r.patient_name LIKE CONCAT('%', #{query.keyword}, '%'))
           </if>
+          <if test="query.recordNo != null and query.recordNo != ''">AND r.record_no LIKE CONCAT('%', #{query.recordNo}, '%')</if>
           <if test="query.orderCreateTimeStart != null">
             AND EXISTS (SELECT 1 FROM order_main om1 WHERE om1.id = r.order_id AND om1.is_deleted = 0
                         AND om1.create_time &gt;= #{query.orderCreateTimeStart})
@@ -101,9 +158,9 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
         WHERE p.is_deleted = 0
           <if test="query.keyword != null and query.keyword != ''">
             AND (r.record_no LIKE CONCAT('%', #{query.keyword}, '%')
-              OR r.order_code LIKE CONCAT('%', #{query.keyword}, '%')
               OR om.public_order_code LIKE CONCAT('%', #{query.keyword}, '%')
-              OR p.product_name LIKE CONCAT('%', #{query.keyword}, '%')
+              OR """ + " " + WAREHOUSE_NAME + " " + """
+                 LIKE CONCAT('%', #{query.keyword}, '%')
               OR p.product_no LIKE CONCAT('%', #{query.keyword}, '%'))
           </if>
           <if test="query.warehouseInTimeStart != null">AND p.warehouse_in_time &gt;= #{query.warehouseInTimeStart}</if>
@@ -118,13 +175,42 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
     @Select("SELECT * FROM production_record WHERE id = #{id} AND is_deleted = 0 FOR UPDATE")
     ProductionRecordEntity selectByIdForUpdate(@Param("id") Long id);
 
+    String WAREHOUSE_PRODUCT_FILTER =
+            "<if test='dto.keyword != null and dto.keyword != \"\"'>" +
+            "AND (r.record_no LIKE CONCAT('%', #{dto.keyword}, '%') " +
+            "OR om.public_order_code LIKE CONCAT('%', #{dto.keyword}, '%') " +
+            "OR " + WAREHOUSE_NAME + " LIKE CONCAT('%', #{dto.keyword}, '%') " +
+            "OR p.product_no LIKE CONCAT('%', #{dto.keyword}, '%')) " +
+            "</if>" +
+            "<if test='dto.warehouseInTimeStart != null'>AND p.warehouse_in_time &gt;= #{dto.warehouseInTimeStart}</if>" +
+            "<if test='dto.warehouseInTimeEnd != null'>AND p.warehouse_in_time &lt; #{dto.warehouseInTimeEnd}</if>" +
+            "<if test='dto.warehouseOutTimeStart != null'>AND p.warehouse_out_time &gt;= #{dto.warehouseOutTimeStart}</if>" +
+            "<if test='dto.warehouseOutTimeEnd != null'>AND p.warehouse_out_time &lt; #{dto.warehouseOutTimeEnd}</if>";
+    String WAREHOUSE_CARD_FILTER = """
+            FROM production_record r
+            <if test="dto.keyword != null and dto.keyword != ''">
+              LEFT JOIN order_main om ON r.order_id = om.id AND om.is_deleted = 0
+            </if>
+            WHERE r.is_deleted = 0
+            <if test="dto.status != null">AND r.status = #{dto.status}</if>
+              AND EXISTS (SELECT 1 FROM production_product p
+                          WHERE p.production_record_id = r.id AND p.is_deleted = 0
+            """ + WAREHOUSE_PRODUCT_FILTER + ")";
+    String WAREHOUSE_CARD_ORDER = " ORDER BY r.create_time DESC, r.id DESC ";
+
+    @Select("<script>SELECT COUNT(*) " + WAREHOUSE_CARD_FILTER + "</script>")
+    long countWarehouseCards(@Param("dto") ListWarehouseDTO dto);
+
+    @Select("<script>SELECT r.id " + WAREHOUSE_CARD_FILTER + WAREHOUSE_CARD_ORDER + "</script>")
+    List<Long> selectWarehouseCardIds(Page<WarehouseRecordVO> page, @Param("dto") ListWarehouseDTO dto);
+
     @Select("<script>" +
-            "SELECT r.id AS recordId, r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
+            "SELECT r.id AS recordId, r.record_no AS recordNo, om.public_order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
             CARD_PROVIDE_UDI + ", " +
             "r.hospital_name AS hospitalName, r.hospital_dept_name AS hospitalDeptName, " +
             "r.doctor_name AS doctorName, r.patient_name AS patientName, " +
             "r.is_urgent AS isUrgent, r.is_postal AS isPostal, r.expected_delivery_date AS expectedDeliveryDate, " +
-            "r.processing_center_name AS processingCenterName, r.design_package_code AS designPackageCode, " +
+            "r.processing_center_name AS processingCenterName, " + DISPLAY_PACKAGE + " AS designPackageCode, " +
             "r.production_batch_no AS productionBatchNo, r.material_batch_no AS materialBatchNo, r.status, " +
             "COUNT(p.id) AS totalCount, " +
             "SUM(CASE WHEN p.status = 'pending_warehouse_in' THEN 1 ELSE 0 END) AS pendingWarehouseInCount, " +
@@ -134,50 +220,47 @@ public interface ProductionRecordMapper extends BaseMapper<ProductionRecordEntit
             "FROM production_record r " +
             "INNER JOIN production_product p ON r.id = p.production_record_id AND p.is_deleted = 0 " +
             "LEFT JOIN order_main om ON r.order_id = om.id AND om.is_deleted = 0 " +
+            JOIN_PACKAGE +
             "WHERE r.is_deleted = 0 " +
-            "<if test='dto.keyword != null and dto.keyword != \"\"'>" +
-            "AND (r.record_no LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR r.order_code LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR om.public_order_code LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR p.product_name LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR p.product_no LIKE CONCAT('%', #{dto.keyword}, '%')) " +
-            "</if>" +
-            "<if test='dto.status != null'>AND r.status = #{dto.status}</if>" +
-            "<if test='dto.warehouseInTimeStart != null'>AND p.warehouse_in_time &gt;= #{dto.warehouseInTimeStart}</if>" +
-            "<if test='dto.warehouseInTimeEnd != null'>AND p.warehouse_in_time &lt; #{dto.warehouseInTimeEnd}</if>" +
-            "<if test='dto.warehouseOutTimeStart != null'>AND p.warehouse_out_time &gt;= #{dto.warehouseOutTimeStart}</if>" +
-            "<if test='dto.warehouseOutTimeEnd != null'>AND p.warehouse_out_time &lt; #{dto.warehouseOutTimeEnd}</if>" +
+            "AND r.id IN <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>" +
+            WAREHOUSE_PRODUCT_FILTER +
             "GROUP BY r.id, r.record_no, r.order_code, r.order_type, om.public_order_code, om.provide_udi, r.hospital_name, r.hospital_dept_name, " +
             "r.doctor_name, r.patient_name, r.is_urgent, r.is_postal, r.expected_delivery_date, " +
-            "r.processing_center_name, r.design_package_code, r.production_batch_no, r.material_batch_no, r.status " +
-            "ORDER BY r.create_time DESC" +
+            "r.processing_center_name, dp.package_code, dp.package_seq, om.order_code, r.production_batch_no, r.material_batch_no, r.status " +
+            WAREHOUSE_CARD_ORDER +
             "</script>")
-    IPage<WarehouseRecordVO> listWarehouse(Page<WarehouseRecordVO> page, @Param("dto") ListWarehouseDTO dto);
+    List<WarehouseRecordVO> selectWarehouseCards(@Param("ids") List<Long> ids, @Param("dto") ListWarehouseDTO dto);
+
+    default IPage<WarehouseRecordVO> listWarehouse(Page<WarehouseRecordVO> page, ListWarehouseDTO dto) {
+        page.setCountId("countWarehouseCards");
+        List<Long> ids = selectWarehouseCardIds(page, dto);
+        page.setRecords(ids.isEmpty() ? List.of() : selectWarehouseCards(ids, dto));
+        return page;
+    }
+
+    String WAREHOUSE_PIECES_FROM = """
+            FROM production_product p
+            JOIN production_record r ON p.production_record_id = r.id AND r.is_deleted = 0
+            LEFT JOIN order_main om ON r.order_id = om.id AND om.is_deleted = 0
+            WHERE p.is_deleted = 0
+            <if test="dto.status != null and dto.status != ''">AND p.status = #{dto.status}</if>
+            """ + WAREHOUSE_PRODUCT_FILTER;
+
+    @Select("<script>SELECT COUNT(*) " + WAREHOUSE_PIECES_FROM + "</script>")
+    long countWarehouseProducts(@Param("dto") ListWarehouseProductDTO dto);
 
     @Select("<script>" +
-            "SELECT p.id AS productId, p.product_no AS productNo, p.product_name AS productName, " +
+            "SELECT p.id AS productId, p.product_no AS productNo, " + WAREHOUSE_NAME + " AS productName, " +
             "p.spec_name AS specName, p.material_name AS materialName, p.color_name AS colorName, p.status, " +
-            "r.record_no AS recordNo, r.order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
+            "r.record_no AS recordNo, om.public_order_code AS orderNo, om.public_order_code AS publicOrderCode, " +
             CARD_PROVIDE_UDI + ", r.hospital_name AS hospitalName, r.patient_name AS patientName, " +
             "p.warehouse_in_time AS warehouseInTime, p.warehouse_in_remark AS warehouseInRemark, " +
             "p.warehouse_out_time AS warehouseOutTime, p.warehouse_out_remark AS warehouseOutRemark " +
-            "FROM production_product p " +
-            "INNER JOIN production_record r ON p.production_record_id = r.id AND r.is_deleted = 0 " +
-            "LEFT JOIN order_main om ON r.order_id = om.id AND om.is_deleted = 0 " +
-            "WHERE p.is_deleted = 0 " +
-            "<if test='dto.keyword != null and dto.keyword != \"\"'>" +
-            "AND (p.product_no LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR p.product_name LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR r.record_no LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR r.order_code LIKE CONCAT('%', #{dto.keyword}, '%') " +
-            "OR om.public_order_code LIKE CONCAT('%', #{dto.keyword}, '%')) " +
-            "</if>" +
-            "<if test='dto.status != null and dto.status != \"\"'>AND p.status = #{dto.status}</if>" +
-            "<if test='dto.warehouseInTimeStart != null'>AND p.warehouse_in_time &gt;= #{dto.warehouseInTimeStart}</if>" +
-            "<if test='dto.warehouseInTimeEnd != null'>AND p.warehouse_in_time &lt; #{dto.warehouseInTimeEnd}</if>" +
-            "<if test='dto.warehouseOutTimeStart != null'>AND p.warehouse_out_time &gt;= #{dto.warehouseOutTimeStart}</if>" +
-            "<if test='dto.warehouseOutTimeEnd != null'>AND p.warehouse_out_time &lt; #{dto.warehouseOutTimeEnd}</if>" +
-            "ORDER BY p.create_time DESC" +
-            "</script>")
-    IPage<WarehouseProductVO> listWarehouseProducts(Page<WarehouseProductVO> page, @Param("dto") ListWarehouseProductDTO dto);
+            WAREHOUSE_PIECES_FROM + " ORDER BY p.create_time DESC, p.id DESC</script>")
+    IPage<WarehouseProductVO> selectWarehouseProducts(Page<WarehouseProductVO> page, @Param("dto") ListWarehouseProductDTO dto);
+
+    default IPage<WarehouseProductVO> listWarehouseProducts(Page<WarehouseProductVO> page, ListWarehouseProductDTO dto) {
+        page.setCountId("countWarehouseProducts");
+        return selectWarehouseProducts(page, dto);
+    }
 }

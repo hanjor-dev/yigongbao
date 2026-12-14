@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.dto.order;
 
+import com.yigongbao.common.util.OrderDisplayColumns;
 import com.yigongbao.module.order.vo.order.OrderColumnConfigVO.ColumnItemVO;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
@@ -26,4 +27,8 @@ public class SaveColumnConfigDTO implements Serializable {
     @Schema(description = "列配置列表")
     @NotNull(message = "列配置不能为空")
     private List<ColumnItemVO> columns;
+
+    public void setColumns(List<ColumnItemVO> columns) {
+        this.columns = OrderDisplayColumns.merge(columns, "orderCode", "订单编号");
+    }
 }

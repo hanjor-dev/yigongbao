@@ -1,8 +1,10 @@
 package com.yigongbao.module.production.product.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /**
  * 生产产品 VO（简要信息，用于流转卡详情和质检列表）
@@ -27,6 +29,9 @@ public class ProductionProductVO {
     private String colorName;
     /** 打印文件名 */
     private String fileName;
+    /** 流转卡详情中的打印模型，按设计顺序排列 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<String> modelFileNames;
     /** 产品重量，单位：克 */
     private BigDecimal weight;
     /** 产品状态代码（in_process/fail/pass/completed/cancelled） */

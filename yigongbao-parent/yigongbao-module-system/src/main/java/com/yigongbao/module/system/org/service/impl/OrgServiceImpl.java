@@ -52,15 +52,17 @@ import org.springframework.transaction.annotation.Transactional;
 import cn.hutool.core.util.StrUtil;
 
 import jakarta.servlet.http.HttpServletResponse;
-import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.util.WorkbookUtil;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -839,59 +841,69 @@ public class OrgServiceImpl extends ServiceImpl<OrgMapper, OrgEntity> implements
         return result;
     }
 
+    private static final int EXPORT_PAGE_SIZE = 500;
+
     @Override
-    public void exportOrgs(HttpServletResponse response) {
-        LambdaQueryWrapper<OrgEntity> wrapper = new LambdaQueryWrapper<>();
-        wrapper.orderByDesc(OrgEntity::getCreateTime).last("LIMIT 10000");
+    @Transactional(readOnly = true)
+    public void exportOrgs(List<String> orgTypes, HttpServletResponse response) {
+        if (orgTypes == null || orgTypes.isEmpty()) {
+            throw new BusinessException(ErrorCodeEnum.PARAM_ERROR, "请选择机构类型");
+        }
+        Set<String> selected = new LinkedHashSet<>(orgTypes);
+        Map<String, String> typeNames = dictService.listByTypeCode(DictCodeConstants.ORG_TYPE).stream()
+                .collect(Collectors.toMap(DictVO::getDictCode, DictVO::getDictName));
+        if (!typeNames.keySet().containsAll(selected)) {
+            throw new BusinessException(ErrorCodeEnum.ORG_TYPE_NOT_FOUND);
+        }
 
-        List<OrgEntity> list = list(wrapper);
-        List<OrgVO> voList = list.stream().map(entity -> {
-            OrgVO vo = OrgConvert.toVO(entity);
-            if (vo.getOrgType() != null) {
-                DictVO dict = dictService.getByDictCode(vo.getOrgType());
-                vo.setOrgTypeName(dict != null ? dict.getDictName() : "");
-            }
-            if (vo.getAreaId() != null) {
-                AreaEntity area = areaService.getById(vo.getAreaId());
-                vo.setAreaName(area != null ? area.getName() : "");
-            }
-            vo.setStatusName(StatusConstants.getStatusName(vo.getStatus()));
-            return vo;
-        }).collect(Collectors.toList());
-
-        try (SXSSFWorkbook workbook = new SXSSFWorkbook(100)) {
-            var sheet = workbook.createSheet("机构列表");
-            String[] headers = {"机构名称", "机构编码", "机构类型", "地区", "联系人", "联系电话", "邮箱", "状态", "创建时间"};
-
-            Row headerRow = sheet.createRow(0);
-            for (int i = 0; i < headers.length; i++) {
-                headerRow.createCell(i).setCellValue(headers[i]);
-                sheet.setColumnWidth(i, 4000);
-            }
-
-            DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-            for (int i = 0; i < voList.size(); i++) {
-                OrgVO vo = voList.get(i);
-                Row row = sheet.createRow(i + 1);
-                row.createCell(0).setCellValue(vo.getOrgName());
-                row.createCell(1).setCellValue(vo.getOrgCode());
-                row.createCell(2).setCellValue(vo.getOrgTypeName());
-                row.createCell(3).setCellValue(vo.getAreaName());
-                row.createCell(4).setCellValue(vo.getContact());
-                row.createCell(5).setCellValue(vo.getPhone());
-                row.createCell(6).setCellValue(vo.getEmail());
-                row.createCell(7).setCellValue(vo.getStatusName());
-                row.createCell(8).setCellValue(vo.getCreateTime() != null ? vo.getCreateTime().format(formatter) : "");
+        SXSSFWorkbook workbook = new SXSSFWorkbook(100);
+        try (workbook) {
+            Map<Long, String> areaNames = new HashMap<>();
+            for (String code : selected) {
+                String typeName = typeNames.get(code);
+                String sheetName = WorkbookUtil.createSafeSheetName(typeName, '_');
+                if (sheetName.isBlank() || workbook.getSheet(sheetName) != null) {
+                    // 用序号处理清洗或截短后重名的工作表。
+                    int index = workbook.getNumberOfSheets() + 1;
+                    do {
+                        sheetName = "机构类型-" + index++;
+                    } while (workbook.getSheet(sheetName) != null);
+                }
+                writeOrgSheet(workbook.createSheet(sheetName), code, typeName, areaNames);
             }
 
             String filename = URLEncoder.encode("机构列表.xlsx", StandardCharsets.UTF_8);
             response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
             response.setHeader("Content-Disposition", "attachment; filename=" + filename);
             workbook.write(response.getOutputStream());
-            log.info("导出机构列表: 总数={}", voList.size());
         } catch (IOException e) {
             log.error("导出机构列表失败", e);
             throw new BusinessException(ErrorCodeEnum.SERVER_ERROR);
+        } finally {
+            workbook.dispose();
+        }
+    }
+
+    private void writeOrgSheet(Sheet sheet, String code, String typeName, Map<Long, String> areaNames) {
+        OrgExportSheet exportSheet = new OrgExportSheet(sheet);
+        LambdaQueryWrapper<OrgEntity> query = new LambdaQueryWrapper<OrgEntity>()
+                .eq(OrgEntity::getOrgType, code)
+                .orderByDesc(OrgEntity::getCreateTime, OrgEntity::getId);
+        for (int pageNumber = 1; ; pageNumber++) {
+            List<OrgEntity> records = getBaseMapper()
+                    .selectPage(new Page<>(pageNumber, EXPORT_PAGE_SIZE, false), query).getRecords();
+            for (OrgEntity org : records) {
+                String areaName = org.getAreaId() == null ? org.getAreaName()
+                        : areaNames.computeIfAbsent(org.getAreaId(), id -> {
+                            AreaEntity area = areaService.getById(id);
+                            return area == null ? "" : area.getName();
+                        });
+                exportSheet.addOrg(org, typeName, areaName);
+            }
+            if (records.size() < EXPORT_PAGE_SIZE) {
+                exportSheet.finish();
+                return;
+            }
         }
     }
 }

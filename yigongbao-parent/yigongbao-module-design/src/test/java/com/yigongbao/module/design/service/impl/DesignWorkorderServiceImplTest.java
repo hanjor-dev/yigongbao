@@ -149,10 +149,17 @@ class DesignWorkorderServiceImplTest {
         when(designQueryHelper.mergeWithDefault(any(), any())).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
+    private OrderItemEntity orderItem(String bodyPartName) {
+        var item = new OrderItemEntity();
+        item.setBodyPartName(bodyPartName);
+        return item;
+    }
+
     private OrderMainEntity buildOrder(Long id) {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(id);
         order.setOrderCode("ORD-" + id);
+        order.setPublicOrderCode("PUBLIC-" + id);
         order.setStatus(10);
         order.setPhase(20);
         order.setOrderType(1);
@@ -188,7 +195,7 @@ class DesignWorkorderServiceImplTest {
             var processing = new DesignPackageEntity();
             processing.setOrderId(10L);
             processing.setId(32L);
-            when(qualifications.associatedTypes(anyList())).thenReturn(Map.of(31L, 1, 32L, 2, 33L, 2));
+            when(qualifications.associatedTypes(anyList(), eq(java.util.Set.of()))).thenReturn(Map.of(31L, 1, 32L, 2, 33L, 2));
             var legacy = new DesignPackageEntity();
             legacy.setOrderId(11L);
             legacy.setId(33L);
@@ -200,7 +207,7 @@ class DesignWorkorderServiceImplTest {
             product.setOrderId(10L);
             product.setPackageId(31L);
             when(designProductMapper.selectList(any())).thenReturn(List.of(product));
-            when(processingApplicationMapper.ordersWithItemsForPackages(List.of(32L, 33L))).thenReturn(List.of(11L));
+            when(processingApplicationMapper.ordersWithItemsForPackages(List.of(32L, 33L), List.of())).thenReturn(List.of(11L));
 
             var records = service.listWorkorders(new DesignWorkorderQueryDTO()).getRecords();
 
@@ -214,6 +221,33 @@ class DesignWorkorderServiceImplTest {
             assertTrue(records.getLast().getMedicalPackageAllowed());
             assertEquals(1, records.getLast().getHasPrintInfo());
             verify(designPackageMapper).selectList(any());
+        }
+
+        @Test
+        void usesOldProductRowsOnlyForProtectedNonMedicalPackages() {
+            var frozen = buildOrder(10L);
+            frozen.setNeedsPhysicalDelivery(0);
+            var editing = buildOrder(11L);
+            var page = new Page<OrderMainEntity>(1, 10, 2);
+            page.setRecords(List.of(frozen, editing));
+            when(orderMainService.page(any(), any())).thenReturn(page);
+            when(userHospitalService.getDataScopeType(any())).thenReturn(DataScopeTypeEnum.ALL);
+            var historical = new DesignPackageEntity();
+            historical.setId(31L);
+            historical.setOrderId(10L);
+            var current = new DesignPackageEntity();
+            current.setId(32L);
+            current.setOrderId(11L);
+            when(designPackageMapper.selectList(any())).thenReturn(List.of(historical, current));
+            var protectedIds = java.util.Set.of(31L);
+            when(qualifications.protectedPackages(anyList())).thenReturn(protectedIds);
+            when(qualifications.associatedTypes(anyList(), eq(protectedIds))).thenReturn(Map.of(31L, 2, 32L, 2));
+            when(processingApplicationMapper.ordersWithItemsForPackages(List.of(31L, 32L), List.of(31L)))
+                    .thenReturn(List.of(10L));
+
+            var records = service.listWorkorders(new DesignWorkorderQueryDTO()).getRecords();
+            assertEquals(1, records.getFirst().getHasPrintInfo());
+            assertEquals(0, records.getLast().getHasPrintInfo());
         }
 
         @Test
@@ -475,7 +509,7 @@ class DesignWorkorderServiceImplTest {
 
             assertNotNull(vo);
             assertEquals(10L, vo.getId());
-            assertEquals("ORD-10", vo.getOrderCode());
+            assertEquals("PUBLIC-10", vo.getOrderCode());
             assertEquals(0, vo.getProvideUdi());
             assertEquals("设计师备注内容", vo.getDesignerRemark());
         }
@@ -593,6 +627,34 @@ class DesignWorkorderServiceImplTest {
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> service.getWorkorderDetail(999L));
             assertEquals(ErrorCodeEnum.DATA_NOT_FOUND.getCode(), ex.getCode());
+        }
+
+        @Test
+        void mixedOrderContainingBraceWithoutFilesCanPassPrecheck() {
+            var order = buildOrder(10L);
+            order.setStatus(2020);
+            when(orderMainService.getById(10L)).thenReturn(order);
+            when(orderItemService.listByOrderId(10L)).thenReturn(List.of(orderItem("脊柱"), orderItem("支辅具/夹板")));
+
+            var check = service.getWorkorderDetail(10L).getSubmitCheck();
+            assertFalse(check.getHasPackage());
+            assertTrue(check.getCanSubmit());
+            assertNull(check.getBlockReason());
+        }
+
+        @Test
+        void emptyAppendBatchStillRequiresItsOwnPackageForBraceOrder() {
+            var order = buildOrder(10L);
+            order.setStatus(2020);
+            when(orderMainService.getById(10L)).thenReturn(order);
+            when(orderItemService.listByOrderId(10L)).thenReturn(List.of(orderItem("支辅具/夹板")));
+            var batch = new com.yigongbao.module.design.entity.DesignPackageBatchEntity();
+            batch.setId(20L);
+            when(packageBatchService.findUnfinished(10L)).thenReturn(batch);
+
+            var check = service.getWorkorderDetail(10L).getSubmitCheck();
+            assertFalse(check.getCanSubmit());
+            assertEquals("请先上传打印文件数据包", check.getBlockReason());
         }
 
         @Test
@@ -1035,6 +1097,42 @@ class DesignWorkorderServiceImplTest {
     @Nested
     @DisplayName("completeDesign")
     class CompleteDesign {
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.ValueSource(strings = {"支辅具/夹板", "脊柱"})
+        void orderContainingBraceWithoutFilesCompletesWithEmptyProductionScope(String firstBodyPart) {
+            try (var login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+                var order = buildOrder(8L);
+                order.setStatus(2020);
+                when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                when(orderItemService.listByOrderId(8L)).thenReturn(List.of(orderItem(firstBodyPart), orderItem("支辅具/夹板")));
+                when(flowFacade.executeFlow(eq(8L), eq(FlowActionEnum.COMPLETE_DESIGN), any(), eq(0)))
+                        .thenReturn(TransitionResult.of(20, 2030));
+                when(orderMainService.update(any())).thenReturn(true);
+
+                service.completeDesign(8L, 0);
+
+                verify(orderMainService).update(any());
+                var event = ArgumentCaptor.forClass(com.yigongbao.common.event.DesignCompletedEvent.class);
+                verify(eventPublisher).publishEvent(event.capture());
+                assertEquals(List.of(), event.getValue().getPackageIds());
+            }
+        }
+
+        @Test
+        void orderWithoutBraceStillRequiresPrintPackage() {
+            try (var login = mockStatic(StpUtil.class)) {
+                login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+                var order = buildOrder(8L);
+                order.setStatus(2020);
+                when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                when(orderItemService.listByOrderId(8L)).thenReturn(List.of(orderItem("脊柱")));
+                var error = assertThrows(BusinessException.class, () -> service.completeDesign(8L, 0));
+                assertTrue(error.getMessage().contains("数据包"));
+                verifyNoInteractions(flowFacade, eventPublisher);
+            }
+        }
+
         @Test
         void mixedHandoffRequiresMedicalDocumentsBeforeArchivingProcessingPackage() {
             try (var login = mockStatic(StpUtil.class)) {
@@ -1043,6 +1141,7 @@ class DesignWorkorderServiceImplTest {
                 order.setOrderType(2);
                 order.setStatus(2020);
                 when(orderMainMapper.selectByIdForUpdate(8L)).thenReturn(order);
+                when(orderItemService.listByOrderId(8L)).thenReturn(List.of(orderItem("支辅具/夹板")));
                 var processing = new DesignPackageEntity();
                 processing.setId(21L);
                 var medical = new DesignPackageEntity();

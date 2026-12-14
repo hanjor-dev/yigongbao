@@ -9,6 +9,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 指令单/图纸管理服务接口
@@ -198,4 +199,6 @@ public interface DesignDocService {
     Map<Long, DesignDocVersionVO> getLatestDrawingMap(Collection<Long> packageIds);
 
     Map<Long, List<DesignDocVersionVO>> getLatestDrawingGroups(Collection<Long> packageIds);
+
+    Map<Long, List<DesignDocVersionVO>> getLatestDrawingGroups(Collection<Long> packageIds, Set<Long> historicalPackages);
 }

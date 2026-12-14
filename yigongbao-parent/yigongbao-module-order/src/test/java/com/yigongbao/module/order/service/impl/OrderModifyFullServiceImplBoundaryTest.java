@@ -11,6 +11,7 @@ import com.yigongbao.module.order.mapper.OrderFileMapper;
 import com.yigongbao.module.order.mapper.OrderItemMapper;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.order.mapper.OrderModificationLogMapper;
+import com.yigongbao.module.order.mapper.OrderModificationApplyMapper;
 import com.yigongbao.module.order.entity.OrderItemEntity;
 import com.yigongbao.module.order.entity.OrderModificationLogEntity;
 import com.yigongbao.module.order.entity.OrderFileEntity;
@@ -47,6 +48,7 @@ class OrderModifyFullServiceImplBoundaryTest {
     @Mock private OrderItemMapper orderItemMapper;
     @Mock private OrderFileMapper orderFileMapper;
     @Mock private OrderModificationLogMapper logMapper;
+    @Mock private OrderModificationApplyMapper applyMapper;
     @Mock private OrderDataValidator validator;
     @Mock private OrderDataScopeChecker dataScopeChecker;
     @Mock private FlowFacade flowFacade;
@@ -57,6 +59,42 @@ class OrderModifyFullServiceImplBoundaryTest {
 
     @InjectMocks
     private OrderModifyFullServiceImpl service;
+
+    @org.junit.jupiter.api.BeforeEach
+    void allowLogInsert() {
+        when(logMapper.insert(any(OrderModificationLogEntity.class))).thenReturn(1);
+    }
+
+    @Test
+    void onlyClaimedServerMarkedApplicationCanChangeDeliveryAndKeepsDesignState() {
+        var order = new OrderMainEntity();
+        order.setId(7L);
+        order.setOrderType(1);
+        order.setProvideUdi(1);
+        order.setNeedsPhysicalDelivery(1);
+        order.setPhase(20);
+        order.setStatus(2030);
+        var dto = new OrderModifyFullDTO();
+        dto.setNeedsPhysicalDelivery(0);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
+        assertThatThrownBy(() -> service.modifyOrderFull(7L, dto, true, 1L, "审核人", "ADMIN", 15L))
+                .isInstanceOf(BusinessException.class);
+        when(applyMapper.hasClaimedPrintCancellation(7L, 15L)).thenReturn(true);
+        when(orderMainMapper.updateById(order)).thenReturn(1);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            service.modifyOrderFull(7L, dto, true, 1L, "申请人", "DESIGNER", 15L);
+        }
+        assertThat(order.getNeedsPhysicalDelivery()).isZero();
+        assertThat(order.getVersion()).isOne();
+        assertThat(order.getPhase()).isEqualTo(20);
+        assertThat(order.getStatus()).isEqualTo(2030);
+        assertThat(order.getProvideUdi()).isOne();
+        var entry = ArgumentCaptor.forClass(OrderModificationLogEntity.class);
+        verify(logMapper).insert(entry.capture());
+        assertThat(entry.getValue().getApplyId()).isEqualTo(15L);
+        verify(productionRouteGuard).check(order, 1, null);
+    }
 
     @Test
     void changingOnlyProvideUdiPersistsAndLogsTheChange() {
@@ -284,6 +322,73 @@ class OrderModifyFullServiceImplBoundaryTest {
     }
 
     @Test
+    void changingOnlyItemCategoryValidatesAndPersistsTheNewSelection() {
+        var order = new OrderMainEntity();
+        order.setId(7L);
+        order.setPhase(10);
+        order.setVersion(0);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
+        when(orderMainMapper.updateById(order)).thenReturn(1);
+        var existing = new OrderItemEntity();
+        existing.setId(11L);
+        existing.setBodyPartId(1L);
+        existing.setProjectId(196L);
+        existing.setCategoryCode("13.2");
+        when(orderItemMapper.selectList(any())).thenReturn(java.util.List.of(existing));
+        when(orderItemMapper.updateById(any(OrderItemEntity.class))).thenReturn(1);
+        var item = new com.yigongbao.module.order.dto.draft.OrderItemDraftItemDTO();
+        item.setId(11L);
+        item.setBodyPartId(1L);
+        item.setProjectId(196L);
+        item.setCategoryCode("13.1");
+        var dto = new OrderModifyFullDTO();
+        dto.setItems(java.util.List.of(item));
+        try (var login = mockStatic(StpUtil.class)) {
+            login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            service.modifyOrderFull(7L, dto, true, 1L, "管理员", "admin");
+        }
+        verify(validator).validateAndFillItemsForOrder(anyList(), eq(OrderDataValidator.ValidateMode.DIRECT));
+        var updated = ArgumentCaptor.forClass(OrderItemEntity.class);
+        verify(orderItemMapper).updateById(updated.capture());
+        assertThat(updated.getValue().getCategoryCode()).isEqualTo("13.1");
+    }
+
+    @Test
+    void editingHistoricalItemDescriptionPreservesItsCategorySnapshot() {
+        var order = new OrderMainEntity();
+        order.setId(7L);
+        order.setPhase(10);
+        order.setVersion(0);
+        when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
+        when(orderMainMapper.updateById(order)).thenReturn(1);
+        var existing = new OrderItemEntity();
+        existing.setId(11L);
+        existing.setOrderId(7L);
+        existing.setBodyPartId(1L);
+        existing.setProjectId(196L);
+        existing.setCategoryCode("13.2");
+        existing.setCategoryName("历史导板");
+        when(orderItemMapper.selectList(any())).thenReturn(java.util.List.of(existing));
+        when(orderItemMapper.updateById(existing)).thenReturn(1);
+        var item = new com.yigongbao.module.order.dto.draft.OrderItemDraftItemDTO();
+        item.setId(11L);
+        item.setBodyPartId(1L);
+        item.setProjectId(196L);
+        item.setProjectDesc("补充说明");
+        var dto = new OrderModifyFullDTO();
+        dto.setItems(java.util.List.of(item));
+
+        try (var login = mockStatic(StpUtil.class)) {
+            login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            service.modifyOrderFull(7L, dto, true, 1L, "管理员", "admin");
+        }
+        verify(validator, never()).validateAndFillItemsForOrder(anyList(), any());
+        verify(orderItemMapper).updateById(existing);
+        assertThat(existing.getCategoryName()).isEqualTo("历史导板");
+        assertThat(existing.getProjectDesc()).isEqualTo("补充说明");
+    }
+
+    @Test
     void modifyOrderFull_rejectsWhenItemDeleteAffectsNoRows() {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(7L);
@@ -314,7 +419,7 @@ class OrderModifyFullServiceImplBoundaryTest {
     }
 
     @Test
-    void modifyOrderFull_logsDictionaryNamesInsteadOfCodes() {
+    void modifyOrderFull_logsOrderTypeEnumAndBusinessTypeDictionaryNames() {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(7L);
         order.setOrderCode("ORD-7");
@@ -325,16 +430,10 @@ class OrderModifyFullServiceImplBoundaryTest {
         when(orderMainMapper.selectByIdForUpdate(7L)).thenReturn(order);
         when(orderMainMapper.updateById(order)).thenReturn(1);
 
-        DictVO oldOrderType = new DictVO();
-        oldOrderType.setDictName("医疗器械");
-        DictVO newOrderType = new DictVO();
-        newOrderType.setDictName("非医疗器械");
         DictVO oldBusinessType = new DictVO();
         oldBusinessType.setDictName("业务");
         DictVO newBusinessType = new DictVO();
         newBusinessType.setDictName("代理");
-        when(dictService.getByDictCode("1")).thenReturn(oldOrderType);
-        when(dictService.getByDictCode("2")).thenReturn(newOrderType);
         when(dictService.getByDictCode("11.1")).thenReturn(oldBusinessType);
         when(dictService.getByDictCode("11.4")).thenReturn(newBusinessType);
 

@@ -9,6 +9,8 @@ import com.yigongbao.module.basic.bodyPart.dto.CreateBodyPartDTO;
 import com.yigongbao.module.basic.bodyPart.dto.UpdateBodyPartDTO;
 import com.yigongbao.module.basic.bodyPart.entity.BodyPartEntity;
 import com.yigongbao.module.basic.bodyPart.mapper.BodyPartMapper;
+import com.yigongbao.module.basic.bodyPart.mapper.BodyPartCategoryMapper;
+import com.yigongbao.module.basic.rebuildProject.mapper.RebuildProjectMapper;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartDetailVO;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartVO;
 import com.yigongbao.module.basic.code.service.CodeGeneratorService;
@@ -39,6 +41,12 @@ class BodyPartServiceImplTest {
 
     @Mock
     private BodyPartMapper bodyPartMapper;
+
+    @Mock
+    private BodyPartCategoryMapper categoryMapper;
+
+    @Mock
+    private RebuildProjectMapper rebuildProjectMapper;
 
     @Mock
     private CodeGeneratorService codeGeneratorService;
@@ -170,7 +178,7 @@ class BodyPartServiceImplTest {
         @Test
         @DisplayName("updateBodyPart: 更新成功")
         void updateBodyPart_shouldSuccess() {
-            when(bodyPartMapper.selectById(1L)).thenReturn(skullEntity);
+            when(bodyPartMapper.selectForUpdate(1L)).thenReturn(skullEntity);
             when(bodyPartMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
 
             bodyPartService.updateBodyPart(1L, updateDTO);
@@ -181,7 +189,7 @@ class BodyPartServiceImplTest {
         @Test
         @DisplayName("updateBodyPart: 数据不存在时抛出异常")
         void updateBodyPart_whenNotExists_shouldThrowException() {
-            when(bodyPartMapper.selectById(999L)).thenReturn(null);
+            when(bodyPartMapper.selectForUpdate(999L)).thenReturn(null);
 
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> bodyPartService.updateBodyPart(999L, updateDTO));
@@ -191,7 +199,7 @@ class BodyPartServiceImplTest {
         @Test
         @DisplayName("updateBodyPart: 名称已被其他记录占用时抛出异常")
         void updateBodyPart_whenNameExists_shouldThrowException() {
-            when(bodyPartMapper.selectById(1L)).thenReturn(skullEntity);
+            when(bodyPartMapper.selectForUpdate(1L)).thenReturn(skullEntity);
             when(bodyPartMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(1L);
 
             BusinessException ex = assertThrows(BusinessException.class,
@@ -207,7 +215,7 @@ class BodyPartServiceImplTest {
         @Test
         @DisplayName("removeBodyPart: 删除成功")
         void removeBodyPart_shouldSuccess() {
-            when(bodyPartMapper.selectById(1L)).thenReturn(skullEntity);
+            when(bodyPartMapper.selectForUpdate(1L)).thenReturn(skullEntity);
             doAnswer(invocation -> 1).when(bodyPartMapper).deleteById(1L);
 
             bodyPartService.removeBodyPart(1L);
@@ -218,7 +226,7 @@ class BodyPartServiceImplTest {
         @Test
         @DisplayName("removeBodyPart: 数据不存在时抛出异常")
         void removeBodyPart_whenNotExists_shouldThrowException() {
-            when(bodyPartMapper.selectById(999L)).thenReturn(null);
+            when(bodyPartMapper.selectForUpdate(999L)).thenReturn(null);
 
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> bodyPartService.removeBodyPart(999L));
@@ -233,7 +241,7 @@ class BodyPartServiceImplTest {
         @Test
         @DisplayName("updateStatus: 修改状态成功")
         void updateStatus_shouldSuccess() {
-            when(bodyPartMapper.selectById(1L)).thenReturn(skullEntity);
+            when(bodyPartMapper.selectForUpdate(1L)).thenReturn(skullEntity);
             doAnswer(invocation -> 1).when(bodyPartMapper).updateById(any(BodyPartEntity.class));
 
             bodyPartService.updateStatus(1L, StatusConstants.DISABLED);
@@ -252,7 +260,7 @@ class BodyPartServiceImplTest {
         @Test
         @DisplayName("updateStatus: 数据不存在时抛出异常")
         void updateStatus_whenNotExists_shouldThrowException() {
-            when(bodyPartMapper.selectById(999L)).thenReturn(null);
+            when(bodyPartMapper.selectForUpdate(999L)).thenReturn(null);
 
             BusinessException ex = assertThrows(BusinessException.class,
                     () -> bodyPartService.updateStatus(999L, 0));

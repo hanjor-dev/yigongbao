@@ -46,4 +46,11 @@ public class DesignColumnConfigController {
         designWorkorderService.saveColumnConfig(dto);
         return Result.success();
     }
+
+    @Operation(summary = "恢复系统默认列配置")
+    @DeleteMapping
+    public Result<Void> resetColumnConfig() {
+        designWorkorderService.resetColumnConfig();
+        return Result.success();
+    }
 }

@@ -78,6 +78,7 @@ class OrderQueryHelperTest {
         OrderMainEntity e = new OrderMainEntity();
         e.setId(1L);
         e.setOrderCode("ORD-2026-001");
+        e.setPublicOrderCode("2A3B4C5D6789");
         e.setOrderType(1);
         e.setNeedsPhysicalDelivery(1);
         e.setBusinessType(DictCodeConstants.ORDER_BUSINESS_TYPE_BUSINESS);
@@ -280,6 +281,25 @@ class OrderQueryHelperTest {
         }
 
         @Test
+        void mergesPersistedV2ColumnsBeforeReturningOrSaving() throws Exception {
+            String stored = """
+                    {"version":2,"columns":[
+                      {"field":"publicOrderCode","visible":true,"width":260,"label":"虚拟单号"},
+                      {"field":"patientName","visible":true,"label":"患者"},
+                      {"field":"orderCode","visible":false,"width":130,"label":"订单流水号"}]}
+                    """;
+            var json = new com.fasterxml.jackson.databind.ObjectMapper();
+            var config = json.readValue(stored, OrderColumnConfigVO.class);
+            assertThat(config.getColumns()).extracting(OrderColumnConfigVO.ColumnItemVO::getField)
+                    .containsExactly("patientName", "orderCode");
+            var order = config.getColumns().get(1);
+            assertThat(order.getVisible()).isTrue();
+            assertThat(order.getLabel()).isEqualTo("订单流水号");
+            assertThat(order.getWidth()).isEqualTo(130);
+            assertThat(json.writeValueAsString(config)).doesNotContain("publicOrderCode");
+        }
+
+        @Test
         void notLoggedIn_returnsSystemDefault() throws Exception {
             try (MockedStatic<StpUtil> stpMock = mockStatic(StpUtil.class)) {
                 stpMock.when(StpUtil::getLoginIdAsLong).thenThrow(new RuntimeException("未登录"));
@@ -326,7 +346,7 @@ class OrderQueryHelperTest {
                 OrderColumnConfigVO result = orderQueryHelper.getColumnConfig();
                 assertThat(result).isSameAs(userConfig);
                 assertThat(result.getColumns())
-                        .anyMatch(column -> "publicOrderCode".equals(column.getField()));
+                        .noneMatch(column -> "publicOrderCode".equals(column.getField()));
                 // 系统配置不应被查询
                 verify(configService, never()).getConfigValue(any());
             }
@@ -415,7 +435,7 @@ class OrderQueryHelperTest {
 
             assertThat(vo.getId()).isEqualTo(1L);
             assertThat(vo.getProvideUdi()).isEqualTo(1);
-            assertThat(vo.getOrderCode()).isEqualTo("ORD-2026-001");
+            assertThat(vo.getOrderCode()).isEqualTo("2A3B4C5D6789");
             assertThat(vo.getHospitalId()).isEqualTo(200L);
             assertThat(vo.getHospitalName()).isEqualTo("测试医院");
             assertThat(vo.getDesignerRemark()).isEqualTo("设计师备注内容");

@@ -1,12 +1,15 @@
 package com.yigongbao.module.order.service.impl;
 
 import com.yigongbao.module.order.service.OrderProductionRouteGuard;
+import com.yigongbao.module.order.service.OrderPrintCancellationService;
+import com.yigongbao.module.order.dto.diff.PrintCancellationSummary;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.json.JSONUtil;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.enums.RoleCodeEnum;
 import com.yigongbao.common.entity.OrderMainEntity;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.session.Configuration;
 import com.yigongbao.module.order.entity.OrderItemEntity;
@@ -36,9 +39,12 @@ import com.yigongbao.flow.facade.FlowFacade;
 import com.yigongbao.flow.service.FlowOrderService;
 import com.yigongbao.module.order.dto.apply.AuditApplyDTO;
 import com.yigongbao.module.order.dto.modify.OrderModifyFullDTO;
+import com.yigongbao.module.order.dto.modify.ModificationLogPageQueryDTO;
 import com.yigongbao.module.order.enums.ApplyStatusEnum;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -82,6 +88,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
 
     @Mock private OrderModificationLogMapper logMapper;
     @Mock private OrderProductionRouteGuard productionRouteGuard;
+    @Mock private OrderPrintCancellationService printCancellationService;
     @Mock private OrderMainMapper orderMainMapper;
     @Mock private OrderItemMapper itemMapper;
     @Mock private OrderFileMapper fileMapper;
@@ -103,6 +110,198 @@ class OrderModifyApplyServiceImplBoundaryTest {
     private OrderModifyApplyServiceImpl service;
 
     @Test
+    void designCancellationStoresServerGeneratedSubmissionSummary() {
+        UserEntity user = new UserEntity();
+        user.setRoleCode(RoleCodeEnum.DESIGNER.getCode());
+        OrderMainEntity order = new OrderMainEntity();
+        order.setId(9L);
+        order.setDesignerId(1L);
+        order.setPhase(20);
+        order.setStatus(2030);
+        order.setNeedsPhysicalDelivery(1);
+        when(userService.getById(1L)).thenReturn(user);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
+        when(diffCalculator.calculateDiff(any(), any(), any(), any())).thenReturn(new OrderModificationDiff());
+        when(printCancellationService.inspect(9L)).thenReturn(new PrintCancellationSummary());
+        when(applyMapper.insert(any(OrderModificationApplyEntity.class))).thenReturn(1);
+        OrderModifyFullDTO dto = new OrderModifyFullDTO();
+        dto.setNeedsPhysicalDelivery(0);
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            service.submitApply(9L, dto);
+        }
+        var stored = ArgumentCaptor.forClass(OrderModificationApplyEntity.class);
+        verify(applyMapper).insert(stored.capture());
+        assertThat(stored.getValue().getModificationDiff()).contains("\"printCancellation\"", "\"submitted\"");
+    }
+
+    @Test
+    void submittedCancellationCannotBeApprovedWithMissingOrStaleConfirmation() {
+        prepareCancellationReview();
+        PrintCancellationSummary summary = new PrintCancellationSummary();
+        PrintCancellationSummary.Card card = new PrintCancellationSummary.Card();
+        card.setId("9007199254740993");
+        card.setRecordNo("K-17");
+        summary.setCards(List.of(card));
+        when(printCancellationService.inspect(9L)).thenReturn(summary);
+        AuditApplyDTO dto = new AuditApplyDTO();
+        dto.setResult(AuditApplyDTO.RESULT_APPROVED);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            assertThatThrownBy(() -> service.auditApply(15L, dto)).hasMessageContaining("重新确认");
+            dto.setConfirmedRecordIds(List.of());
+            assertThatThrownBy(() -> service.auditApply(15L, dto)).hasMessageContaining("重新确认");
+            dto.setConfirmedRecordIds(List.of("9007199254740993", "9007199254740993"));
+            assertThatThrownBy(() -> service.auditApply(15L, dto)).hasMessageContaining("重新确认");
+        }
+        verifyNoInteractions(modifyFullService);
+        verify(printCancellationService, never()).softDeleteUnclaimed(any(), any());
+    }
+
+    @Test
+    void approvalOfZeroCardsPersistsBothSnapshotsAndProtectedPackages() {
+        var apply = prepareCancellationReview();
+        PrintCancellationSummary executed = new PrintCancellationSummary();
+        executed.setProtectedPackageIds(List.of("9007199254740993"));
+        when(printCancellationService.inspect(9L)).thenReturn(new PrintCancellationSummary());
+        when(printCancellationService.softDeleteUnclaimed(9L, 15L)).thenReturn(executed);
+        AuditApplyDTO dto = new AuditApplyDTO();
+        dto.setResult(AuditApplyDTO.RESULT_APPROVED);
+        dto.setConfirmedRecordIds(List.of());
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            service.auditApply(15L, dto);
+        }
+        var diff = JSONUtil.toBean(apply.getModificationDiff(), OrderModificationDiff.class);
+        assertThat(diff.getPrintCancellation().getSubmitted().getCards()).isEmpty();
+        assertThat(diff.getPrintCancellation().getExecuted().getProtectedPackageIds()).containsExactly("9007199254740993");
+        assertThat(diff.getPrintCancellation().getExecuted().getOriginalOrderType()).isEqualTo(1);
+        assertThat(apply.getStatus()).isEqualTo(ApplyStatusEnum.APPROVED.getCode());
+    }
+
+    @Test
+    void approvedLargeOrderPreservesBothCompleteCardSnapshotsAboveTextCapacity() {
+        var apply = prepareCancellationReview();
+        var submitted = new PrintCancellationSummary();
+        submitted.setCards(java.util.stream.IntStream.range(0, 400).mapToObj(index -> {
+            var card = new PrintCancellationSummary.Card();
+            card.setId(Long.toString(9_000_000_000_000_000_000L + index));
+            card.setRecordNo("FC202612020000" + (1000 + index));
+            card.setPackageId("9000000000000000000");
+            return card;
+        }).toList());
+        var diff = new OrderModificationDiff();
+        var cancellation = new OrderModificationDiff.PrintCancellation();
+        cancellation.setSubmitted(submitted);
+        diff.setPrintCancellation(cancellation);
+        apply.setModificationDiff(JSONUtil.toJsonStr(diff));
+        assertThat(apply.getModificationDiff().getBytes(java.nio.charset.StandardCharsets.UTF_8).length).isLessThan(65536);
+        var executed = new PrintCancellationSummary();
+        executed.setCards(submitted.getCards());
+        executed.setProtectedPackageIds(List.of("9000000000000000000"));
+        when(printCancellationService.inspect(9L)).thenReturn(submitted);
+        when(printCancellationService.softDeleteUnclaimed(9L, 15L)).thenReturn(executed);
+        var dto = new AuditApplyDTO();
+        dto.setResult(AuditApplyDTO.RESULT_APPROVED);
+        dto.setConfirmedRecordIds(submitted.getCards().stream().map(PrintCancellationSummary.Card::getId).toList());
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            service.auditApply(15L, dto);
+        }
+        assertThat(apply.getModificationDiff().getBytes(java.nio.charset.StandardCharsets.UTF_8).length).isGreaterThan(65535);
+        var saved = JSONUtil.toBean(apply.getModificationDiff(), OrderModificationDiff.class).getPrintCancellation();
+        assertThat(saved.getSubmitted().getCards()).isEqualTo(submitted.getCards());
+        assertThat(saved.getExecuted().getCards()).isEqualTo(executed.getCards());
+    }
+
+    @Test
+    void unmarkedHistoricalCancellationCanOnlyBeRejected() {
+        var apply = prepareCancellationReview();
+        apply.setModificationDiff("{}");
+        AuditApplyDTO dto = new AuditApplyDTO();
+        dto.setResult(AuditApplyDTO.RESULT_APPROVED);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            assertThatThrownBy(() -> service.auditApply(15L, dto)).hasMessageContaining("重新提交");
+            dto.setResult(AuditApplyDTO.RESULT_REJECTED);
+            service.auditApply(15L, dto);
+        }
+        assertThat(apply.getStatus()).isEqualTo(ApplyStatusEnum.REJECTED.getCode());
+        verifyNoInteractions(printCancellationService);
+    }
+
+    @Test
+    void approvalAndDetailRecheckTimeAfterTakingTheLocks() {
+        var apply = prepareCancellationReview();
+        var expired = new OrderModificationApplyEntity();
+        org.springframework.beans.BeanUtils.copyProperties(apply, expired);
+        expired.setExpireTime(java.time.LocalDateTime.now());
+        when(applyMapper.selectByIdForUpdate(15L)).thenReturn(expired);
+        AuditApplyDTO dto = new AuditApplyDTO();
+        dto.setResult(AuditApplyDTO.RESULT_APPROVED);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            assertThatThrownBy(() -> service.auditApply(15L, dto)).hasMessageContaining("过期");
+            var detail = service.getApplyDetail(15L);
+            assertThat(detail.getStatus()).isEqualTo(ApplyStatusEnum.EXPIRED.getCode());
+            assertThat(detail.getCurrentPrintCancellation()).isNull();
+        }
+        verifyNoInteractions(printCancellationService);
+    }
+
+    @Test
+    void approvalRefusesAlreadyWorkedCardAndCombinedOrderTypeChange() {
+        OrderModificationApplyEntity apply = prepareCancellationReview();
+        PrintCancellationSummary blocked = new PrintCancellationSummary();
+        blocked.setBlockingReason("流转卡 K-17 已被认领");
+        when(printCancellationService.inspect(9L)).thenReturn(blocked);
+        AuditApplyDTO dto = new AuditApplyDTO();
+        dto.setResult(AuditApplyDTO.RESULT_APPROVED);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            assertThat(service.getApplyDetail(15L).getCurrentPrintCancellation().getBlockingReason()).contains("K-17");
+            assertThatThrownBy(() -> service.auditApply(15L, dto)).hasMessageContaining("K-17");
+            apply.setModificationContent("{\"needsPhysicalDelivery\":0,\"orderType\":2}");
+            org.mockito.Mockito.doThrow(new com.yigongbao.common.exception.BusinessException("已有生产资料"))
+                    .when(productionRouteGuard).check(any(), eq(2), org.mockito.ArgumentMatchers.isNull());
+            assertThatThrownBy(() -> service.auditApply(15L, dto)).hasMessageContaining("已有生产资料");
+        }
+        verifyNoInteractions(modifyFullService);
+    }
+
+    private OrderModificationApplyEntity prepareCancellationReview() {
+        UserEntity manager = new UserEntity();
+        manager.setRoleCode(RoleCodeEnum.DESIGNER_MANAGER.getCode());
+        UserEntity applicant = new UserEntity();
+        applicant.setRoleCode(RoleCodeEnum.DESIGNER.getCode());
+        when(userService.getById(1L)).thenReturn(applicant);
+        when(userService.getById(2L)).thenReturn(manager);
+        OrderMainEntity order = new OrderMainEntity();
+        order.setId(9L);
+        order.setDesignerId(1L);
+        order.setNeedsPhysicalDelivery(1);
+        order.setPhase(20);
+        order.setStatus(2030);
+        order.setOrderType(1);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
+        var apply = new OrderModificationApplyEntity();
+        apply.setId(15L);
+        apply.setOrderId(9L);
+        apply.setApplyUserId(1L);
+        apply.setApplyUserName("申请人");
+        apply.setApplyPhase(20);
+        apply.setStatus(ApplyStatusEnum.PENDING.getCode());
+        apply.setExpireTime(java.time.LocalDateTime.now().plusHours(1));
+        apply.setModificationContent("{\"needsPhysicalDelivery\":0}");
+        apply.setModificationDiff("{\"printCancellation\":{\"submitted\":{\"cards\":[]}}}");
+        when(applyMapper.selectById(15L)).thenReturn(apply);
+        when(applyMapper.selectByIdForUpdate(15L)).thenReturn(apply);
+        when(applyMapper.update(any(), any())).thenReturn(1);
+        when(applyMapper.updateById(apply)).thenReturn(1);
+        return apply;
+    }
+
+    @Test
     void canApply_readsPendingCancelApplicationFromLiveApplicationState() {
         UserEntity user = new UserEntity();
         user.setRoleCode(RoleCodeEnum.SALESMAN.getCode());
@@ -111,7 +310,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setIsDeleted(0);
         order.setPhase(com.yigongbao.flow.enums.FlowPhaseEnum.ORDER.getValue());
 
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
         when(userService.getById(1L)).thenReturn(user);
         when(applyMapper.selectList(any())).thenReturn(List.of());
         when(cancelApplyService.hasPendingCancelApply(9L)).thenReturn(true);
@@ -131,9 +330,9 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setIsDeleted(0);
         order.setPhase(com.yigongbao.flow.enums.FlowPhaseEnum.ORDER.getValue());
 
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
         when(userService.getById(1L)).thenReturn(user);
-        when(applyMapper.selectCount(any())).thenReturn(1L);
+        when(applyMapper.hasPendingForUpdate(9L, order.getPhase())).thenReturn(true);
         when(cancelApplyService.hasPendingCancelApply(9L)).thenReturn(false);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -152,6 +351,12 @@ class OrderModifyApplyServiceImplBoundaryTest {
         manager.setRoleCode(RoleCodeEnum.DESIGNER_MANAGER.getCode());
         OrderModificationApplyEntity apply = new OrderModificationApplyEntity();
         apply.setId(3L);
+        apply.setOrderId(9L);
+        OrderMainEntity owner = new OrderMainEntity();
+        owner.setId(9L);
+        owner.setOrderCode("20261202000001");
+        owner.setPublicOrderCode("PUBLIC");
+        when(orderMainMapper.selectById(9L)).thenReturn(owner);
         apply.setModificationDiff(JSONUtil.toJsonStr(diffWithFileId("file-1")));
         FileVO file = new FileVO();
         file.setId("file-1");
@@ -170,7 +375,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
     }
 
     @Test
-    void getApplyDetail_returnsPublicOrderCodeAndOriginalOrderCode() {
+    void getApplyDetail_usesPublicOrderCodeForTheExistingOrderField() {
         UserEntity manager = new UserEntity();
         manager.setRoleCode(RoleCodeEnum.DESIGNER_MANAGER.getCode());
         OrderModificationApplyEntity apply = new OrderModificationApplyEntity();
@@ -184,16 +389,72 @@ class OrderModifyApplyServiceImplBoundaryTest {
 
         when(userService.getById(1L)).thenReturn(manager);
         when(applyMapper.selectById(4L)).thenReturn(apply);
-        when(orderMainMapper.selectBatchIds(List.of(9L))).thenReturn(List.of(order));
+        when(orderMainMapper.selectById(9L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
 
             var result = service.getApplyDetail(4L);
 
-            assertThat(result.getOrderCode()).isEqualTo("ORD-9");
+            assertThat(result.getOrderCode()).isEqualTo("YGABC123456");
+            assertThat(apply.getOrderCode()).isEqualTo("ORD-9");
             assertThat(result.getPublicOrderCode()).isEqualTo("YGABC123456");
         }
+    }
+
+    @Test
+    void getApplyDetail_resolvesHistoricalOrderTypesFromRawValuesOnly() {
+        UserEntity manager = new UserEntity();
+        manager.setRoleCode(RoleCodeEnum.DESIGNER_MANAGER.getCode());
+        OrderModificationApplyEntity apply = new OrderModificationApplyEntity();
+        apply.setOrderId(9L);
+        String snapshot = """
+                {"infoFields":[
+                  {"fieldName":"orderType","oldValue":"1","newValue":"2","oldDisplay":"机构类型","newDisplay":"机构编码前缀"},
+                  {"fieldName":"businessType","oldValue":"11.1","oldDisplay":"历史业务名"},
+                  {"fieldName":"orderType","oldValue":"legacy","oldDisplay":"旧名称","newValue":"1"}]}
+                """;
+        apply.setModificationDiff(snapshot);
+        when(applyMapper.selectById(4L)).thenReturn(apply);
+        when(userService.getById(1L)).thenReturn(manager);
+        when(orderMainMapper.selectById(9L)).thenReturn(new OrderMainEntity());
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+            var fields = service.getApplyDetail(4L).getDiff().getInfoFields();
+            assertThat(fields.get(0).getOldDisplay()).isEqualTo("医疗器械");
+            assertThat(fields.get(0).getNewDisplay()).isEqualTo("非医疗器械");
+            assertThat(fields.get(0).getNewValue()).isEqualTo("2");
+            assertThat(fields.get(1).getOldDisplay()).isEqualTo("历史业务名");
+            assertThat(fields.get(2).getOldDisplay()).isEqualTo("旧名称");
+            assertThat(fields.get(2).getNewDisplay()).isEqualTo("医疗器械");
+            assertThat(apply.getModificationDiff()).isEqualTo(snapshot);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "orderInfo, 订单类型=机构类型，业务类型=A, 订单类型=医疗器械，业务类型=A, 订单类型=机构编码前缀，数据评估意见=订单类型=机构类型, 订单类型=非医疗器械，数据评估意见=订单类型=机构类型",
+            "orderInfo, 订单类型=2, 订单类型=非医疗器械, 订单类型=1, 订单类型=医疗器械",
+            "orderInfo, 订单类型=机构类型备注, 订单类型=机构类型备注, 订单类型=非医疗器械, 订单类型=非医疗器械",
+            "orderInfo, 数据评估意见=订单类型=机构类型, 数据评估意见=订单类型=机构类型, , ",
+            "items, 订单类型=机构类型, 订单类型=机构类型, 订单类型=机构编码前缀, 订单类型=机构编码前缀"
+    })
+    void listModificationLogs_displaysHistoricalOrderTypes(String field, String oldValue, String expectedOld,
+                                                           String newValue, String expectedNew) {
+        OrderModificationLogEntity log = new OrderModificationLogEntity();
+        log.setFieldName(field);
+        log.setOldValue(oldValue);
+        log.setNewValue(newValue);
+        Page<OrderModificationLogEntity> page = new Page<>();
+        page.setRecords(List.of(log));
+        when(logMapper.selectPage(any(), any())).thenReturn(page);
+
+        var result = service.listModificationLogs(9L, new ModificationLogPageQueryDTO()).getRecords().get(0);
+
+        assertThat(result.getOldValue()).isEqualTo(expectedOld);
+        assertThat(result.getNewValue()).isEqualTo(expectedNew);
+        assertThat(log.getOldValue()).isEqualTo(oldValue);
+        assertThat(log.getNewValue()).isEqualTo(newValue);
     }
 
     private OrderModificationDiff diffWithFileId(String fileId) {
@@ -223,7 +484,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         UserEntity user = new UserEntity();
         user.setRoleCode(RoleCodeEnum.SALESMAN.getCode());
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(null);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(null);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
@@ -259,7 +520,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setPhase(com.yigongbao.flow.enums.FlowPhaseEnum.ORDER.getValue());
         order.setOperatorId(1L);
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
         when(cancelApplyService.hasPendingCancelApply(9L)).thenReturn(false);
         when(applyMapper.selectList(any())).thenReturn(java.util.List.of());
         when(itemMapper.selectList(any())).thenReturn(java.util.List.of());
@@ -307,7 +568,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setOperatorId(99L);
         order.setDesignerId(1L);
         when(userService.getById(1L)).thenReturn(designer);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
         when(cancelApplyService.hasPendingCancelApply(9L)).thenReturn(false);
         when(applyMapper.selectList(any())).thenReturn(java.util.List.of());
         when(itemMapper.selectList(any())).thenReturn(java.util.List.of());
@@ -336,7 +597,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setPhase(com.yigongbao.flow.enums.FlowPhaseEnum.PRINT.getValue());
         order.setOperatorId(1L);
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
@@ -357,7 +618,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setPhase(com.yigongbao.flow.enums.FlowPhaseEnum.ORDER.getValue());
         order.setOperatorId(1L);
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
         when(cancelApplyService.hasPendingCancelApply(9L)).thenReturn(false);
         when(timeWindowChecker.isWithinTimeWindow(any())).thenReturn(true);
 
@@ -383,7 +644,11 @@ class OrderModifyApplyServiceImplBoundaryTest {
         apply.setExpireTime(java.time.LocalDateTime.now().plusHours(1));
         when(userService.getById(1L)).thenReturn(manager);
         when(applyMapper.selectById(9L)).thenReturn(apply);
+        when(applyMapper.selectByIdForUpdate(9L)).thenReturn(apply);
 
+        OrderMainEntity order = new OrderMainEntity();
+        order.setId(19L);
+        when(orderMainMapper.selectByIdForUpdate(19L)).thenReturn(order);
         AuditApplyDTO dto = new AuditApplyDTO();
         dto.setResult(AuditApplyDTO.RESULT_APPROVED);
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -403,7 +668,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setId(9L);
         order.setPhase(com.yigongbao.flow.enums.FlowPhaseEnum.DESIGN.getValue());
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
@@ -422,7 +687,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setPhase(com.yigongbao.flow.enums.FlowPhaseEnum.DESIGN.getValue());
         order.setDesignerId(1L);
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
@@ -441,7 +706,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setPhase(com.yigongbao.flow.enums.FlowPhaseEnum.ORDER.getValue());
         order.setCreateTime(java.time.LocalDateTime.now());
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
         when(timeWindowChecker.isWithinTimeWindow(any())).thenReturn(true, false);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -463,7 +728,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setOperatorId(1L);
         order.setCreateTime(java.time.LocalDateTime.now().minusDays(1));
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
         when(applyMapper.selectCount(any())).thenReturn(0L);
         when(cancelApplyService.hasPendingCancelApply(9L)).thenReturn(false);
         when(timeWindowChecker.isWithinTimeWindow(any())).thenReturn(false);
@@ -485,7 +750,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setStatus(com.yigongbao.flow.enums.FlowStatusEnum.DATA_AUDIT_REJECTED.getValue());
         order.setOperatorId(2L);
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
@@ -508,7 +773,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setCreateTime(java.time.LocalDateTime.now().minusDays(1));
         when(userService.getById(1L)).thenReturn(user);
 
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
@@ -538,7 +803,8 @@ class OrderModifyApplyServiceImplBoundaryTest {
 
         when(userService.getById(2L)).thenReturn(manager);
         when(applyMapper.selectById(9L)).thenReturn(apply);
-        when(orderMainMapper.selectById(19L)).thenReturn(order);
+        when(applyMapper.selectByIdForUpdate(9L)).thenReturn(apply);
+        when(orderMainMapper.selectByIdForUpdate(19L)).thenReturn(order);
         when(applyMapper.update(any(), any())).thenReturn(1);
         when(applyMapper.updateById(apply)).thenReturn(1);
         AuditApplyDTO dto = new AuditApplyDTO();
@@ -583,7 +849,8 @@ class OrderModifyApplyServiceImplBoundaryTest {
         when(userService.getById(2L)).thenReturn(manager);
         when(userService.getById(1L)).thenReturn(applicant);
         when(applyMapper.selectById(10L)).thenReturn(apply);
-        when(orderMainMapper.selectById(20L)).thenReturn(order);
+        when(applyMapper.selectByIdForUpdate(10L)).thenReturn(apply);
+        when(orderMainMapper.selectByIdForUpdate(20L)).thenReturn(order);
         when(applyMapper.update(any(), any())).thenReturn(1);
         when(applyMapper.updateById(apply)).thenReturn(1);
         AuditApplyDTO dto = new AuditApplyDTO();
@@ -629,7 +896,8 @@ class OrderModifyApplyServiceImplBoundaryTest {
         when(userService.getById(2L)).thenReturn(manager);
         when(userService.getById(1L)).thenReturn(applicant);
         when(applyMapper.selectById(11L)).thenReturn(apply);
-        when(orderMainMapper.selectById(21L)).thenReturn(order);
+        when(applyMapper.selectByIdForUpdate(11L)).thenReturn(apply);
+        when(orderMainMapper.selectByIdForUpdate(21L)).thenReturn(order);
         when(applyMapper.update(any(), any())).thenReturn(0);
 
         AuditApplyDTO dto = new AuditApplyDTO();
@@ -666,7 +934,8 @@ class OrderModifyApplyServiceImplBoundaryTest {
         when(userService.getById(2L)).thenReturn(manager);
         when(userService.getById(1L)).thenReturn(applicant);
         when(applyMapper.selectById(12L)).thenReturn(apply);
-        when(orderMainMapper.selectById(19L)).thenReturn(order);
+        when(applyMapper.selectByIdForUpdate(12L)).thenReturn(apply);
+        when(orderMainMapper.selectByIdForUpdate(19L)).thenReturn(order);
         when(applyMapper.update(any(), any(LambdaUpdateWrapper.class))).thenReturn(1);
 
         AuditApplyDTO dto = new AuditApplyDTO();
@@ -689,7 +958,7 @@ class OrderModifyApplyServiceImplBoundaryTest {
         order.setPhase(10);
         order.setCreateTime(java.time.LocalDateTime.now());
         when(userService.getById(1L)).thenReturn(user);
-        when(orderMainMapper.selectById(9L)).thenReturn(order);
+        when(orderMainMapper.selectByIdForUpdate(9L)).thenReturn(order);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
@@ -714,7 +983,11 @@ class OrderModifyApplyServiceImplBoundaryTest {
 
         when(userService.getById(2L)).thenReturn(manager);
         when(applyMapper.selectById(12L)).thenReturn(apply);
+        when(applyMapper.selectByIdForUpdate(12L)).thenReturn(apply);
 
+        OrderMainEntity order = new OrderMainEntity();
+        order.setId(22L);
+        when(orderMainMapper.selectByIdForUpdate(22L)).thenReturn(order);
         AuditApplyDTO dto = new AuditApplyDTO();
         dto.setResult(AuditApplyDTO.RESULT_APPROVED);
 

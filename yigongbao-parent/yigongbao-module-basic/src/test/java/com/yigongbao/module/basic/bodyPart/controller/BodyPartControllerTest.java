@@ -1,12 +1,18 @@
 package com.yigongbao.module.basic.bodyPart.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import cn.dev33.satoken.stp.StpUtil;
+import cn.dev33.satoken.session.SaSession;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
+import org.mockito.MockedStatic;
 import com.yigongbao.common.exception.BusinessException;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.module.basic.BasicTestApplication;
 import com.yigongbao.module.basic.bodyPart.service.BodyPartService;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartDetailVO;
 import com.yigongbao.module.basic.bodyPart.vo.BodyPartVO;
+import com.yigongbao.module.basic.bodyPart.vo.OrderCategoryVO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -28,6 +34,8 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -46,6 +54,43 @@ class BodyPartControllerTest {
 
     @MockBean
     private BodyPartService bodyPartService;
+
+    private MockedStatic<StpUtil> login;
+    private SaSession session;
+
+    @BeforeEach
+    void logIn() {
+        session = mock(SaSession.class);
+        when(session.get("permissions")).thenReturn(List.of("project:Add", "project:Edit"));
+        login = mockStatic(StpUtil.class);
+        login.when(StpUtil::getLoginIdAsLong).thenReturn(1L);
+        login.when(StpUtil::getSession).thenReturn(session);
+    }
+
+    @AfterEach
+    void logOut() {
+        login.close();
+    }
+
+    @Test
+    void configurationWritesRequireProjectManagementPermissions() throws Exception {
+        when(session.get("permissions")).thenReturn(List.of());
+        var payload = "{\"name\":\"测试部位\",\"allowedCategoryCodes\":[]}";
+        mockMvc.perform(post("/basic/body-part").contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(jsonPath("$.code").value(ErrorCodeEnum.FORBIDDEN.getCode()));
+        mockMvc.perform(put("/basic/body-part/1").contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(jsonPath("$.code").value(ErrorCodeEnum.FORBIDDEN.getCode()));
+    }
+
+    @Test
+    void orderCategories_shouldReturnFlatOptions() throws Exception {
+        when(bodyPartService.listOrderCategories()).thenReturn(List.of(new OrderCategoryVO(1L, "13.2", "导板")));
+        mockMvc.perform(get("/basic/body-part/order-categories"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].bodyPartId").value(1))
+                .andExpect(jsonPath("$.data[0].categoryCode").value("13.2"))
+                .andExpect(jsonPath("$.data[0].categoryName").value("导板"));
+    }
 
     private BodyPartVO buildTestVO(Long id, String name) {
         BodyPartVO vo = new BodyPartVO();

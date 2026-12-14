@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
@@ -75,11 +76,66 @@ import java.util.stream.Collectors;
 @Slf4j
 public class FileServiceImpl implements FileService {
 
+    private static final Set<String> INLINE_MEDIA = Set.of(
+            "image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff", "application/pdf", "application/dicom");
+
     private final FileStorageService fileStorageService;
     private final FileRecorderService fileRecorderService;
     private final FileStorageProperties fileStorageProperties;
     private final FileUploadConfigProvider fileUploadConfigProvider;
     private final FileDownloadUrlService fileDownloadUrlService;
+    private final org.springframework.data.redis.core.StringRedisTemplate displayTickets;
+
+    @Override
+    public String createDisplayUrl(String fileId, String originalUrl, String displayFilename) {
+        return issueDisplayTicket(fileId, originalUrl, displayFilename, "download");
+    }
+
+    @Override
+    public String createDisplayPreviewUrl(String fileId, String originalUrl, String displayFilename, boolean thumbnail) {
+        return issueDisplayTicket(fileId, originalUrl, displayFilename, thumbnail ? "thumbnail" : "preview");
+    }
+
+    private String issueDisplayTicket(String fileId, String originalUrl, String displayFilename, String mode) {
+        if (StrUtil.isBlank(displayFilename)) return null;
+        // 经典案例迁移会生成新文件 ID，历史业务行中的对象地址仍指向实际文件。
+        if (StrUtil.isNotBlank(originalUrl)) {
+            FileInfo knownFile = fileRecorderService.getByUrl(originalUrl);
+            if (knownFile == null || !originalUrl.equals(knownFile.getUrl()) || StrUtil.isBlank(knownFile.getId())) return null;
+            fileId = knownFile.getId();
+        }
+        if (StrUtil.isBlank(fileId) || fileId.indexOf('\n') >= 0 || fileId.indexOf('\r') >= 0) return null;
+        displayFilename = displayFilename.replaceAll("[\\p{Cntrl}/\\\\]", "_");
+        String ticket = java.util.UUID.randomUUID().toString();
+        displayTickets.opsForValue().set("file:display:" + ticket, fileId + "\n" + displayFilename + "\n" + mode,
+                java.time.Duration.ofMinutes(fileStorageProperties.getDownloadUrlExpireMinutes()));
+        return fileLinkBase().path("/files/public/order-display/{ticket}").buildAndExpand(ticket).toUriString();
+    }
+
+    private ServletUriComponentsBuilder fileLinkBase() {
+        var builder = ServletUriComponentsBuilder.fromCurrentContextPath();
+        // The native TLS proxy preserves Host (including its port) and forwards the client scheme.
+        var request = ((org.springframework.web.context.request.ServletRequestAttributes)
+                org.springframework.web.context.request.RequestContextHolder.currentRequestAttributes()).getRequest();
+        if ("https".equalsIgnoreCase(request.getHeader("X-Forwarded-Proto"))) builder.scheme("https");
+        return builder;
+    }
+
+    @Override
+    public void downloadDisplayFile(String ticket, jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        String value = ticket != null && ticket.matches("[0-9a-f-]{36}") ?
+                displayTickets.opsForValue().get("file:display:" + ticket) : null;
+        if (value == null) throw new BusinessException(ErrorCodeEnum.ATTACHMENT_NOT_FOUND);
+        String[] fields = value.split("\n", 3);
+        if (fields.length < 2 || fields[1].isBlank()) throw new BusinessException(ErrorCodeEnum.ATTACHMENT_NOT_FOUND);
+        response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        if (fields.length == 3 && ("preview".equals(fields[2]) || "thumbnail".equals(fields[2]))) {
+            writeFile(fields[0], fields[1], response, true, "thumbnail".equals(fields[2]));
+        } else {
+            download(fields[0], fields[1], response);
+        }
+    }
 
     // ==================== 上传 ====================
 
@@ -189,12 +245,51 @@ public class FileServiceImpl implements FileService {
 
     @Override
     public FileVO getById(String id) {
+        return toFileVOWithDownloadUrl(requireDetail(id));
+    }
+
+    @Override
+    public FileVO getMetadataByUrl(String fileUrl) {
+        if (StrUtil.isBlank(fileUrl)) return null;
+        return fileRecorderService.listByUrls(List.of(fileUrl)).stream()
+                .filter(file -> fileUrl.equals(file.getUrl()))
+                .findFirst().map(fileRecorderService::toFileVO).orElse(null);
+    }
+
+    private FileDetail requireDetail(String id) {
         FileDetail detail = fileRecorderService.getDetailById(id);
         if (detail == null) {
             log.warn("文件不存在: id={}", id);
             throw new BusinessException(ErrorCodeEnum.ATTACHMENT_NOT_FOUND);
         }
-        return toFileVOWithDownloadUrl(detail);
+        return detail;
+    }
+
+    @Override
+    public FileVO getDisplayMetadata(String id) {
+        FileDetail detail = requireDetail(id);
+        return displayMetadata(detail, fileRecorderService.downloadName(detail));
+    }
+
+    @Override
+    public List<FileVO> listDisplayMetadata(String bizType, Long bizId) {
+        List<FileDetail> details = listDetailsByBiz(bizType, bizId);
+        var names = fileRecorderService.downloadNames(details);
+        return details.stream().map(detail -> displayMetadata(detail, names.get(detail.getId()))).toList();
+    }
+
+    private FileVO displayMetadata(FileDetail detail, String downloadName) {
+        if (!FileRecorderService.isOrderFileType(detail.getObjectType())) return toFileVOWithDownloadUrl(detail);
+        FileVO view = fileRecorderService.toFileVO(detail);
+        view.setFileName(downloadName);
+        // 通用查询只有登录校验。使用同一登录边界的地址，避免签发可匿名转发的业务票据。
+        var base = fileLinkBase().pathSegment("basic", "file");
+        String previewUrl = base.cloneBuilder().pathSegment("preview", detail.getId()).build().encode().toUriString();
+        view.setFilePath(null);
+        view.setFileUrl(previewUrl);
+        view.setDownloadUrl(base.pathSegment("download", detail.getId()).build().encode().toUriString());
+        view.setThUrl(StrUtil.isBlank(detail.getThUrl()) ? null : previewUrl + "?thumbnail=true");
+        return view;
     }
 
     @Override
@@ -208,13 +303,16 @@ public class FileServiceImpl implements FileService {
 
     @Override
     public List<FileVO> listByBiz(String bizType, Long bizId) {
+        return toFileVOListWithDownloadUrls(listDetailsByBiz(bizType, bizId));
+    }
+
+    private List<FileDetail> listDetailsByBiz(String bizType, Long bizId) {
         LambdaQueryWrapper<FileDetail> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(FileDetail::getObjectType, bizType)
                 .eq(bizId != null, FileDetail::getObjectId,
                         bizId != null ? bizId.toString() : null)
                 .orderByDesc(FileDetail::getCreateTime);
-        List<FileDetail> details = fileRecorderService.list(wrapper);
-        return toFileVOListWithDownloadUrls(details);
+        return fileRecorderService.list(wrapper);
     }
 
     @Override
@@ -259,23 +357,49 @@ public class FileServiceImpl implements FileService {
     }
 
     @Override
+    public void preview(String id, boolean thumbnail, jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        response.setHeader("Cache-Control", "private, no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        writeFile(id, null, response, true, thumbnail);
+    }
+
+    @Override
     public void download(String id, String downloadFilename,
                          jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        writeFile(id, downloadFilename, response, false, false);
+    }
+
+    private void writeFile(String id, String downloadFilename, jakarta.servlet.http.HttpServletResponse response,
+                           boolean preview, boolean thumbnail) throws IOException {
         FileDetail detail = fileRecorderService.getDetailById(id);
         if (detail == null) {
             log.warn("文件不存在: id={}", id);
             throw new BusinessException(ErrorCodeEnum.ATTACHMENT_NOT_FOUND);
         }
         FileInfo fileInfo = fileRecorderService.getById(id);
-        // 设置响应头，触发浏览器文件下载
-        response.setContentType("application/octet-stream");
-        String responseFilename = StrUtil.blankToDefault(downloadFilename, detail.getOriginalFilename());
+        if (fileInfo == null || thumbnail && StrUtil.isBlank(detail.getThFilename())) {
+            throw new BusinessException(ErrorCodeEnum.ATTACHMENT_NOT_FOUND);
+        }
+        String responseFilename = StrUtil.isBlank(downloadFilename) ? fileRecorderService.downloadName(detail) : downloadFilename;
+        responseFilename = StrUtil.blankToDefault(responseFilename, "download").replaceAll("[\\p{Cntrl}/\\\\]", "_");
+        String type = thumbnail ? detail.getThContentType() : detail.getContentType();
+        if (preview && (type == null || "application/octet-stream".equals(type))) {
+            String extension = cn.hutool.core.io.FileUtil.extName(responseFilename).toLowerCase(java.util.Locale.ROOT);
+            type = switch (extension) {
+                case "stl", "obj", "3mf", "ply" -> "model/" + extension;
+                case "dcm" -> "application/dicom";
+                default -> org.springframework.http.MediaTypeFactory.getMediaType(responseFilename)
+                        .map(org.springframework.http.MediaType::toString).orElse("application/octet-stream");
+            };
+        }
+        boolean inline = preview && type != null && (INLINE_MEDIA.contains(type) || type.startsWith("model/") && type.matches("model/[a-zA-Z0-9.+-]+"));
+        response.setContentType(inline ? type : "application/octet-stream");
         String encodedFilename = URLEncoder.encode(responseFilename, StandardCharsets.UTF_8)
                 .replace("+", "%20");
-        response.setHeader("Content-Disposition", "attachment; filename=" + encodedFilename
+        response.setHeader("Content-Disposition", (inline ? "inline" : "attachment") + "; filename=" + encodedFilename
                 + "; filename*=UTF-8''" + encodedFilename);
         // 使用框架的 outputStream 方法直接将文件写入响应流，避免内存中转
-        Downloader downloader = fileStorageService.download(fileInfo);
+        Downloader downloader = thumbnail ? fileStorageService.downloadTh(fileInfo) : fileStorageService.download(fileInfo);
         downloader.setProgressMonitor((progressSize, allSize) ->
                 log.debug("文件下载进度，id={}, progress={}/{}",
                         id, progressSize, allSize));
@@ -553,8 +677,8 @@ public class FileServiceImpl implements FileService {
             log.info("上传文件: id={}, bizType={}, url={}", fileInfo.getId(), bizType, fileInfo.getUrl());
 
             // 5. 从数据库查询完整记录（含 createTime、createBy 等自动填充字段）
-            FileDetail detail = fileRecorderService.getDetailById(fileInfo.getId());
-            return toFileVOWithDownloadUrl(detail);
+            if (bizId != null) return getDisplayMetadata(fileInfo.getId());
+            return getById(fileInfo.getId());
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {

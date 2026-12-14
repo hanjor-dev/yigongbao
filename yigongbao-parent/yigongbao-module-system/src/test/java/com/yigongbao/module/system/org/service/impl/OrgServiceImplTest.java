@@ -28,6 +28,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DateUtil;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+import java.io.ByteArrayInputStream;
 import java.lang.reflect.Field;
 import java.time.LocalDateTime;
 import java.util.Collections;
@@ -108,6 +114,55 @@ class OrgServiceImplTest {
         orgTypeVO.setId(2L);
         orgTypeVO.setDictCode("1.1");
         orgTypeVO.setDictName("生产企业");
+    }
+
+    @Test
+    void exportOrgs_writesOneSheetForEachSelectedType() throws Exception {
+        DictVO emptyType = new DictVO();
+        emptyType.setDictCode("1.2");
+        emptyType.setDictName("经销商");
+        DictVO unselected = new DictVO();
+        unselected.setDictCode("1.3");
+        unselected.setDictName("医疗机构");
+        when(dictService.listByTypeCode(DictCodeConstants.ORG_TYPE))
+                .thenReturn(List.of(orgTypeVO, emptyType, unselected));
+        testEntity.setOrgName("武汉市医疗器械技术服务中心附属医院");
+        testEntity.setCreateTime(LocalDateTime.of(2026, 11, 28, 21, 6, 41));
+        Page<OrgEntity> populatedPage = new Page<>();
+        populatedPage.setRecords(List.of(testEntity));
+        when(orgMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                .thenReturn(populatedPage, new Page<>());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        orgService.exportOrgs(List.of("1.1", "1.2", "1.1"), response);
+
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()))) {
+            assertEquals(2, workbook.getNumberOfSheets());
+            var populated = workbook.getSheet("生产企业");
+            var empty = workbook.getSheet("经销商");
+            assertTrue(populated.getPaneInformation().isFreezePane());
+            assertTrue(empty.getPaneInformation().isFreezePane());
+            assertEquals("A1:I2", populated.getCTWorksheet().getAutoFilter().getRef());
+            assertEquals("A1:I1", empty.getCTWorksheet().getAutoFilter().getRef());
+            assertTrue(populated.getRow(0).getCell(0).getCellStyle().getFont().getBold());
+            assertTrue(populated.getColumnWidth(0) > empty.getColumnWidth(0));
+            assertTrue(populated.getColumnWidth(8) >= 22 * 256);
+            assertEquals(CellType.STRING, populated.getRow(1).getCell(5).getCellType());
+            assertTrue(DateUtil.isCellDateFormatted(populated.getRow(1).getCell(8)));
+            assertEquals(testEntity.getCreateTime(), populated.getRow(1).getCell(8).getLocalDateTimeCellValue());
+            assertEquals(testEntity.getOrgName(), populated.getRow(1).getCell(0).getStringCellValue());
+            assertEquals("机构名称", workbook.getSheet("经销商").getRow(0).getCell(0).getStringCellValue());
+            assertEquals(1, workbook.getSheet("经销商").getPhysicalNumberOfRows());
+        }
+    }
+
+    @Test
+    void exportOrgs_rejectsEmptyAndUnknownTypesBeforeQuerying() {
+        when(dictService.listByTypeCode(DictCodeConstants.ORG_TYPE)).thenReturn(List.of(orgTypeVO));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        assertThrows(BusinessException.class, () -> orgService.exportOrgs(List.of(), response));
+        assertThrows(BusinessException.class, () -> orgService.exportOrgs(List.of("1.1", "3.1"), response));
+        verifyNoInteractions(orgMapper);
     }
 
     // ==================== listOrg 测试 ====================

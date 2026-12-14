@@ -11,6 +11,8 @@ class DefaultConfigPropertiesTest {
         DefaultConfigProperties properties = new DefaultConfigProperties();
 
         assertThat(properties.getConfigOrderColumnConfig())
+                .containsOnlyOnce("\"field\":\"orderCode\"")
+                .doesNotContain("publicOrderCode")
                 .contains("\"field\":\"designerRemark\"")
                 .contains("\"label\":\"设计师备注\"")
                 .contains("\"visible\":true");
@@ -21,6 +23,8 @@ class DefaultConfigPropertiesTest {
         DefaultConfigProperties properties = new DefaultConfigProperties();
 
         assertThat(properties.getConfigDesignColumnConfig())
+                .containsOnlyOnce("\"field\":\"orderCode\"")
+                .doesNotContain("publicOrderCode")
                 .contains("\"field\":\"designerRemark\"")
                 .contains("\"label\":\"设计师备注\"")
                 .contains("\"visible\":true");

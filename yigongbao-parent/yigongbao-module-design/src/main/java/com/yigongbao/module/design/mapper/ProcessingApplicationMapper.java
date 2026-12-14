@@ -1,9 +1,11 @@
 package com.yigongbao.module.design.mapper;
 
 import com.yigongbao.module.order.service.OrderProductionRouteGuard;
+import com.yigongbao.module.order.mapper.OrderModificationApplyMapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import java.util.List;
+import java.util.Set;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.yigongbao.module.design.entity.ProcessingApplicationEntity;
 import org.apache.ibatis.annotations.Mapper;
@@ -29,7 +31,10 @@ public interface ProcessingApplicationMapper extends BaseMapper<ProcessingApplic
                 OR EXISTS (SELECT 1 FROM production_record WHERE order_id=#{orderId} AND is_deleted=0 FOR SHARE)
                 OR EXISTS (SELECT 1 FROM design_instruction WHERE order_id=#{orderId} AND is_deleted=0 FOR SHARE)
                 OR EXISTS (SELECT 1 FROM design_drawing WHERE order_id=#{orderId} AND is_deleted=0 FOR SHARE)
-            """)
+                OR EXISTS (SELECT 1 FROM order_modification_apply a
+                           WHERE a.order_id=#{orderId} AND a.is_deleted=0 AND a.status=2
+                             AND JSON_LENGTH(
+            """ + OrderModificationApplyMapper.PROTECTED_IDS + ") > 0 FOR SHARE)")
     boolean hasProductionData(Long orderId);
 
     @Select("SELECT EXISTS (SELECT 1 FROM production_record WHERE design_package_id=#{packageId} AND is_deleted=0)")
@@ -45,6 +50,20 @@ public interface ProcessingApplicationMapper extends BaseMapper<ProcessingApplic
             """)
     List<Long> legacyIssuedPackages(@Param("orderId") Long orderId, @Param("ids") java.util.Set<Long> ids);
 
+    String NO_SAVED_APPLICATION = """
+            AND NOT EXISTS (SELECT 1 FROM design_processing_application a WHERE a.order_id=d.order_id
+                AND a.package_id=d.package_id AND a.is_deleted=0)
+            """;
+
+    @Select("<script>SELECT DISTINCT r.design_package_id FROM production_record r WHERE r.order_id=#{orderId}"
+            + " AND r.processing_application_id IS NULL AND " + DesignPackageMapper.HISTORICAL_CARD
+            + """
+             AND r.design_package_id IN <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+             UNION SELECT d.package_id FROM design_product d WHERE d.order_id=#{orderId} AND d.is_deleted=0
+             AND d.package_id IN <foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+             """ + NO_SAVED_APPLICATION + "</script>")
+    List<Long> historicalLegacyPackages(@Param("orderId") Long orderId, @Param("ids") Set<Long> ids);
+
     @Select("""
             <script>
             SELECT DISTINCT a.order_id FROM design_processing_application a
@@ -53,11 +72,17 @@ public interface ProcessingApplicationMapper extends BaseMapper<ProcessingApplic
               AND i.material_code IS NOT NULL AND a.package_id IN
               <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
             UNION
-            SELECT r.order_id FROM production_record r WHERE r.is_deleted=0
+            SELECT r.order_id FROM production_record r WHERE
+            """ + DesignPackageMapper.HISTORICAL_CARD + """
               AND r.processing_application_id IS NULL AND r.design_package_id IN
               <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
-            </script>
-            """)
-    List<Long> ordersWithItemsForPackages(@Param("ids") List<Long> ids);
+            <if test="historicalProcessingIds != null and !historicalProcessingIds.isEmpty()">
+            UNION SELECT d.order_id FROM design_product d
+              JOIN design_package p ON p.id=d.package_id AND p.order_id=d.order_id AND p.is_deleted=0
+            WHERE d.is_deleted=0 AND d.package_id IN
+              <foreach collection="historicalProcessingIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            """ + NO_SAVED_APPLICATION + "</if></script>")
+    List<Long> ordersWithItemsForPackages(@Param("ids") List<Long> ids,
+                                          @Param("historicalProcessingIds") List<Long> historicalProcessingIds);
 
 }

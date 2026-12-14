@@ -38,4 +38,12 @@ public class OrderModificationDiff implements Serializable {
 
     /** 免费业务审批文件差异 */
     private ImageDiff approvalFile;
+
+    private PrintCancellation printCancellation;
+
+    @Data
+    public static class PrintCancellation implements Serializable {
+        private PrintCancellationSummary submitted;
+        private PrintCancellationSummary executed;
+    }
 }

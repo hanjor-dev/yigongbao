@@ -279,6 +279,7 @@ public class OrderDraftServiceImpl extends ServiceImpl<OrderDraftMapper, OrderDr
                         OrderItemDraftEntity itemEntity = new OrderItemDraftEntity();
                         itemEntity.setDraftId(draftId);
                         itemEntity.setBodyPartId(itemDTO.getBodyPartId());
+                        itemEntity.setCategoryCode(itemDTO.getCategoryCode());
                         itemEntity.setProjectId(itemDTO.getProjectId());
                         // 用户填写的可编辑字段，直接从 DTO 取值保存
                         itemEntity.setProjectDesc(itemDTO.getProjectDesc());

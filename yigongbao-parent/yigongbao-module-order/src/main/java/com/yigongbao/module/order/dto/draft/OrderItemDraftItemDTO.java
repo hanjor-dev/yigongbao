@@ -34,6 +34,14 @@ public class OrderItemDraftItemDTO implements Serializable {
      */
     private String bodyPartName;
 
+    /** 用户选择的项目分类。旧客户端省略时使用项目主数据的分类。 */
+    @Size(max = 20)
+    private String categoryCode;
+
+    public boolean hasCategoryChange(String previousCode) {
+        return categoryCode != null && !categoryCode.isBlank() && !categoryCode.equals(previousCode);
+    }
+
     /**
      * 重建项目ID
      */

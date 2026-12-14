@@ -26,7 +26,9 @@ class ProductionProductMapperSqlTest {
     private static final String EXPORT_STATUS_PREDICATE =
             "pp.status IN ('in_process', 'fail', 'pass', 'pending_warehouse_in', 'warehoused', 'warehouse_out', 'completed', 'cancelled')";
     private static final List<String> LEDGER_KEYS = List.of(
+            "production_product_id",
             "order_code",
+            "real_order_code",
             "print_start_time",
             "product_no",
             "file_name",
@@ -45,9 +47,12 @@ class ProductionProductMapperSqlTest {
             "doctor_name",
             "hospital_dept_name",
             "business_operator",
+            "product_status",
             "warehouse_out_time");
     private static final List<String> DIRECT_LEDGER_PROJECTIONS = List.of(
-            "om.order_code AS order_code",
+            "pp.id AS production_product_id",
+            "om.public_order_code AS order_code",
+            "om.order_code AS real_order_code",
             "pr.print_start_time AS print_start_time",
             "pp.product_no AS product_no",
             "pp.file_name AS file_name",
@@ -64,6 +69,7 @@ class ProductionProductMapperSqlTest {
             "om.doctor_name AS doctor_name",
             "om.hospital_dept_name AS hospital_dept_name",
             "om.operator_name AS business_operator",
+            "pp.status AS product_status",
             "pp.warehouse_out_time AS warehouse_out_time");
 
     @Test
@@ -113,7 +119,7 @@ class ProductionProductMapperSqlTest {
             aliases.add(aliasMatcher.group(1));
         }
         assertEquals(LEDGER_KEYS.size(), projections.size(),
-                "detail query must contain exactly the 20 Mapper-to-Builder projections");
+                "finished-product query must contain all product projections");
         assertEquals(LEDGER_KEYS.size(), aliases.size(),
                 "detail query must explicitly alias every Mapper-to-Builder projection");
         assertEquals(Set.copyOf(LEDGER_KEYS), Set.copyOf(aliases),
@@ -199,7 +205,6 @@ class ProductionProductMapperSqlTest {
         for (String legacyProjection : List.of(
                 "pp.cert_no",
                 "pp.udi_code",
-                "AS product_status",
                 "pr.current_process",
                 "pp.qc_result",
                 "pp.qc_time",

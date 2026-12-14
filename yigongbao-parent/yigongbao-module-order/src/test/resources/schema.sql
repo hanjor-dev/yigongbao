@@ -63,7 +63,7 @@ CREATE TABLE order_item_draft (
 CREATE TABLE order_main (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
     order_code VARCHAR(64) COMMENT '订单编号',
-    public_order_code VARCHAR(12) COMMENT '订单虚拟单号',
+    public_order_code VARCHAR(32) COMMENT '订单虚拟单号',
     order_type INT COMMENT '订单类型：1-医疗器械，2-非医疗器械',
     provide_udi TINYINT NOT NULL DEFAULT 0 COMMENT '提供UDI码（0否，1是）',
     needs_physical_delivery INT NOT NULL DEFAULT 1 COMMENT '是否需要实体交付：0-不需要，1-需要，2-异地打印',

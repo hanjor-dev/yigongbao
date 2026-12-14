@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.convert;
 
+import com.yigongbao.common.enums.OrderTypeEnum;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.copier.CopyOptions;
 import com.yigongbao.common.constant.PhysicalDeliveryConstants;
@@ -174,11 +175,11 @@ public class OrderDiffCalculator {
 
         // 订单类型（医疗器械/非医疗器械）
         if (!Objects.equals(current.getOrderType(), dto.getOrderType())) {
-            String oldDisplay = getOrderTypeDisplay(current.getOrderType());
-            String newDisplay = getOrderTypeDisplay(dto.getOrderType());
+            String oldDisplay = OrderTypeEnum.displayNameOf(current.getOrderType());
+            String newDisplay = OrderTypeEnum.displayNameOf(dto.getOrderType());
             diffs.add(new FieldDiff("orderType", "订单类型",
-                    String.valueOf(current.getOrderType()),
-                    String.valueOf(dto.getOrderType()),
+                    Objects.toString(current.getOrderType(), null),
+                    Objects.toString(dto.getOrderType(), null),
                     oldDisplay, newDisplay));
         }
 
@@ -242,7 +243,9 @@ public class OrderDiffCalculator {
                 // 当前项在新数据中存在，检查是否有修改
                 OrderItemDraftItemDTO newItem = newMap.get(itemId);
                 if (isItemModified(currentItem, newItem)) {
-                    modified.add(createItemSummary(currentItem));
+                    boolean newSelection = newItem.hasCategoryChange(currentItem.getCategoryCode())
+                            || !Objects.equals(currentItem.getProjectId(), newItem.getProjectId());
+                    modified.add(newSelection ? createItemSummaryFromDTO(newItem) : createItemSummary(currentItem));
                 }
             }
         }
@@ -266,6 +269,7 @@ public class OrderDiffCalculator {
      */
     private boolean isItemModified(OrderItemEntity current, OrderItemDraftItemDTO newItem) {
         return !Objects.equals(current.getBodyPartId(), newItem.getBodyPartId())
+                || newItem.hasCategoryChange(current.getCategoryCode())
                 || !Objects.equals(current.getProjectId(), newItem.getProjectId())
                 || !Objects.equals(current.getProjectDesc(), newItem.getProjectDesc())
                 || !Objects.equals(current.getFormingRequirement(), newItem.getFormingRequirement())
@@ -369,17 +373,6 @@ public class OrderDiffCalculator {
         }
         DictVO dict = dictService.getByDictCode(genderCode);
         return dict != null ? dict.getDictName() : genderCode;
-    }
-
-    /**
-     * 获取订单类型显示名称
-     */
-    private String getOrderTypeDisplay(Integer orderType) {
-        if (orderType == null) {
-            return null;
-        }
-        DictVO dict = dictService.getByDictCode(String.valueOf(orderType));
-        return dict != null ? dict.getDictName() : String.valueOf(orderType);
     }
 
     /**

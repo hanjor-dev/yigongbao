@@ -1,5 +1,6 @@
 package com.yigongbao.module.design.service.impl;
 
+import com.yigongbao.module.design.helper.DesignDisplayFiles;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yigongbao.module.design.entity.DesignPackageEntity;
@@ -74,6 +75,12 @@ public class ProcessingPackageData {
 
     public Map<Long, Summary> summaries(OrderMainEntity order, List<DesignPackageEntity> packages,
                                         Map<Long, List<DesignPackageFileEntity>> packageFiles, boolean includeDocuments) {
+        return summaries(order, packages, packageFiles, includeDocuments, Set.of());
+    }
+
+    public Map<Long, Summary> summaries(OrderMainEntity order, List<DesignPackageEntity> packages,
+                                        Map<Long, List<DesignPackageFileEntity>> packageFiles, boolean includeDocuments,
+                                        Set<Long> historicalPackages) {
         if (packages.isEmpty()) return Map.of();
         var byPackage = packages.stream().collect(Collectors.toMap(DesignPackageEntity::getId, Function.identity()));
         var apps = applications.selectList(new LambdaQueryWrapper<ProcessingApplicationEntity>()
@@ -84,26 +91,28 @@ public class ProcessingPackageData {
                         .in(ProcessingApplicationItemEntity::getApplicationId, apps.stream().map(ProcessingApplicationEntity::getId).toList())
                         .orderByAsc(ProcessingApplicationItemEntity::getSortOrder, ProcessingApplicationItemEntity::getId));
         var byApplication = savedRows.stream().collect(Collectors.groupingBy(ProcessingApplicationItemEntity::getApplicationId));
-        var legacy = legacyIssuedSummaries(order.getId(), byPackage.keySet());
+        var legacy = legacyIssuedSummaries(order.getId(), byPackage.keySet(), historicalPackages);
         var relevant = apps.stream().filter(a -> "ARCHIVED".equals(a.getStatus())
                 ? includeDocuments && a.getArchivedDocumentId() != null
                 : !legacy.containsKey(a.getPackageId())).toList();
         var current = relevant.isEmpty() ? Map.<Long, ProcessingApplicationDocumentEntity>of()
                 : documents.selectCurrent(relevant).stream().collect(Collectors.toMap(
                         ProcessingApplicationDocumentEntity::getApplicationId, Function.identity()));
-        var views = includeDocuments ? documentViews(current) : Map.<Long, ProcessingApplicationDocumentVO>of();
+        var views = includeDocuments ? documentViews(order, current) : Map.<Long, ProcessingApplicationDocumentVO>of();
         var result = new HashMap<>(legacy);
-        boolean hasDrafts = apps.stream().anyMatch(app -> !"ARCHIVED".equals(app.getStatus()) && !legacy.containsKey(app.getPackageId()));
+        boolean hasDrafts = apps.stream().anyMatch(app -> !"ARCHIVED".equals(app.getStatus())
+                && !historicalPackages.contains(app.getPackageId()) && !legacy.containsKey(app.getPackageId()));
         var province = hasDrafts ? ProcessingApplicationServiceImpl.province(order, applications) : null;
         var extensions = hasDrafts ? formats.auxiliaryExtensions() : Set.<String>of();
         for (var app : apps) {
             boolean archived = "ARCHIVED".equals(app.getStatus());
+            boolean frozen = archived || historicalPackages.contains(app.getPackageId());
             if (!archived && legacy.containsKey(app.getPackageId())) continue;
             var rows = byApplication.getOrDefault(app.getId(), List.of()).stream()
                     .map(ProcessingApplicationServiceImpl::toItem).toList();
             String issue = null;
-            if (!archived) {
-                var code = byPackage.get(app.getPackageId()).getPackageCode();
+            if (!frozen) {
+                var code = DesignDisplayFiles.packageCode(order, byPackage.get(app.getPackageId()));
                 var models = packageFiles.getOrDefault(app.getPackageId(), List.of()).stream()
                         .map(file -> ProcessingApplicationServiceImpl.toPackageFile(file, extensions)).toList();
                 try {
@@ -119,8 +128,8 @@ public class ProcessingPackageData {
             boolean formFilled = issue == null;
             var document = current.get(app.getId());
             var view = views.get(app.getId());
-            if (!archived) {
-                var prefix = "包 " + byPackage.get(app.getPackageId()).getPackageCode() + "：";
+            if (!frozen) {
+                var prefix = "包 " + DesignDisplayFiles.packageCode(order, byPackage.get(app.getPackageId())) + "：";
                 if (!Objects.equals(order.getExpectedDeliveryDate(), app.getDeliveryTime())
                         || !Objects.equals(order.getPostalAddress(), app.getPostalAddress())) {
                     if (issue == null) issue = prefix + "订单交付信息已变化，请重新生成加工申请单";
@@ -133,20 +142,20 @@ public class ProcessingPackageData {
                     app.getStatus(), app.getRevision(), formFilled));
         }
         for (var pkg : packages) {
-            result.putIfAbsent(pkg.getId(), new Summary(0, "包 " + pkg.getPackageCode() + "：请先填写并保存加工申请单",
+            result.putIfAbsent(pkg.getId(), new Summary(0, "包 " + DesignDisplayFiles.packageCode(order, pkg) + "：请先填写并保存加工申请单",
                     false, Set.of(), null));
         }
         return result;
     }
 
-    private Map<Long, ProcessingApplicationDocumentVO> documentViews(Map<Long, ProcessingApplicationDocumentEntity> current) {
+    private Map<Long, ProcessingApplicationDocumentVO> documentViews(OrderMainEntity order, Map<Long, ProcessingApplicationDocumentEntity> current) {
         var docs = current.values();
         if (docs.isEmpty()) return Map.of();
         var byFileId = files.listByIds(docs.stream().map(ProcessingApplicationDocumentEntity::getFileId).distinct().toList())
                 .stream().collect(Collectors.toMap(FileVO::getId, Function.identity()));
         Map<Long, ProcessingApplicationDocumentVO> result = new HashMap<>();
         for (var doc : docs) {
-            var file = byFileId.get(doc.getFileId());
+            var file = DesignDisplayFiles.project(files, order, byFileId.get(doc.getFileId()));
             if (file != null) result.put(doc.getApplicationId(), new ProcessingApplicationDocumentVO(
                     doc.getId(), doc.getRevision(), file.getFileName(), file.getFileUrl(), file.getDownloadUrl(),
                     doc.getSource(), doc.getGeneratedAt(), doc.getOperatorName(), doc.getConfirmedAt() != null));
@@ -155,8 +164,10 @@ public class ProcessingPackageData {
     }
 
     /** 旧流程已投产的包以卡片为完成凭据，保留原打印产品数量与文件关联。 */
-    private Map<Long, Summary> legacyIssuedSummaries(Long orderId, Set<Long> packageIds) {
-        var issued = applications.legacyIssuedPackages(orderId, packageIds);
+    private Map<Long, Summary> legacyIssuedSummaries(Long orderId, Set<Long> packageIds, Set<Long> historicalPackages) {
+        var issued = new java.util.HashSet<>(applications.legacyIssuedPackages(orderId, packageIds));
+        var history = packageIds.stream().filter(historicalPackages::contains).collect(Collectors.toSet());
+        if (!history.isEmpty()) issued.addAll(applications.historicalLegacyPackages(orderId, history));
         if (issued.isEmpty()) return Map.of();
         var products = legacyProducts.selectList(new LambdaQueryWrapper<DesignProductEntity>()
                 .eq(DesignProductEntity::getOrderId, orderId).in(DesignProductEntity::getPackageId, issued));

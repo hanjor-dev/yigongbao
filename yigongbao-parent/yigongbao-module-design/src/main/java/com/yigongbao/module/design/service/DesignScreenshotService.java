@@ -17,12 +17,13 @@ public interface DesignScreenshotService {
     /**
      * 保存截图（upsert：有则更新 fileId，无则插入）
      *
+     * @param orderId       订单ID
      * @param packageId     数据包ID（用于校验 packageFileId 归属）
      * @param packageFileId 数据包文件ID
      * @param file          截图文件（PNG/JPG）
      * @return 截图 VO
      */
-    ScreenshotVO saveScreenshot(Long packageId, Long packageFileId, MultipartFile file);
+    ScreenshotVO saveScreenshot(Long orderId, Long packageId, Long packageFileId, MultipartFile file);
 
     /**
      * 查询截图

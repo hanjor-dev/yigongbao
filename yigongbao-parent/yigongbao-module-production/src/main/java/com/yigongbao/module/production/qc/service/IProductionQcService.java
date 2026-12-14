@@ -24,6 +24,8 @@ public interface IProductionQcService {
 
     void saveColumnConfig(SaveQcColumnConfigDTO dto);
 
+    void resetColumnConfig();
+
     /**
      * 批量更新产品UDI码
      *

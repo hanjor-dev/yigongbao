@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 @Data
 public class ProductionRecordStatisticsQueryDTO {
     private String keyword;
+    private String recordNo;
     private Long processingCenterId;
     private LocalDateTime orderCreateTimeStart;
     private LocalDateTime orderCreateTimeEnd;

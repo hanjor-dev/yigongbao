@@ -1,5 +1,6 @@
 package com.yigongbao.module.order.service.impl;
 
+import com.yigongbao.module.basic.file.service.OrderFileDisplay;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -76,10 +77,13 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -121,6 +125,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
     private final OrderFileMapper orderFileMapper;
     private final OrderModificationLogMapper orderModificationLogMapper;
     private final CodeGeneratorService codeGeneratorService;
+    private static final ZoneId ORDER_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final int PUBLIC_CODE_ATTEMPTS = 32;
     private final PublicOrderCodeGenerator publicOrderCodeGenerator;
     private final FileService fileService;
     private final OrgService orgService;
@@ -284,8 +290,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             // 追加其他过滤条件
             // orderCode 参数：多字段模糊搜索（含重建项目名称）
             if (StrUtil.isNotBlank(dto.getOrderCode())) {
-                wrapper.and(w -> w.like(OrderMainEntity::getOrderCode, dto.getOrderCode())
-                        .or().like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode())
+                wrapper.and(w -> w.like(OrderMainEntity::getPublicOrderCode, dto.getOrderCode())
                         .or().like(OrderMainEntity::getOrgName, dto.getOrderCode())
                         .or().like(OrderMainEntity::getOperatorName, dto.getOrderCode())
                         .or().like(OrderMainEntity::getHospitalName, dto.getOrderCode())
@@ -377,6 +382,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             throw new IllegalArgumentException("订单及订单ID不能为空");
         }
         OrderListVO vo = orderQueryHelper.toOrderListVO(order);
+        // The backup manifest preserves the original snapshot and revision contract.
+        vo.setOrderCode(order.getOrderCode());
         orderQueryHelper.fillRebuildProjectList(java.util.List.of(vo));
         orderConvert.fillAuditInfo(order, vo);
         return vo;
@@ -448,7 +455,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 查询当前可执行的动作列表，用于前端按钮展示
         vo.setAvailableActions(flowFacade.getAvailableActions(entity.getId()));
         // 查询订单关联的影像文件列表
-        fillOrderFiles(vo, id);
+        fillOrderFiles(vo, id, entity.getOrderCode());
         // 填充审核信息
         orderConvert.fillAuditInfo(entity, vo);
         return vo;
@@ -480,7 +487,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 查询当前可执行的动作列表，用于前端按钮展示
         vo.setAvailableActions(flowFacade.getAvailableActions(order.getId()));
         // 查询订单关联的影像文件列表
-        fillOrderFiles(vo, orderId);
+        fillOrderFiles(vo, orderId, order.getOrderCode());
         return vo;
     }
 
@@ -536,7 +543,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 排除不可变更字段后复制属性
         entity.setProvideUdi(OrderDataValidator.resolveProvideUdi(
                 entity.getOrderType(), dto.getProvideUdi(), entity.getProvideUdi()));
-        BeanUtils.copyProperties(dto, entity, "provideUdi", "id", "orderCode", "phase", "status", "createTime", "updateTime", "createBy", "updateBy", "version");
+        BeanUtils.copyProperties(dto, entity, "provideUdi", "id", "orderCode", "publicOrderCode", "phase", "status", "createTime", "updateTime", "createBy", "updateBy", "version");
         // hospitalId 变更时同步更新地区冗余字段
         if (dto.getHospitalId() != null) {
             Long currentUserId = getCurrentUserId();
@@ -1012,6 +1019,35 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
 
     // ==================== 创建操作 ====================
 
+    private void saveWithPublicOrderCode(OrderMainEntity order) {
+        // 草稿转单也使用正式落单时间；跨月重试仍沿用第一次的年月。
+        LocalDateTime issuedAt = LocalDateTime.now(ORDER_ZONE);
+        order.setCreateTime(issuedAt);
+        for (int attempt = 0; attempt < PUBLIC_CODE_ATTEMPTS; attempt++) {
+            order.setPublicOrderCode(publicOrderCodeGenerator.generate(issuedAt));
+            try {
+                if (!save(order)) throw new BusinessException(ErrorCodeEnum.CODE_GENERATE_FAILED);
+                return;
+            } catch (DuplicateKeyException duplicate) {
+                if (!isPublicOrderCodeCollision(duplicate)) {
+                    throw duplicate;
+                }
+            }
+        }
+        throw new BusinessException(ErrorCodeEnum.CODE_GENERATE_FAILED);
+    }
+
+    private static boolean isPublicOrderCodeCollision(DuplicateKeyException duplicate) {
+        for (Throwable cause = duplicate; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql && sql.getErrorCode() == 1062) {
+                String message = sql.getMessage();
+                return message != null && (message.endsWith(".uk_order_main_public_code'")
+                        || message.endsWith(" 'uk_order_main_public_code'"));
+            }
+        }
+        return false;
+    }
+
     /**
      * 从草稿创建正式订单
      * 将草稿数据复制为正式订单，状态置为待数据审核
@@ -1033,14 +1069,12 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         try {
             // Step 1：生成订单编号
             String orderCode = codeGeneratorService.generate(CodeRuleConstants.ORDER_NO);
-            String publicOrderCode = publicOrderCodeGenerator.generate();
 
             // Step 2：构建订单主表，从草稿复制字段，排除不可复用字段
             OrderMainEntity order = new OrderMainEntity();
             order.setProvideUdi(OrderDataValidator.resolveProvideUdi(draft.getOrderType(), null, draft.getProvideUdi()));
             BeanUtils.copyProperties(draft, order, "provideUdi", "id", "expiresAt", "status", "createTime", "updateTime");
             order.setOrderCode(orderCode);
-            order.setPublicOrderCode(publicOrderCode);
             order.setPhase(FlowPhaseEnum.ORDER.getValue());
             order.setStatus(FlowStatusEnum.PENDING_DATA_AUDIT.getValue());
             order.setVersion(0);
@@ -1079,7 +1113,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             // 校验订单类型与机构资质是否匹配（与直提流程保持一致）
             orderDataValidator.validateOrderType(draft.getOperatorId(), draft.getOrderType());
 
-            save(order);
+            saveWithPublicOrderCode(order);
             Long orderId = order.getId();
             log.info("创建订单主表，orderId={}, orderCode={}", orderId, orderCode);
 
@@ -1166,7 +1200,6 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
 
         // Step 1：生成订单编号
         String orderCode = codeGeneratorService.generate(CodeRuleConstants.ORDER_NO);
-        String publicOrderCode = publicOrderCodeGenerator.generate();
 
         // Step 2：校验影像文件（根据系统配置判断是否必须上传）
         validateOrderFiles(dto);
@@ -1176,7 +1209,6 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         BeanUtils.copyProperties(dto, order, "id");
         order.setProvideUdi(OrderDataValidator.resolveProvideUdi(dto.getOrderType(), dto.getProvideUdi(), draftProvideUdi));
         order.setOrderCode(orderCode);
-        order.setPublicOrderCode(publicOrderCode);
         order.setPhase(FlowPhaseEnum.ORDER.getValue());
         order.setStatus(FlowStatusEnum.PENDING_DATA_AUDIT.getValue());
         order.setVersion(0);
@@ -1217,7 +1249,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         // 校验业务类型限制及试用订单审批文件
         orderDataValidator.validateBusinessTypeRestrictions(currentUserId, dto.getBusinessType(), dto.getApprovalFileIds());
 
-        save(order);
+        saveWithPublicOrderCode(order);
         Long orderId = order.getId();
 
         // Step 4：保存重建项目列表，校验并覆盖 bodyPartName/projectName/estimatedHours/projectDesc
@@ -1229,6 +1261,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
                 item.setOrderId(orderId);
                 item.setOrderCode(orderCode);
                 item.setBodyPartId(itemDTO.getBodyPartId());
+                item.setCategoryCode(itemDTO.getCategoryCode());
                 item.setProjectId(itemDTO.getProjectId());
                 item.setFormingRequirement(itemDTO.getFormingRequirement());
                 item.setOtherRequirement(itemDTO.getOtherRequirement());
@@ -1364,7 +1397,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
      * @param vo 订单详情 VO
      * @param orderId 订单ID
      */
-    private void fillOrderFiles(OrderDetailVO vo, Long orderId) {
+    private void fillOrderFiles(OrderDetailVO vo, Long orderId, String realCode) {
         // 查询订单关联的所有文件记录
         List<OrderFileEntity> orderFiles = orderFileMapper.selectList(
                 new LambdaQueryWrapper<OrderFileEntity>()
@@ -1386,6 +1419,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             if (fileVO == null) {
                 continue;
             }
+            fileVO = OrderFileDisplay.project(fileService, fileVO, realCode, vo.getPublicOrderCode());
             OrderDetailVO.OrderFileVO file = toOrderFileVO(orderFile, fileVO);
             if (FileBizTypeEnum.IMAGE_DATA.getDictCode().equals(orderFile.getFileCategory())) {
                 imageDataFiles.add(file);
@@ -1445,6 +1479,7 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
     private OrderDetailVO toOrderDetailVO(OrderMainEntity entity) {
         OrderDetailVO vo = new OrderDetailVO();
         BeanUtils.copyProperties(entity, vo);
+        vo.setOrderCode(entity.getPublicOrderCode());
         // 补充展示名称字段（通过 OrderQueryHelper 统一翻译，与列表 VO 保持一致）
         orderQueryHelper.fillDisplayNames(entity, vo);
         return vo;
@@ -1488,6 +1523,9 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
             throw new BusinessException(ErrorCodeEnum.UNAUTHORIZED);
         }
         try {
+            UserEntity current = userService.getById(currentUserId);
+            if (current != null) config.retainExtensions(current.getOrderColumnSettings(),
+                source -> objectMapper.readValue(source, OrderColumnConfigVO.class));
             config = orderQueryHelper.mergeWithDefault(config, orderQueryHelper.getSystemDefaultColumnConfig());
             config.setVersion(com.yigongbao.common.constant.ColumnConfigConstants.CURRENT_VERSION);
             // 序列化为 JSON 字符串
@@ -1512,10 +1550,8 @@ public class OrderMainServiceImpl extends ServiceImpl<OrderMainMapper, OrderMain
         if (currentUserId == null) {
             throw new BusinessException(ErrorCodeEnum.UNAUTHORIZED);
         }
-        UserEntity user = new UserEntity();
-        user.setId(currentUserId);
-        user.setOrderColumnSettings(null);
-        userService.updateById(user);
+        userService.update(new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<UserEntity>()
+                .eq(UserEntity::getId, currentUserId).set(UserEntity::getOrderColumnSettings, null));
     }
 
     /**

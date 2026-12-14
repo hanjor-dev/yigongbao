@@ -20,6 +20,7 @@ import com.yigongbao.module.design.entity.ProcessingApplicationDocumentEntity;
 import com.yigongbao.module.order.mapper.OrderMainMapper;
 import com.yigongbao.module.production.process.mapper.ProductionProcessMapper;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
 import com.yigongbao.module.production.record.mapper.ProductionRecordMapper;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -46,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.yigongbao.common.event.DesignCompletedEvent;
@@ -70,6 +72,7 @@ class DesignCompletedListenerTest {
     @Mock private ProcessingApplicationDocumentMapper applicationDocumentMapper;
     @Mock private ProductionRecordMapper recordMapper;
     @Mock private ProductionProductMapper productMapper;
+    @Mock private ProductionProductModelMapper productModelMapper;
     @Mock private ProductionProcessMapper processMapper;
     @Mock private CodeGeneratorService codeGeneratorService;
     @Mock private ProductMapper basicProductMapper;
@@ -141,6 +144,7 @@ class DesignCompletedListenerTest {
         verify(productMapper, times(3)).insert(products.capture());
         assertEquals(List.of(41L, 42L, 42L), products.getAllValues().stream()
                 .map(ProductionProductEntity::getPrintFileId).toList());
+        verifyNoInteractions(productModelMapper);
         var processes = ArgumentCaptor.forClass(com.yigongbao.module.production.process.entity.ProductionProcessEntity.class);
         verify(processMapper, times(7)).insert(processes.capture());
         assertEquals(List.of("print", "wash", "cure", "clean_dry", "pack"), processes.getAllValues().stream()
@@ -177,8 +181,8 @@ class DesignCompletedListenerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 2, 49, 50})
-    void createsProductionProductsForEveryModelInTheSameSpec(int quantity) {
+    @ValueSource(ints = {1, 2, 99, 100})
+    void createsOneFinishedProductPerCopyOfAMultiModelDesign(int quantity) {
         OrderMainEntity order = new OrderMainEntity();
         order.setId(3735L);
         order.setOrderType(1);
@@ -207,6 +211,11 @@ class DesignCompletedListenerTest {
         when(designPackageMapper.selectList(any())).thenReturn(List.of(pkg));
         when(designProductMapper.selectList(any())).thenReturn(List.of(design));
         when(designProductFileMapper.selectList(any())).thenReturn(List.of(hip, femur));
+        var nextProductId = new java.util.concurrent.atomic.AtomicLong(7000L);
+        when(productMapper.insert(any(ProductionProductEntity.class))).thenAnswer(invocation -> {
+            invocation.<ProductionProductEntity>getArgument(0).setId(nextProductId.incrementAndGet());
+            return 1;
+        });
         when(codeGeneratorService.generate(anyString())).thenReturn("PR-TEST");
         when(recordMapper.insert(any(ProductionRecordEntity.class))).thenAnswer(invocation -> {
             invocation.<ProductionRecordEntity>getArgument(0).setId(2739L);
@@ -214,7 +223,7 @@ class DesignCompletedListenerTest {
         });
 
         DesignCompletedEvent event = new DesignCompletedEvent(this, order.getId());
-        if (quantity == 50) {
+        if (quantity == 100) {
             assertThrows(BusinessException.class, () -> listener.onDesignCompleted(event));
             verify(productMapper, never()).insert(any(ProductionProductEntity.class));
             return;
@@ -222,17 +231,18 @@ class DesignCompletedListenerTest {
         listener.onDesignCompleted(event);
 
         ArgumentCaptor<ProductionProductEntity> products = ArgumentCaptor.forClass(ProductionProductEntity.class);
-        verify(productMapper, times(2 * quantity)).insert(products.capture());
+        verify(productMapper, times(quantity)).insert(products.capture());
         List<ProductionProductEntity> details = products.getAllValues();
         assertEquals(quantity, details.stream().filter(p -> Long.valueOf(6657L).equals(p.getPrintFileId())
                 && "髋骨.stl".equals(p.getFileName())).count());
-        assertEquals(quantity, details.stream().filter(p -> Long.valueOf(6656L).equals(p.getPrintFileId())
-                && "股骨.stl".equals(p.getFileName())).count());
         assertTrue(details.stream().allMatch(p -> Long.valueOf(2739L).equals(p.getProductionRecordId())
                 && "KG".equals(p.getSpecName()) && p.getProductNo() == null && p.getWeight() == null));
         ArgumentCaptor<ProductionRecordEntity> record = ArgumentCaptor.forClass(ProductionRecordEntity.class);
         verify(recordMapper).updateById(record.capture());
-        assertEquals(2 * quantity, record.getValue().getTotalProductCount());
+        assertEquals(quantity, record.getValue().getTotalProductCount());
+        for (var piece : details) {
+            verify(productModelMapper).insertForProduct(piece.getId(), 5298L, List.of(hip, femur));
+        }
     }
 
     @ParameterizedTest
@@ -468,6 +478,10 @@ class DesignCompletedListenerTest {
 
         // Assert: 应该只创建1张流转卡（产品101）
         verify(recordMapper, times(1)).insert(any(ProductionRecordEntity.class));
+        var pieces = ArgumentCaptor.forClass(ProductionProductEntity.class);
+        verify(productMapper, times(3)).insert(pieces.capture());
+        assertTrue(pieces.getAllValues().stream().allMatch(p -> p.getPrintFileId() == null && p.getFileName() == null));
+        verifyNoInteractions(productModelMapper);
     }
 
     @Test

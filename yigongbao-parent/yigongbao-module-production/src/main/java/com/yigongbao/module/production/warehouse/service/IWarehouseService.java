@@ -27,6 +27,8 @@ public interface IWarehouseService {
 
     void saveColumnConfig(SaveWarehouseColumnConfigDTO dto);
 
+    void resetColumnConfig();
+
     WarehouseDetailVO getWarehouseDetail(Long recordId);
 
     IPage<WarehouseProductVO> listWarehouseProducts(ListWarehouseProductDTO dto);

@@ -296,6 +296,12 @@ public class OrderReportService {
         return value == null ? null : ((Number)value).intValue();
     }
 
+    private static String displayOrderCode(Map<String,Object> row) {
+        String value = str(row, "orderCode");
+        if (value == null || value.isBlank()) throw new BusinessException("该订单缺少展示编号");
+        return value;
+    }
+
     public Page<OrderRow> orders(OrderReportQuery q) {
         var c = context(q,null);
         var s = switch (q.getPeriod()) {
@@ -303,7 +309,7 @@ public class OrderReportService {
             case "previous" -> c.previous;
             default -> throw new InvalidReportFilterException("不支持的明细周期");
         };
-        var rows = mapper.orders(c.scope,s).stream().map(r -> new OrderRow(str(r,"id"),str(r,"orderCode"),
+        var rows = mapper.orders(c.scope,s).stream().map(r -> new OrderRow(str(r,"id"),displayOrderCode(r),
                 str(r,"orderTime"),str(r,"hospitalName"),str(r,"hospitalDeptName"),str(r,"doctorName"),
                 integer(r,"orderType"),integer(r,"isUrgent"))).toList();
         return new Page<>(rows,count(mapper.overview(c.scope,s),"orders"),null);

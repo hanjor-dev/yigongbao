@@ -4,6 +4,7 @@ import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.util.List;
 
 /**
  * 审核修改申请 DTO
@@ -29,4 +30,7 @@ public class AuditApplyDTO implements Serializable {
      * 审核备注（驳回原因）
      */
     private String remark;
+
+    /** 传空数组表示已明确确认当前没有待撤卡。 */
+    private List<String> confirmedRecordIds;
 }

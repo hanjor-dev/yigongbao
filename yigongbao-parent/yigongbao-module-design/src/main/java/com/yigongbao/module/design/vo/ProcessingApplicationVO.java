@@ -11,7 +11,11 @@ public record ProcessingApplicationVO(Long id, int revision, String status, Long
                                       String processingRequirements, String postalAddress, List<Material> materialOptions,
                                       List<PackageFile> files, List<Item> items, boolean editable,
                                       ProcessingApplicationDocumentVO document, boolean headerNeedsConfirmation,
-                                      List<PrintInfoProductVO> products, List<DictOptionVO> materials, List<ColorGroupVO> colorGroups) {
+                                      List<PrintInfoProductVO> products, List<DictOptionVO> materials, List<ColorGroupVO> colorGroups,
+                                      List<HistoricalProduct> historicalProducts) {
+    /** 无加工申请单的旧包，保留原产品行数量及其实际关联模型。 */
+    public record HistoricalProduct(String id, String productCategoryName, String productName, String specName,
+                                    String materialName, String colorName, Integer quantity, List<String> modelNames) {}
     public record Header(String orderCode, String orgName, String areaName, String operatorName,
                          LocalDate orderDate, String hospitalName, String operatorPhone, String productName,
                          String preparerName, LocalDate preparedDate, Integer isUrgent) {}

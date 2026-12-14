@@ -1,6 +1,7 @@
 package com.yigongbao.module.order.vo.apply;
 
 import com.yigongbao.module.order.dto.diff.OrderModificationDiff;
+import com.yigongbao.module.order.dto.diff.PrintCancellationSummary;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -66,4 +67,6 @@ public class ApplyDetailVO implements Serializable {
      * 变更差异
      */
     private OrderModificationDiff diff;
+
+    private PrintCancellationSummary currentPrintCancellation;
 }

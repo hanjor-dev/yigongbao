@@ -12,6 +12,10 @@ import com.yigongbao.module.production.enums.ProductStatusEnum;
 import com.yigongbao.module.production.enums.QcResultEnum;
 import com.yigongbao.module.production.product.entity.ProductionProductEntity;
 import com.yigongbao.module.production.product.mapper.ProductionProductMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper;
+import com.yigongbao.module.production.product.mapper.ProductionProductModelMapper.ModelFile;
+import com.yigongbao.module.order.mapper.OrderMainMapper;
+import com.yigongbao.common.entity.OrderMainEntity;
 import com.yigongbao.module.production.product.vo.ProductionProductVO;
 import com.yigongbao.module.production.qc.dto.ProductionQcPageDTO;
 import com.yigongbao.module.production.record.entity.ProductionRecordEntity;
@@ -38,6 +42,8 @@ import static org.mockito.Mockito.*;
 class ProductionQcServiceImplTest {
 
     @Mock private ProductionProductMapper productMapper;
+    @Mock private ProductionProductModelMapper productModelMapper;
+    @Mock private OrderMainMapper orderMainMapper;
     @Mock private ProductionRecordMapper recordMapper;
     @Mock private CodeGeneratorService codeGeneratorService;
     @Mock private IProductionRecordService recordService;
@@ -174,10 +180,21 @@ class ProductionQcServiceImplTest {
     void listProductsByRecordId_returnsConvertedList() {
         ProductionProductEntity p = product(1L, 10L);
         p.setProductNo("P-001");
-        when(productMapper.selectList(any())).thenReturn(List.of(p));
+        var legacy = product(2L, 10L);
+        legacy.setFileName("legacy.stl");
+        when(productMapper.selectList(any())).thenReturn(List.of(p, legacy));
+        when(recordMapper.selectById(10L)).thenReturn(record(10L, ProductionConstants.ORDER_TYPE_MEDICAL));
+        var order = new OrderMainEntity();
+        order.setOrderCode("OLD");
+        order.setPublicOrderCode("PUB");
+        when(orderMainMapper.selectById(100L)).thenReturn(order);
+        when(productModelMapper.listFilesForRecord(10L)).thenReturn(List.of(
+                new ModelFile(1L, "OLD-main.stl"), new ModelFile(1L, "part.stl"), new ModelFile(1L, "part.stl")));
         List<ProductionProductVO> result = qcService.listProductsByRecordId(10L);
-        assertEquals(1, result.size());
+        assertEquals(2, result.size());
         assertEquals("P-001", result.get(0).getProductNo());
+        assertEquals(List.of("PUB-main.stl", "part.stl", "part.stl"), result.get(0).getModelFileNames());
+        assertEquals(List.of("legacy.stl"), result.get(1).getModelFileNames());
     }
 
     // ---- listQcRecords ----

@@ -1,7 +1,9 @@
 package com.yigongbao.module.production.helper;
 
+import org.apache.poi.ss.usermodel.BorderStyle;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.HorizontalAlignment;
+import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 
@@ -17,6 +19,8 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProductLedgerExcelBuilderTest {
 
@@ -28,11 +32,12 @@ class ProductLedgerExcelBuilderTest {
     @Test
     void buildWritesExactTwentyTwoColumnLedgerContract() throws Exception {
         Map<String, Object> data = emptyLedgerData();
-        data.put("order_code", "ORD-20260807-001");
+        data.put("order_code", "PUBLIC-007");
+        data.put("real_order_code", "ORD-20260807-001");
         data.put("order_create_time", LocalDateTime.of(2026, 1, 1, 9, 0));
         data.put("print_start_time", LocalDateTime.of(2026, 8, 7, 14, 35, 20));
         data.put("product_no", "P-001");
-        data.put("file_name", "patient.v2.stl");
+        data.put("file_name", "ORD-20260807-001-patient.v2.stl");
         data.put("product_name", "导板");
         data.put("spec_name", "L");
         data.put("color_name", "  白色 ");
@@ -67,10 +72,10 @@ class ProductLedgerExcelBuilderTest {
             assertEquals(2, sheet.getLastRowNum() + 1, "一万条以内不应添加额外标题行");
             assertEquals(CellType.NUMERIC, dataRow.getCell(0).getCellType());
             assertEquals(1d, dataRow.getCell(0).getNumericCellValue());
-            assertEquals("ORD-20260807-001", dataRow.getCell(1).getStringCellValue());
+            assertEquals("PUBLIC-007", dataRow.getCell(1).getStringCellValue());
             assertEquals("2026年8月7日", dataRow.getCell(2).getStringCellValue());
             assertEquals("P-001", dataRow.getCell(3).getStringCellValue());
-            assertEquals("patient.v2", dataRow.getCell(4).getStringCellValue());
+            assertEquals("PUBLIC-007-patient.v2", dataRow.getCell(4).getStringCellValue());
             assertEquals("导板", dataRow.getCell(5).getStringCellValue());
             assertEquals("L", dataRow.getCell(6).getStringCellValue());
             assertEquals("白色树脂", dataRow.getCell(7).getStringCellValue());
@@ -203,6 +208,100 @@ class ProductLedgerExcelBuilderTest {
                     sheet.getRow(0).getCell(0).getCellStyle().getAlignment(), "警告应保持左对齐");
             assertNull(sheet.getRow(1), "警告与表头之间应保留空白行");
             assertHeaders(sheet.getRow(2));
+        }
+    }
+
+    @Test
+    void keepsModelGroupsTogetherAcrossSheetsWithHeadersAndContinuousSequence() throws Exception {
+        var group = Map.<String,Object>of("production_product_id", 12L, "model_file_name", "骨.stl");
+        var legacy = Map.<String,Object>of("file_name", "导板.stl");
+        // 五行工作表：第一页为警告、空行、表头和一个成品，三行模型须整组换页。
+        var data = List.of(legacy, group, group, group, legacy, legacy);
+        var bytes = new ProductLedgerExcelBuilder().build(data, 10001, 5);
+        try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            assertEquals(3, workbook.getNumberOfSheets());
+            var first = workbook.getSheetAt(0);
+            assertTrue(first.getRow(0).getCell(0).getStringCellValue().contains("10001"));
+            assertHeaders(first.getRow(2));
+            assertEquals(3, first.getLastRowNum());
+            assertEquals(1d, first.getRow(3).getCell(0).getNumericCellValue());
+            var second = workbook.getSheetAt(1);
+            assertHeaders(second.getRow(0));
+            assertEquals(4, second.getLastRowNum());
+            assertEquals(2d, second.getRow(1).getCell(0).getNumericCellValue());
+            assertTrue(second.getMergedRegions().contains(new CellRangeAddress(1, 3, 0, 0)));
+            assertEquals("骨", second.getRow(3).getCell(4).getStringCellValue());
+            assertEquals(3d, second.getRow(4).getCell(0).getNumericCellValue());
+            var third = workbook.getSheetAt(2);
+            assertHeaders(third.getRow(0));
+            assertEquals(1, third.getLastRowNum());
+            assertEquals(4d, third.getRow(1).getCell(0).getNumericCellValue());
+        }
+    }
+
+    @Test
+    void reportsTheProductWhenItsModelGroupCannotFitOnAnEmptySheet() {
+        var model = Map.<String,Object>of("production_product_id", 12L, "product_no", "P12");
+        var error = assertThrows(java.io.IOException.class,
+                () -> new ProductLedgerExcelBuilder().build(List.of(model, model, model, model, model), 1, 5));
+        assertTrue(error.getMessage().contains("P12"));
+        assertTrue(error.getMessage().contains("5"));
+        assertTrue(error.getMessage().contains("4"));
+    }
+
+    @Test
+    void buildMergesEachFinishedProductAndListsItsModelsWithOneQuantityAndWeight() throws Exception {
+        var first = Map.<String, Object>of("production_product_id", 20L, "product_no", "P",
+                "file_name", "legacy.stl", "model_file_name", "first.v2.stl", "weight", 22);
+        var second = new HashMap<>(first);
+        second.put("model_file_name", "second.stl");
+        var legacy = Map.<String, Object>of("production_product_id", 19L, "product_no", "P",
+                "file_name", "single.stl", "weight", 9);
+
+        byte[] bytes = new ProductLedgerExcelBuilder().build(List.of(first, second, legacy), 2);
+
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            var sheet = workbook.getSheetAt(0);
+            assertEquals(3, sheet.getLastRowNum());
+            assertEquals(21, sheet.getNumMergedRegions());
+            var regions = sheet.getMergedRegions();
+            for (int column = 0; column < EXPECTED_HEADERS.size(); column++) {
+                if (column != 4) {
+                    assertTrue(regions.contains(new CellRangeAddress(1, 2, column, column)));
+                    var continuation = sheet.getRow(2).getCell(column);
+                    assertTrue(continuation == null || continuation.getCellType() == CellType.BLANK);
+                }
+            }
+            assertEquals("first.v2", sheet.getRow(1).getCell(4).getStringCellValue());
+            assertEquals("second", sheet.getRow(2).getCell(4).getStringCellValue());
+            assertEquals("single", sheet.getRow(3).getCell(4).getStringCellValue());
+            assertEquals(1d, sheet.getRow(1).getCell(0).getNumericCellValue());
+            assertEquals(1d, sheet.getRow(1).getCell(11).getNumericCellValue());
+            assertEquals(22d, sheet.getRow(1).getCell(9).getNumericCellValue());
+            assertEquals(2d, sheet.getRow(3).getCell(0).getNumericCellValue());
+            assertEquals(1d, sheet.getRow(3).getCell(11).getNumericCellValue());
+        }
+    }
+
+    @Test
+    void buildOutlinesMergedColumnsAndSeparatesEveryModelFile() throws Exception {
+        var part = Map.<String, Object>of("production_product_id", 20L, "model_file_name", "part.stl");
+        byte[] bytes = new ProductLedgerExcelBuilder().build(List.of(part, part, part), 1);
+
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            var sheet = workbook.getSheetAt(0);
+            for (int row = 1; row <= 3; row++) {
+                for (int column = 0; column < EXPECTED_HEADERS.size(); column++) {
+                    var style = sheet.getRow(row).getCell(column).getCellStyle();
+                    assertEquals(BorderStyle.THIN, style.getBorderLeft());
+                    assertEquals(BorderStyle.THIN, style.getBorderRight());
+                    assertEquals(row == 1 || column == 4 ? BorderStyle.THIN : BorderStyle.NONE,
+                            style.getBorderTop());
+                    assertEquals(row == 3 || column == 4 ? BorderStyle.THIN : BorderStyle.NONE,
+                            style.getBorderBottom());
+                }
+            }
+            assertEquals("0.00", sheet.getRow(1).getCell(9).getCellStyle().getDataFormatString());
         }
     }
 

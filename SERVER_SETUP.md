@@ -125,7 +125,8 @@ MAIL_PASSWORD=your-password
 
 # 系统配置
 DEFAULT_PASSWORD=123456
-APP_SIGN_SECRET=your-sign-secret-at-least-32-chars
+# 部署和重新发布均沿用 PC、H5 与后端约定的现有签名密钥。将下一行占位符替换为该原值。
+APP_SIGN_SECRET=<现有前后端共用的签名密钥>
 SMS_MOCK_REDIRECT_EMAIL=test@example.com
 EOF
 ```

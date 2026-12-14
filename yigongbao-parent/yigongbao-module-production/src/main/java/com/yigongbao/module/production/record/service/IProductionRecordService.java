@@ -101,6 +101,8 @@ public interface IProductionRecordService extends IService<ProductionRecordEntit
      */
     void saveColumnConfig(SaveProductionColumnConfigDTO dto);
 
+    void resetColumnConfig();
+
     /**
      * 导出生产产品台账Excel
      * <p>

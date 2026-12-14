@@ -3,6 +3,8 @@ package com.yigongbao.common.enums;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 
+import java.util.Objects;
+
 /**
  * 订单类型枚举
  *
@@ -43,6 +45,21 @@ public enum OrderTypeEnum {
             }
         }
         return null;
+    }
+
+    /** 申请快照中的值是字符串，遇到无法识别的历史值保留调用方提供的显示名。 */
+    public static String displayNameOf(String storedValue, String fallback) {
+        for (OrderTypeEnum type : values()) {
+            if (type.value.toString().equals(storedValue)) {
+                return type.desc;
+            }
+        }
+        return fallback;
+    }
+
+    public static String displayNameOf(Integer value) {
+        OrderTypeEnum type = getByValue(value);
+        return type == null ? Objects.toString(value, null) : type.desc;
     }
 
     public boolean isMedicalDevice() {

@@ -5,8 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yigongbao.common.event.ClassicCaseMarkedEvent;
 import com.yigongbao.common.enums.ErrorCodeEnum;
 import com.yigongbao.common.exception.BusinessException;
-import com.yigongbao.module.basic.file.entity.FileDetail;
-import com.yigongbao.module.basic.file.mapper.FileDetailMapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.yigongbao.module.basic.file.service.impl.FileRecorderService;
 import com.yigongbao.module.design.entity.*;
 import com.yigongbao.module.design.mapper.*;
@@ -39,7 +38,6 @@ public class DesignClassicCaseFileListener {
     private final DesignModelMapper designModelMapper;
     private final DesignInstructionMapper designInstructionMapper;
     private final DesignDrawingMapper designDrawingMapper;
-    private final FileDetailMapper fileDetailMapper;
     private final FileStorageService fileStorageService;
     private final FileRecorderService fileRecorderService;
 
@@ -72,10 +70,7 @@ public class DesignClassicCaseFileListener {
                         String oldFileId = fileId;
                         String newFileId = newFileInfo.getId();
 
-                        // 更新design_model表的file_id
-                        updateDesignModelFileId(oldFileId, newFileId);
-                        // 更新design_package_file表的file_url
-                        updateDesignPackageFileUrls(oldFileId, newFileInfo.getUrl());
+                        updateMovedFile(oldFileId, newFileId, newFileInfo.getUrl());
 
                         log.info("文件迁移成功: oldFileId={}, newFileId={}, newUrl={}",
                             oldFileId, newFileId, newFileInfo.getUrl());
@@ -137,32 +132,28 @@ public class DesignClassicCaseFileListener {
         return fileIds.stream().filter(StrUtil::isNotBlank).distinct().collect(Collectors.toList());
     }
 
-    private void updateDesignPackageFileUrls(String fileId, String newUrl) {
-        List<DesignPackageFileEntity> files = designPackageFileMapper.selectList(
-                new LambdaQueryWrapper<DesignPackageFileEntity>().eq(DesignPackageFileEntity::getFileId, fileId));
-        for (DesignPackageFileEntity file : files) {
-            file.setFileUrl(newUrl);
-            designPackageFileMapper.updateById(file);
-        }
-    }
-
-    /**
-     * 更新design_model表的file_id
-     * move()操作会创建新的file_id，需要更新业务表的关联
-     *
-     * @param oldFileId 旧文件ID
-     * @param newFileId 新文件ID
-     */
-    private void updateDesignModelFileId(String oldFileId, String newFileId) {
-        List<DesignModelEntity> models = designModelMapper.selectList(
-                new LambdaQueryWrapper<DesignModelEntity>().eq(DesignModelEntity::getFileId, oldFileId));
-        for (DesignModelEntity model : models) {
-            model.setFileId(newFileId);
-            designModelMapper.updateById(model);
-        }
-        if (!models.isEmpty()) {
-            log.info("更新design_model的file_id: oldFileId={}, newFileId={}, count={}",
-                oldFileId, newFileId, models.size());
-        }
+    private void updateMovedFile(String oldId, String newId, String url) {
+        designPackageMapper.update(null, new LambdaUpdateWrapper<DesignPackageEntity>()
+                .eq(DesignPackageEntity::getFileId, oldId)
+                .set(DesignPackageEntity::getFileId, newId).set(DesignPackageEntity::getFileUrl, url));
+        designPackageFileMapper.update(null, new LambdaUpdateWrapper<DesignPackageFileEntity>()
+                .eq(DesignPackageFileEntity::getFileId, oldId)
+                .set(DesignPackageFileEntity::getFileId, newId).set(DesignPackageFileEntity::getFileUrl, url));
+        designPackageFileScreenshotMapper.update(null, new LambdaUpdateWrapper<DesignPackageFileScreenshotEntity>()
+                .eq(DesignPackageFileScreenshotEntity::getFileId, oldId).set(DesignPackageFileScreenshotEntity::getFileId, newId));
+        designModelMapper.update(null, new LambdaUpdateWrapper<DesignModelEntity>()
+                .eq(DesignModelEntity::getFileId, oldId).set(DesignModelEntity::getFileId, newId));
+        designInstructionMapper.update(null, new LambdaUpdateWrapper<DesignInstructionEntity>()
+                .eq(DesignInstructionEntity::getTemplateFileId, oldId)
+                .set(DesignInstructionEntity::getTemplateFileId, newId).set(DesignInstructionEntity::getTemplateFileUrl, url));
+        designInstructionMapper.update(null, new LambdaUpdateWrapper<DesignInstructionEntity>()
+                .eq(DesignInstructionEntity::getRevisedFileId, oldId)
+                .set(DesignInstructionEntity::getRevisedFileId, newId).set(DesignInstructionEntity::getRevisedFileUrl, url));
+        designDrawingMapper.update(null, new LambdaUpdateWrapper<DesignDrawingEntity>()
+                .eq(DesignDrawingEntity::getTemplateFileId, oldId)
+                .set(DesignDrawingEntity::getTemplateFileId, newId).set(DesignDrawingEntity::getTemplateFileUrl, url));
+        designDrawingMapper.update(null, new LambdaUpdateWrapper<DesignDrawingEntity>()
+                .eq(DesignDrawingEntity::getRevisedFileId, oldId)
+                .set(DesignDrawingEntity::getRevisedFileId, newId).set(DesignDrawingEntity::getRevisedFileUrl, url));
     }
 }

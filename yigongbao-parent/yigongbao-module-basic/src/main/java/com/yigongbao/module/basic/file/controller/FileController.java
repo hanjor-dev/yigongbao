@@ -119,7 +119,7 @@ public class FileController {
     @Operation(summary = "查询文件列表")
     @PostMapping("/list")
     public Result<List<FileVO>> listByBiz(@RequestBody FileListDTO dto) {
-        return Result.success(fileService.listByBiz(dto.getBizType(), dto.getBizId()));
+        return Result.success(fileService.listDisplayMetadata(dto.getBizType(), dto.getBizId()));
     }
 
     /**
@@ -128,7 +128,14 @@ public class FileController {
     @Operation(summary = "查询文件详情")
     @GetMapping("/{id}")
     public Result<FileVO> getById(@PathVariable String id) {
-        return Result.success(fileService.getById(id));
+        return Result.success(fileService.getDisplayMetadata(id));
+    }
+
+    @Operation(summary = "预览文件或缩略图")
+    @GetMapping("/preview/{id}")
+    public void preview(@PathVariable String id, @RequestParam(defaultValue = "false") boolean thumbnail,
+                        jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        fileService.preview(id, thumbnail, response);
     }
 
     /**

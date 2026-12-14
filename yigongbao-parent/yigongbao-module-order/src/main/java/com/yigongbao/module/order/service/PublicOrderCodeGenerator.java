@@ -1,38 +1,28 @@
 package com.yigongbao.module.order.service;
 
+import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import org.springframework.stereotype.Component;
 
-import java.security.SecureRandom;
-
-/**
- * Generates the customer-facing order identifier.
- */
 @Component
 public class PublicOrderCodeGenerator {
-
-    private static final String DIGITS = "23456789";
-    private static final String LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ";
-    private static final int DIGIT_COUNT = 8;
-    private static final int LETTER_COUNT = 4;
-
+    private static final String CHECK_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ";
+    private static final DateTimeFormatter ISSUE_MONTH = DateTimeFormatter.ofPattern("yyMM", Locale.ROOT);
     private final SecureRandom random = new SecureRandom();
 
-    public String generate() {
-        char[] code = new char[DIGIT_COUNT + LETTER_COUNT];
-        int index = 0;
-        for (int i = 0; i < DIGIT_COUNT; i++) {
-            code[index++] = DIGITS.charAt(random.nextInt(DIGITS.length()));
+    public String generate(LocalDateTime issuedAt) {
+        StringBuilder suffix = new StringBuilder(6);
+        for (int i = 0; i < 6; i++) {
+            suffix.append(2 + random.nextInt(8));
         }
-        for (int i = 0; i < LETTER_COUNT; i++) {
-            code[index++] = LETTERS.charAt(random.nextInt(LETTERS.length()));
-        }
+        return format(issuedAt.format(ISSUE_MONTH), suffix.toString());
+    }
 
-        for (int i = code.length - 1; i > 0; i--) {
-            int swapIndex = random.nextInt(i + 1);
-            char current = code[i];
-            code[i] = code[swapIndex];
-            code[swapIndex] = current;
-        }
-        return new String(code);
+    static String format(String month, String suffix) {
+        // Keep this checksum in sync with sql/local-recode-joye-order-code.sql.
+        int index = (int) (Long.parseLong(month + suffix) % CHECK_LETTERS.length());
+        return "JOYE" + month + CHECK_LETTERS.charAt(index) + suffix;
     }
 }

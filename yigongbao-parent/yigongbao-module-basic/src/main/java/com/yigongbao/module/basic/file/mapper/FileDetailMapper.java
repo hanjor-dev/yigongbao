@@ -18,6 +18,18 @@ import java.util.List;
  */
 @Mapper
 public interface FileDetailMapper extends BaseMapper<FileDetail> {
+    record FileOrder(String fileKey, Long orderId, String realCode, String publicCode, String packageCode,
+                     Integer packageSeq) {
+        // 指令单按文件 ID 关联，生产流转卡按登记 URL 关联。归并时统一使用原文件 ID。
+        public FileOrder forFile(String id) {
+            return new FileOrder(id, orderId, realCode, publicCode, packageCode, packageSeq);
+        }
+    }
+
+    List<FileOrder> selectFileOrders(@Param("ids") List<String> ids, @Param("kind") String kind);
+
+    List<FileOrder> selectFlowCardOrders(@Param("urls") List<String> urls);
+
     /**
      * 恢复场景需要识别被逻辑删除的历史文件记录，随后由 MyBatis-Plus 更新为有效状态。
      * 常规查询仍使用 BaseMapper，以保证默认逻辑删除隔离不变。

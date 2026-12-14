@@ -92,6 +92,7 @@ class OrderExportServiceImplTest {
         OrderMainEntity entity = new OrderMainEntity();
         OrderListVO order = new OrderListVO();
         order.setOrderCode("ORD-DUPLICATE");
+        order.setPublicOrderCode("PUBLIC-TEST");
 
         OrderListVO.RebuildProjectItemVO first = new OrderListVO.RebuildProjectItemVO();
         first.setProjectName("3D打印骨头");
@@ -127,8 +128,8 @@ class OrderExportServiceImplTest {
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(output.getContentAsByteArray()))) {
             var sheet = workbook.getSheetAt(0);
             assertThat(sheet.getLastRowNum()).isEqualTo(2);
-            assertThat(sheet.getRow(1).getCell(0).getStringCellValue()).isEqualTo("ORD-DUPLICATE");
-            assertThat(sheet.getRow(2).getCell(0).getStringCellValue()).isEqualTo("ORD-DUPLICATE");
+            assertThat(sheet.getRow(1).getCell(0).getStringCellValue()).isEqualTo("PUBLIC-TEST");
+            assertThat(sheet.getRow(2).getCell(0).getStringCellValue()).isEqualTo("PUBLIC-TEST");
             assertThat(sheet.getRow(1).getCell(1).getStringCellValue()).isEqualTo("3D打印骨头");
             assertThat(sheet.getRow(2).getCell(1).getStringCellValue()).isEqualTo("3D打印骨头");
         }
@@ -164,7 +165,7 @@ class OrderExportServiceImplTest {
             OrderListVO vo = new OrderListVO();
             vo.setId(entity.getId());
             vo.setCreateTime(entity.getCreateTime());
-            vo.setOrderCode("ORD-" + entity.getId());
+            vo.setPublicOrderCode("PUB-" + entity.getId());
             return vo;
         });
 
@@ -190,7 +191,8 @@ class OrderExportServiceImplTest {
         when(orderQueryHelper.toOrderListVO(entity)).thenReturn(order);
 
         OrderCustomExportDTO dto = new OrderCustomExportDTO();
-        dto.setExportFields(List.of("projectName"));
+        dto.setExportFields(List.of("publicOrderCode", "projectName", "orderCode"));
+        order.setPublicOrderCode("P025");
         MockHttpServletResponse output = new MockHttpServletResponse();
 
         service.customExportOrders(dto, output);
@@ -199,6 +201,9 @@ class OrderExportServiceImplTest {
         assertThat(output.getHeader("X-Export-Truncated")).isEqualTo("false");
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(output.getContentAsByteArray()))) {
             assertThat(workbook.getSheetAt(0).getLastRowNum()).isEqualTo(2);
+            assertThat(workbook.getSheetAt(0).getRow(0).getLastCellNum()).isEqualTo((short) 2);
+            assertThat(workbook.getSheetAt(0).getRow(0).getCell(1).getStringCellValue()).isEqualTo("订单编号");
+            assertThat(workbook.getSheetAt(0).getRow(1).getCell(1).getStringCellValue()).isEqualTo("P025");
         }
     }
 

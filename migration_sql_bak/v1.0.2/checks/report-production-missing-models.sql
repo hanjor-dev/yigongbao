@@ -9,14 +9,21 @@ WITH repair_batches AS (
            5076 AS first_product_id, 5642 AS last_product_id
 ),
 design_models AS (
-    SELECT pr.id AS record_id, pr.order_code, pr.record_no, pr.design_package_code,
+    SELECT pr.id AS record_id, o.public_order_code AS order_code, pr.record_no,
+           CONCAT(o.public_order_code, '-', CASE
+               WHEN (SUBSTRING_INDEX(pkg.package_code, '-', -1) REGEXP '^[0-9]{1,9}$'
+                     AND pkg.package_code IN (CONCAT(o.order_code, '-', SUBSTRING_INDEX(pkg.package_code, '-', -1)),
+                                              CONCAT(o.public_order_code, '-', SUBSTRING_INDEX(pkg.package_code, '-', -1))))
+               THEN SUBSTRING_INDEX(pkg.package_code, '-', -1)
+               ELSE CAST(pkg.package_seq AS CHAR) END) AS design_package_code,
            dp.id AS design_row_id, dp.product_name, dp.spec_name,
            CASE WHEN dp.quantity > 0 THEN dp.quantity ELSE 1 END AS expected_pieces,
-           pf.package_file_id AS file_id, pf.package_file_name AS file_name,
+           pf.package_file_id AS file_id, REPLACE(pf.package_file_name, o.order_code, COALESCE(o.public_order_code, '')) AS file_name,
            ROW_NUMBER() OVER (PARTITION BY pr.id, dp.id ORDER BY pf.sort_order, pf.id) AS file_rank,
            COUNT(*) OVER (PARTITION BY pr.id, pf.package_file_id) AS file_references,
            (dp.create_time > pr.create_time OR pf.create_time > pr.create_time) AS source_changed
     FROM production_record pr
+    JOIN order_main o ON o.id = pr.order_id
     JOIN design_package pkg ON pkg.id = pr.design_package_id AND pkg.is_deleted = 0
     JOIN design_product dp ON dp.package_id = pkg.id AND dp.product_id = pr.product_id AND dp.is_deleted = 0
     LEFT JOIN design_product_file pf ON pf.design_product_id = dp.id AND pf.is_deleted = 0

@@ -2,6 +2,8 @@ package com.yigongbao.module.production.helper;
 
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.ss.usermodel.HorizontalAlignment;
+import org.apache.poi.ss.usermodel.VerticalAlignment;
+import org.apache.poi.ss.util.CellRangeAddress;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 
@@ -315,6 +317,30 @@ class FlowCardExcelBuilderTest {
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(builder.build(context)))) {
             String params = workbook.getSheetAt(0).getRow(8).getCell(4).getStringCellValue();
             assertEquals("层厚：12 mm\n激光器功率：12 mW", params);
+        }
+    }
+
+    @Test
+    void centersSpecInMergedAndSingleRowProducts() throws Exception {
+        var merged = new FlowCardExcelBuilder.ProductInfo();
+        merged.setSpecName("XGJ");
+        merged.setModelFileNames(List.of("定位导板.stl", "槽10.stl", "槽11.stl", "槽12.stl", "槽13.stl", "槽14.stl"));
+        var single = productWithFileName("截骨导板.stl");
+        single.setSpecName("KGJ");
+        var context = new FlowCardExcelBuilder.BuildContext();
+        context.setProducts(List.of(merged, single));
+
+        try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(builder.build(context)))) {
+            var sheet = workbook.getSheetAt(0);
+            assertTrue(sheet.getMergedRegions().contains(CellRangeAddress.valueOf("D17:D22")));
+            var mergedSpec = sheet.getRow(16).getCell(3);
+            var singleSpec = sheet.getRow(22).getCell(3);
+            assertEquals("XGJ", mergedSpec.getStringCellValue());
+            assertEquals("KGJ", singleSpec.getStringCellValue());
+            for (var cell : List.of(mergedSpec, singleSpec)) {
+                assertEquals(VerticalAlignment.CENTER, cell.getCellStyle().getVerticalAlignment());
+                assertEquals(HorizontalAlignment.CENTER, cell.getCellStyle().getAlignment());
+            }
         }
     }
 
