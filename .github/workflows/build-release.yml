@@ -1,0 +1,46 @@
+name: Build release JAR
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch backend at the requested commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch --depth=1 --no-tags --no-recurse-submodules "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git restore --source=FETCH_HEAD --worktree -- yigongbao-parent
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Package Spring Boot (Maven tests skipped)
+        run: mvn -B -ntp -f yigongbao-parent/pom.xml -pl yigongbao-boot -am -DskipTests clean package
+      - name: Verify executable JAR and record digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          jars=(yigongbao-parent/yigongbao-boot/target/yigongbao-boot-*.jar)
+          test "${#jars[@]}" = 1
+          unzip -tq "${jars[0]}"
+          unzip -p "${jars[0]}" META-INF/MANIFEST.MF | grep '^Start-Class: com.yigongbao.boot.YigongbaoApplication'
+          mkdir release
+          cp "${jars[0]}" release/app.jar
+          cd release
+          sha256sum app.jar > SHA256SUMS
+          echo "Commit $GITHUB_SHA (Maven tests skipped)" >> "$GITHUB_STEP_SUMMARY"
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yigongbao-boot-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 14

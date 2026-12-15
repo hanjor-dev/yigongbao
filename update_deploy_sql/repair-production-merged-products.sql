@@ -6,7 +6,8 @@
 -- 批量执行只处理 READY，跳过需历史清单的卡；输入过人工映射、计数或重量的连接仅支持按单修复。
 -- 合格的待入库/已出库件，如状态、原计数和保留件的质检/出库凭据吻合，直接按成品数归并。
 -- 所有阶段只保留一条有效生产产品；退休旧件只改 is_deleted，原始编号、UDI、质检和出入库历史仍可追溯。
--- 成品重量：唯一旧件沿用原整件重量，完整分件称重才加总，部分缺重留 NULL；核实整件称重可明确指定。
+-- 成品重量：唯一旧件或唯一原件加已核实的 11/29 补录模型沿用原重；完整分件求和，其他部分缺重留 NULL。
+-- 12/14 副本已核实的 58 张出库卡须再次通过逐件校验。45 按建卡版本补三模型，950 保留原状。
 -- 人工处理暂缓卡：指定订单并用 @merge_apply=0 初始化临时表，再在同一连接填入核实结果并执行脚本。
 -- INSERT INTO merge_manual (old_id,keep_id) VALUES (101,101),(102,101);
 --   多份同款且各文件都有旧件时，列出该设计行的所有旧件，保留件映射到自身；避免按编号排名猜配套。
@@ -60,24 +61,48 @@ START TRANSACTION WITH CONSISTENT SNAPSHOT;
 -- 旧版也有非器械设计卡。以建卡来源区分；加工申请卡和加工申请件不参与。
 CREATE TEMPORARY TABLE merge_scope AS
 SELECT r.id AS card_id,o.order_code,r.record_no,r.status AS card_status,r.design_package_id,r.product_id,
-       r.order_id,r.create_time,r.total_product_count,r.qualified_count,r.unqualified_count
+       r.order_id,r.create_time,r.total_product_count,r.qualified_count,r.unqualified_count,
+       0 AS use_archived_design
 FROM production_record r JOIN order_main o ON o.id=r.order_id AND o.is_deleted=0
 WHERE r.is_deleted=0 AND r.processing_application_id IS NULL AND (r.design_package_id IS NOT NULL
   OR EXISTS(SELECT 1 FROM merge_verified_models v WHERE v.card_id=r.id)
   OR EXISTS(SELECT 1 FROM production_product p JOIN merge_verified_weights w ON w.keep_id=p.id
             WHERE p.production_record_id=r.id AND p.is_deleted=0))
   AND (@merge_order IS NULL OR o.order_code=CAST(@merge_order AS BINARY));
+-- PR-000045 建卡后设计 70（白色）改为 79（透明）。仅在原始成品、两个版本及有序文件完全吻合时，
+-- 使用建卡时的设计 70。不能将此例外推广到设计拆分或后来再次变更的卡。
+UPDATE merge_scope c
+JOIN production_product p ON p.production_record_id=c.card_id AND p.id=63 AND p.print_file_id=105 AND p.is_deleted=0
+JOIN design_product old_d ON old_d.id=70 AND old_d.is_deleted=1 AND old_d.color_name='白色'
+JOIN design_product new_d ON new_d.id=79 AND new_d.is_deleted=0 AND new_d.color_name='透明'
+SET c.use_archived_design=1
+WHERE c.card_id=45 AND c.record_no='PR-000045' AND c.order_id=99 AND c.design_package_id=53 AND c.product_id=16
+  AND c.card_status=6030 AND c.total_product_count=1 AND p.weight=6.73
+  AND old_d.package_id=c.design_package_id AND old_d.order_id=c.order_id AND old_d.product_id=c.product_id
+  AND new_d.package_id=c.design_package_id AND new_d.order_id=c.order_id AND new_d.product_id=c.product_id
+  AND old_d.quantity=1 AND new_d.quantity=1 AND old_d.spec_id=new_d.spec_id
+  AND old_d.create_time<=c.create_time AND old_d.update_time>=c.create_time AND new_d.create_time>=c.create_time
+  AND (SELECT COUNT(*) FROM design_product d WHERE d.package_id=c.design_package_id
+       AND d.product_id=c.product_id AND d.is_deleted=0)=1
+  AND (SELECT COUNT(*) FROM design_product_file WHERE design_product_id IN (70,79))=6
+  AND (SELECT COUNT(DISTINCT f.package_file_id) FROM design_product_file f JOIN design_product_file g
+       ON g.design_product_id=79 AND g.is_deleted=0 AND g.package_file_id=f.package_file_id
+       AND g.sort_order=f.sort_order AND BINARY g.package_file_name=BINARY f.package_file_name
+       WHERE f.design_product_id=70 AND f.is_deleted=1 AND f.package_file_id IN (105,106,107)
+         AND f.sort_order=f.package_file_id-105)=3;
+
 CREATE TEMPORARY TABLE merge_design AS
 SELECT c.card_id,d.id AS design_id,d.quantity,f.package_file_id AS file_id,f.package_file_name AS file_name,
        d.product_name,d.spec_name,d.cert_no,d.material_name,d.color_name,
        ROW_NUMBER() OVER (PARTITION BY c.card_id,d.id ORDER BY f.sort_order,f.id)-1 AS sort_order,
        COUNT(f.id) OVER (PARTITION BY c.card_id,d.id) AS file_count,
        COUNT(*) OVER (PARTITION BY c.card_id,f.package_file_id) AS file_owners,
-       COALESCE(GREATEST(d.create_time,d.update_time,f.create_time,f.update_time)>c.create_time,1) AS source_changed
+       (c.use_archived_design=0 AND COALESCE(GREATEST(d.create_time,d.update_time,f.create_time,f.update_time)>c.create_time,1)) AS source_changed
 FROM merge_scope c
 JOIN design_package pkg ON pkg.id=c.design_package_id AND pkg.order_id=c.order_id AND pkg.is_deleted=0
-JOIN design_product d ON d.package_id=pkg.id AND d.order_id=c.order_id AND d.product_id=c.product_id AND d.is_deleted=0
-LEFT JOIN design_product_file f ON f.design_product_id=d.id AND f.is_deleted=0;
+JOIN design_product d ON d.package_id=pkg.id AND d.order_id=c.order_id AND d.product_id=c.product_id
+ AND ((c.use_archived_design=0 AND d.is_deleted=0) OR (c.use_archived_design=1 AND d.id=70))
+LEFT JOIN design_product_file f ON f.design_product_id=d.id AND f.is_deleted=c.use_archived_design;
 
 CREATE TEMPORARY TABLE merge_targets AS
 SELECT c.*,v.card_id IS NOT NULL AS verified_manifest,
@@ -95,7 +120,11 @@ WHERE EXISTS(SELECT 1 FROM merge_design d WHERE d.card_id=c.card_id AND d.file_c
              GROUP BY d.id HAVING COUNT(*)>1)
    OR v.card_id IS NOT NULL;
 CREATE TEMPORARY TABLE merge_pieces AS
-SELECT p.*,ROW_NUMBER() OVER (PARTITION BY p.production_record_id,p.print_file_id ORDER BY p.id) AS copy_pos
+SELECT p.*,ROW_NUMBER() OVER (PARTITION BY p.production_record_id,p.print_file_id ORDER BY p.id) AS copy_pos,
+       -- 11/29 批次为 668 件。create_time 是生产库保存的本地 DATETIME。
+       (p.id BETWEEN 6172 AND 6839 AND p.create_by IS NULL AND p.create_time='2026-11-29 00:25:14'
+        AND p.weight IS NULL AND p.udi_code IS NULL AND p.udi_di IS NULL AND p.udi_pi IS NULL
+        AND p.udi_generate_time IS NULL) AS legacy_fill
 FROM production_product p JOIN merge_targets t ON t.card_id=p.production_record_id
 WHERE p.is_deleted=0 OR (t.verified_manifest=1 AND EXISTS
     (SELECT 1 FROM merge_verified_models v WHERE v.card_id=t.card_id AND v.old_id=p.id));
@@ -133,6 +162,7 @@ LEFT JOIN design_product d ON d.id=v.design_id LEFT JOIN design_package_file f O
 LEFT JOIN design_package pkg ON pkg.id=f.package_id;
 CREATE TEMPORARY TABLE merge_members AS
 SELECT a.*,p.product_no,IF(e.legacy_product_id IS NULL,p.weight,e.legacy_weight) AS weight,
+       p.legacy_fill,p.create_time AS piece_created,
        p.is_deleted AS was_deleted,e.production_product_id IS NOT NULL AS pre_mapped,
        p.status AS old_status,p.qc_result,p.current_process_type,p.udi_code,
        p.warehouse_in_time,p.warehouse_out_time,
@@ -170,6 +200,11 @@ GROUP BY f.card_id,f.design_id;
 
 CREATE TEMPORARY TABLE merge_sets AS
 SELECT m.card_id,m.design_id,m.keep_id,COUNT(*) AS model_count,COUNT(m.old_id) AS old_pieces,
+       (COUNT(*)>1 AND SUM(CASE
+          WHEN m.old_id=m.keep_id AND m.sort_order=0 AND m.weight>0
+               AND m.piece_created<'2026-11-29 00:25:14' THEN 1
+          WHEN m.old_id<>m.keep_id AND m.sort_order>0 AND m.legacy_fill=1 AND m.weight IS NULL THEN 1
+          ELSE 0 END)=COUNT(*) AND COUNT(m.weight)=1) AS inherit_original,
        COUNT(IF(m.was_deleted=0,1,NULL)) AS active_pieces,SUM(m.pre_mapped) AS pre_mapped,
        COUNT(m.weight) AS weighed,MIN(m.weight) AS min_weight,SUM(m.weight) AS weight_sum,
        MAX(m.has_trace) AS has_trace,MAX(m.source_changed) AS source_changed,
@@ -201,10 +236,11 @@ SELECT s.*,k.product_no AS keep_number,k.status AS keep_status,k.qc_result AS ke
        k.qc_time AS keep_qc_time,k.warehouse_out_time AS keep_out_time,
        CASE WHEN w.keep_id IS NOT NULL THEN w.total_weight
             WHEN s.min_weight<0 OR s.weight_sum>99999999.99 THEN NULL
-            WHEN s.old_pieces=1 OR s.weighed=s.model_count THEN s.weight_sum ELSE NULL END AS total_weight,
+            WHEN s.old_pieces=1 OR s.inherit_original OR s.weighed=s.model_count THEN s.weight_sum ELSE NULL END AS total_weight,
        CASE WHEN w.keep_id IS NOT NULL THEN 'REVIEWED_TOTAL'
             WHEN s.min_weight<0 OR s.weight_sum>99999999.99 THEN 'WEIGHT_PENDING'
             WHEN s.old_pieces=1 THEN 'SINGLE_ORIGINAL'
+            WHEN s.inherit_original THEN 'INHERIT_ORIGINAL'
             WHEN s.weighed=0 THEN 'UNRECORDED' WHEN s.weighed<s.model_count THEN 'WEIGHT_PENDING'
             ELSE 'SUM_COMPLETE_MODEL_WEIGHTS' END AS weight_basis
 FROM merge_sets s LEFT JOIN merge_pieces k ON k.id=s.keep_id
@@ -217,8 +253,15 @@ SELECT t.card_id,COUNT(DISTINCT IF(p.is_deleted=0,p.id,NULL)) AS active_count,
        MIN(CASE WHEN p.qc_result='pass' AND ((t.card_status=6010 AND p.status='pending_warehouse_in'
                        AND p.warehouse_out_time IS NULL) OR (t.card_status=6030 AND p.status='warehouse_out'))
                 THEN 1 ELSE 0 END) AS all_at_passed_warehouse_stage,
-       COUNT(DISTINCT IF(p.warehouse_out_time IS NOT NULL,p.id,NULL)) AS shipped_with_time
+       COUNT(DISTINCT IF(p.warehouse_out_time IS NOT NULL,p.id,NULL)) AS shipped_with_time,
+       MIN(CASE WHEN p.udi_code IS NULL AND p.udi_di IS NULL AND p.udi_pi IS NULL AND p.udi_generate_time IS NULL
+                     AND TRIM(p.product_no)<>'' AND p.warehouse_in_time IS NOT NULL AND p.warehouse_in_user_id IS NOT NULL
+                     AND p.warehouse_out_time>=p.warehouse_in_time AND p.warehouse_out_user_id IS NOT NULL
+                     AND (piece.legacy_fill=1 OR (p.qc_time IS NOT NULL AND p.qc_user_id IS NOT NULL))
+                THEN 1 ELSE 0 END) AS complete_shipping,
+       SUM(piece.legacy_fill) AS fill_count,COUNT(p.weight) AS weight_count
 FROM merge_targets t LEFT JOIN production_product p ON p.production_record_id=t.card_id
+LEFT JOIN merge_pieces piece ON piece.id=p.id
 LEFT JOIN production_product_model m ON m.production_product_id=p.id GROUP BY t.card_id;
 CREATE TEMPORARY TABLE merge_summary AS
 SELECT card_id,COUNT(*) AS finished_count,COUNT(DISTINCT keep_id) AS distinct_parents,
@@ -242,7 +285,8 @@ SELECT t.*,a.active_count,s.finished_count,COALESCE(h.qualified_count,s.passed) 
        CASE WHEN a.application_item=1 THEN 'PROCESSING_APPLICATION_ITEM'
             WHEN a.mapped>0 AND t.verified_manifest=0 THEN 'EXISTING_MODEL_MAP'
             WHEN z.conflicts>0 THEN 'EXISTING_MAP_CONFLICT_VERIFY_ARCHIVE'
-            WHEN t.verified_manifest=0 AND t.deleted_design=1 THEN 'VERIFY_HISTORICAL_MANIFEST'
+            WHEN t.card_id=950 AND t.record_no='PR-000950' THEN 'VERIFY_HISTORICAL_MANIFEST'
+            WHEN t.verified_manifest=0 AND t.deleted_design=1 AND t.use_archived_design=0 THEN 'VERIFY_HISTORICAL_MANIFEST'
             WHEN s.reasons IS NOT NULL THEN s.reasons
             WHEN s.card_id IS NULL OR s.distinct_parents<>s.finished_count OR s.matched_count<>a.active_count
                THEN 'VERIFY_HISTORICAL_MANIFEST'
@@ -254,7 +298,17 @@ SELECT t.*,a.active_count,s.finished_count,COALESCE(h.qualified_count,s.passed) 
             WHEN h.card_id IS NULL AND t.verified_manifest=0 AND a.deleted_count=0 AND a.all_at_passed_warehouse_stage=1
                  AND t.unqualified_count=0 AND t.total_product_count=a.active_count AND t.qualified_count=a.active_count
                  AND s.numbered_parents=s.finished_count AND s.checked_parents=s.finished_count
-                 AND (t.card_status=6010 OR (s.shipped_parents=s.finished_count AND a.shipped_with_time=s.shipped_parents))
+                 AND (t.card_status=6010 OR (s.shipped_parents=s.finished_count AND (
+                     a.shipped_with_time=s.shipped_parents OR
+                     -- 已复核的 A、B 两批允许模型分别出库。其他单据仍走原人工核验路径。
+                     (a.complete_shipping=1 AND a.shipped_with_time=a.active_count AND (
+                       (t.card_id IN (2880,2885,3016,3017,3019,3033,3037,3063,3064,3068,3105,3113,3117,3126,
+                          3130,3141,3152,3173,3208,3218,3224,3226,3228,3230,3251,3263,3323,3329,3349)
+                        AND a.fill_count=a.active_count-s.finished_count AND a.fill_count>0)
+                       OR (t.card_id IN (3382,3433,3435,3465,3467,3470,3474,3528,3647,3718,3731,3733,3749,3755,
+                          3757,3758,3761,3790,3829,3834,3875,3887,3889,3891,3895,3898,3912,3974,3984)
+                        AND a.fill_count=0 AND a.weight_count=a.active_count)
+                     )))))
                THEN 'READY'
             WHEN (t.verified_manifest=1 OR t.card_status NOT IN (2030,3010,3020,3030,4010)
                   OR s.review_history=1 OR t.qualified_count<>0 OR t.unqualified_count<>0
